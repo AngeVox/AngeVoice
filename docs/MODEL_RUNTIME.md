@@ -24,7 +24,7 @@ requested_provider / actual_provider / fallback / fallback_reason
 |---|---|---|---|
 | CPU | CPU | CPU | CPU ONNX INT8 |
 | 标准 GPU（NVIDIA 主路径） | CUDA | CUDA 优先 / CPU 回退 | CUDA 优先 / CPU ONNX INT8 回退 |
-| Legacy GPU | CUDA | CPU 默认 | CPU ONNX INT8 |
+| Legacy GPU | CUDA | CPU 默认 | CPU ONNX INT8 默认 |
 
 标准 GPU 下的 ZipVoice 可使用 `cuda_pytorch`；实际性能受硬件与驱动环境影响，可通过诊断接口查看 Provider、RTF、显存/RSS 与回退状态。
 
@@ -43,7 +43,7 @@ Studio 的浏览器录音会生成标准 WAV，并与文件上传走同一参考
 
 ## 流式与实时定位
 
-流式能力只表示分段可以逐步播放，不等价于实时对话。最终文案必须依据实测：首段音频延迟、热 RTF、长文本稳定性、取消释放和多轮资源数据。若门槛不满足，Kokoro 仍为实时交互默认模型，ZipVoice 定位为高质量克隆与长文本。
+流式能力只表示分段可以逐步播放，不等价于实时对话。实时应用应测量：首段音频延迟、热 RTF、长文本稳定性、取消释放和多轮资源数据。按目标设备的延迟预算选择模型；Kokoro 是默认交互路径，ZipVoice 不承诺 token 级实时生成。
 
 ## 进程隔离、按需唤醒与启动预载
 

@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from ..api_models import TTSRequest
+from ..http_input import limited_form
 from ..prompt_audio import delete_prompt_audio_path, save_prompt_audio_upload, validate_reference_audio_duration
 from ..validation import is_no_synthesizable_text_error, no_synthesizable_text_detail
 from ..service_state import ServiceState
@@ -41,11 +42,16 @@ def _enforce_request_size_limit(request: Request, max_bytes: int) -> None:
 
 
 async def _read_limited_json(request: Request, max_bytes: int) -> dict:
-    """先校验请求体大小，再解析 JSON。"""
+    """声明长度用于提前拒绝；实际流字节仍须在JSON解析前受限。"""
     _enforce_request_size_limit(request, max_bytes)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > max_bytes:
+            raise HTTPException(status_code=413, detail=f"请求体过大，最大 {max_bytes} 字节")
+        body.extend(chunk)
     try:
-        data = await request.json()
-    except json.JSONDecodeError as exc:
+        data = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise HTTPException(status_code=400, detail="JSON 请求体格式非法") from exc
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="JSON 请求体必须是对象")
@@ -78,11 +84,13 @@ def _text_normalization_from(data) -> str | None:
     if not hasattr(data, "get"):
         return None
     value = data.get("text_normalization")
-    if value in {None, ""}:
+    if value is None or value == "":
         value = data.get("tn_engine")
-    if value in {None, ""}:
+    if value is None or value == "":
         return None
-    return str(value)
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail="text_normalization / tn_engine 必须是字符串")
+    return value
 
 
 def _audio_metadata_for_model(state: ServiceState, model_id: str) -> dict:
@@ -198,35 +206,37 @@ async def _parse_json_tts_parameters(request: Request, cfg) -> dict:
 
 
 async def _parse_form_tts_parameters(request: Request, state: ServiceState, request_id: str, cfg) -> dict:
-    form = await request.form()
-    model = form.get("model")
-    upload_model = state.model_manager.normalize_model_id(model)
-    upload = form.get("prompt_audio") or form.get("reference_audio")
-    max_upload = state.voice_profiles.upload_limit_bytes(upload_model)
-    prompt_audio_path, prompt_audio_id = await _save_prompt_audio_upload(upload, request_id, max_upload)
-    if prompt_audio_path and upload_model == "zipvoice":
-        try:
-            validate_reference_audio_duration(
-                prompt_audio_path, max_seconds=state.voice_profiles.reference_max_seconds(upload_model)
-            )
-        except HTTPException:
-            delete_prompt_audio_path(prompt_audio_path)
-            prompt_audio_path = None
-            raise
-    return {
-        "text": form.get("text"),
-        "voice": form.get("voice", cfg.default_voice),
-        "speed": form.get("speed", cfg.default_speed),
-        "fmt": form.get("response_format", form.get("format", "wav")),
-        "response_encoding": form.get("response_encoding", form.get("encoding", "binary")),
-        "model": model,
-        "prompt_text": str(form.get("prompt_text") or ""),
-        "prompt_audio_path": prompt_audio_path,
-        "prompt_audio_id": prompt_audio_id,
-        "engine_params": {},
-        "text_normalization": _text_normalization_from(form),
-        "parameter_source": form,
-    }
+    async with limited_form(request, cfg.tts_request_max_bytes) as form:
+        # 先验证请求参数，避免错误类型在参考音频落盘后中断返回，留下临时文件。
+        text_normalization = _text_normalization_from(form)
+        model = form.get("model")
+        upload_model = state.model_manager.normalize_model_id(model)
+        upload = form.get("prompt_audio") or form.get("reference_audio")
+        max_upload = state.voice_profiles.upload_limit_bytes(upload_model)
+        prompt_audio_path, prompt_audio_id = await _save_prompt_audio_upload(upload, request_id, max_upload)
+        if prompt_audio_path and upload_model == "zipvoice":
+            try:
+                validate_reference_audio_duration(
+                    prompt_audio_path, max_seconds=state.voice_profiles.reference_max_seconds(upload_model)
+                )
+            except HTTPException:
+                delete_prompt_audio_path(prompt_audio_path)
+                prompt_audio_path = None
+                raise
+        return {
+            "text": form.get("text"),
+            "voice": form.get("voice", cfg.default_voice),
+            "speed": form.get("speed", cfg.default_speed),
+            "fmt": form.get("response_format", form.get("format", "wav")),
+            "response_encoding": form.get("response_encoding", form.get("encoding", "binary")),
+            "model": model,
+            "prompt_text": str(form.get("prompt_text") or ""),
+            "prompt_audio_path": prompt_audio_path,
+            "prompt_audio_id": prompt_audio_id,
+            "engine_params": {},
+            "text_normalization": text_normalization,
+            "parameter_source": form,
+        }
 
 
 async def _parse_tts_post_parameters(request: Request, state: ServiceState, request_id: str, cfg) -> dict:

@@ -60,7 +60,9 @@ def test_tn_engine_env_normalizes_values(monkeypatch):
 
 # ── fallback ───────────────────────────────────────────────────────────
 
-def test_wetext_missing_falls_back_to_legacy_without_blocking():
+def test_wetext_missing_falls_back_to_legacy_without_blocking(monkeypatch):
+    # 即使发行环境安装了 WeText，也要确定触发导入缺失分支。
+    monkeypatch.setitem(sys.modules, "wetext", None)
     cfg = TTSConfig(angevoice_tn_engine="wetext")
     assert prepare_text_for_synthesis("3.5", cfg, model_id="zipvoice") == "三点五"
     assert normalize_for_model("AngeVoice 2.6.613 版本", cfg, model="kokoro") == "AngeVoice 2.6.613 版本"

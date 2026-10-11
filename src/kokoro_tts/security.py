@@ -5,6 +5,7 @@ import hmac
 import secrets
 import time
 from http.cookies import SimpleCookie
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, WebSocket
 
@@ -13,6 +14,50 @@ from .config_api_key import effective_api_key
 
 API_SESSION_COOKIE = "angevoice_api_session"
 API_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+
+
+def _http_origin(value: str, *, origin_header: bool = True) -> tuple[str, str, int] | None:
+    """规范化来源的协议、主机和有效端口，不接受凭据或伪装来源。"""
+    try:
+        if any(char.isspace() for char in value):
+            return None
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+            return None
+        if origin_header and (parsed.path or "?" in value or "#" in value):
+            return None
+        port = parsed.port
+        return parsed.scheme, parsed.hostname.lower(), port if port is not None else (443 if parsed.scheme == "https" else 80)
+    except (TypeError, ValueError):
+        return None
+
+
+def _browser_origin_allowed(cfg: TTSConfig, connection) -> bool:
+    """自动凭据仅供本站或显式配置的来源使用；无浏览器线索的旧客户端兼容。"""
+    origin = connection.headers.get("origin")
+    referer = connection.headers.get("referer")
+    if origin is not None:
+        source = _http_origin(origin)
+    elif referer:
+        source = _http_origin(referer, origin_header=False)
+    else:
+        return connection.headers.get("sec-fetch-site", "") in {"", "none", "same-origin"}
+    if source is None:
+        return False
+    # 外部协议来自 ASGI 的受信代理配置，不读取客户端自行提供的转发头。
+    target_url = str(connection.url).replace("wss:", "https:", 1).replace("ws:", "http:", 1)
+    target = _http_origin(target_url, origin_header=False)
+    return source == target or any(
+        source == _http_origin(allowed)
+        for allowed in cfg.cors_origins
+        if allowed != "*"
+    )
+
+
+def verify_browser_request_origin(cfg: TTSConfig, request: Request) -> None:
+    """阻止浏览器借用 Cookie 或已缓存的 Basic 凭据发起跨来源写请求。"""
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not _browser_origin_allowed(cfg, request):
+        raise HTTPException(status_code=403, detail="Browser request origin is not allowed")
 
 
 def _extract_bearer_token(auth: str) -> str:
@@ -92,6 +137,7 @@ def make_verify_api_key(cfg: TTSConfig):
                 return
             cookies = getattr(request, "cookies", {}) or {}
             if verify_api_session_cookie(cookies.get(API_SESSION_COOKIE, ""), expected_key):
+                verify_browser_request_origin(cfg, request)
                 return
             raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
@@ -122,4 +168,4 @@ async def verify_ws_key(cfg: TTSConfig, websocket: WebSocket, token: str = "") -
         return True
 
     cookie_value = _cookie_from_header(websocket.headers.get("cookie", ""), API_SESSION_COOKIE)
-    return verify_api_session_cookie(cookie_value, expected_key)
+    return verify_api_session_cookie(cookie_value, expected_key) and _browser_origin_allowed(cfg, websocket)

@@ -62,7 +62,7 @@ Advanced users can try the experimental CUDA compose file:
 
 ```bash
 cd docker/legacy-gpu
-docker compose -f docker-compose.moss-cuda.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.moss-cuda.yml up -d
 ```
 
 Use it only for testing. If you see CUDA allocation errors, fallback to CPU, or audio artifacts, return to the default `docker-compose.yml`.
@@ -80,8 +80,8 @@ Use it only for testing. If you see CUDA allocation errors, fallback to CPU, or 
 - `docker/cpu`：无 NVIDIA GPU、NAS、最低风险部署。
 
 
-## Validated P4 candidate / P4 候选实测
+## Hardware and security / 硬件与安全
 
-2026-09-21: both corrected candidate Dockerfiles passed real Kokoro/MOSS/ZipVoice HTTP/WS inference on a Tesla P4 with driver 580.142. Standard GPU used Torch 2.6.0+cu124; legacy used 2.6.0+cu118; both used Transformers 5.11.0. This validates this host and candidate, not every old GPU or driver, and is not a published image update.
+The standard and legacy profiles have passed isolated Kokoro/MOSS/ZipVoice HTTP/WS inference on Tesla P4 with driver 580.142. This does not guarantee every old GPU or driver. Legacy templates keep MOSS/ZipVoice on CPU by default; explicit CUDA validation does not change that policy.
 
-2026-09-21：修正后的标准 GPU 与 legacy 候选均在 Tesla P4 / 驱动 580.142 上通过三模型真实 HTTP/WS 推理，无 CPU 自动回退。P4 不必强制使用 legacy；默认 MOSS CPU 与可选 CUDA 实验策略保持不变。该结论仅覆盖本机和候选版本，不代表所有旧卡/驱动或音质验收，线上 `v2.6.616` 标签未更新。具体依赖、测试边界与安全残余见[依赖安全基线](../../docs/DEPENDENCY_SECURITY.md)。
+标准与 legacy 画像均在 Tesla P4 / 驱动 580.142 上通过三模型隔离 HTTP/WS 推理；其他旧卡和驱动仍需独立验证。Legacy 保留 Torch 2.6 的已知上游告警，不能描述为更安全。依赖组合、模型取消行为及残余风险见 [依赖安全基线](../../docs/DEPENDENCY_SECURITY.md)。

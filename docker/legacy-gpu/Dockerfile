@@ -34,6 +34,12 @@ RUN python3 -m pip install --no-cache-dir \
     "torchaudio==${PYTORCH_VERSION}+cu118" \
     --index-url https://download.pytorch.org/whl/cu118
 
+# 打包工具版本由本画像 constraints 管理；jieba 使用自身文件读取兼容分支。
+# 安装顺序区分 Torch 专用索引与画像工具约束。
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock setuptools "wheel==0.48.0"
+
 ARG INSTALL_MOSS=true
 ARG INSTALL_ZIPVOICE=true
 ARG MOSS_REPO=https://github.com/OpenMOSS/MOSS-TTS-Nano.git
@@ -62,28 +68,47 @@ RUN if [ "$INSTALL_MOSS" = "true" ]; then \
       python3 -c "import sys; sys.path.insert(0, '$MOSS_TTS_NANO_PATH'); import onnx_tts_runtime; print('MOSS ONNX runtime import smoke check: OK')"; \
     fi
 
-COPY pyproject.toml README.md README_EN.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md ./
+COPY pyproject.toml README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md ./
+COPY vendor/ZipVoice/LICENSE vendor/ZipVoice/LICENSE
+COPY src/kokoro_tts/__init__.py src/kokoro_tts/__init__.py
+# 完整项目依赖在源码复制前安装；pip_config secret 可选且不会进入镜像。
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock -e ".[tn]"
+
+# ZipVoice 使用已冻结的 ONNX INT8 CPU runtime。GPU 镜像复用 onnxruntime-gpu 的 CPUExecutionProvider，
+# 不额外安装 onnxruntime CPU 包，避免覆盖 MOSS 的 CUDA runtime。
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
+      python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock huggingface_hub lhotse vocos pydub cn2an inflect piper_phonemize safetensors; \
+    fi
+
+# 预装 spaCy 英文模型，避免容器启动时联网下载。
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    python3 -m pip install \
+    en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+
+COPY README_EN.md ./
 COPY licenses/ licenses/
 COPY src/ src/
 COPY scripts/ scripts/
 COPY vendor/ZipVoice/ /opt/ZipVoice/
 
-RUN python3 -m pip install --no-cache-dir -c /app/docker/constraints-legacy-gpu.lock -e ".[tn]"
-
-# ZipVoice 使用已冻结的 ONNX INT8 CPU runtime。GPU 镜像复用 onnxruntime-gpu 的 CPUExecutionProvider，
-# 不额外安装 onnxruntime CPU 包，避免覆盖 MOSS 的 CUDA runtime。
 RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
-      python3 -m pip install --no-cache-dir -c /app/docker/constraints-legacy-gpu.lock huggingface_hub lhotse vocos pydub cn2an inflect piper_phonemize safetensors "setuptools<81" && \
       mkdir -p /app/licenses && cp /opt/ZipVoice/LICENSE /app/licenses/ZipVoice-Apache-2.0-LICENSE && \
       python3 -c "import sys, onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers(); sys.path.insert(0, '/opt/ZipVoice'); from zipvoice.bin.infer_zipvoice_onnx import OnnxModel, generate_sentence; from zipvoice.tokenizer.tokenizer import EmiliaTokenizer; from zipvoice.utils.feature import VocosFbank; print('ZipVoice ONNX CPU provider import smoke check: OK')"; \
     fi
 
 # 构建阶段验证已安装依赖元数据一致性，尽早发现运行时依赖冲突。
-RUN python3 -m pip check
+RUN python3 -m pip check && \
+    python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '83.0.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
 
-# 预装 spaCy 英文模型（misaki/kokoro 依赖，避免每次启动重新下载）
-RUN python3 -m pip install --no-cache-dir \
-    en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+# 仅更新 Ubuntu 主来源的系统组件，不更新 NVIDIA 附加来源的运行库。
+RUN apt-get -o Dir::Etc::sourceparts=- update && \
+    apt-get -o Dir::Etc::sourceparts=- upgrade -y --no-install-recommends && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 构建阶段验证 Kokoro import 链，避免 transformers/torch 版本组合漂移到运行时才失败。
 RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"

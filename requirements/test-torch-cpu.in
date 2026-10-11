@@ -2,3 +2,6 @@
 --index-url https://download.pytorch.org/whl/cpu
 
 torch==2.13.0
+# PyTorch CPU 索引的 setuptools 仅到 78.1.0；从 PyPI 固定纯 Python wheel，
+# 避免改变 torch 的专用索引来源；jieba 缺少 pkg_resources 时使用包内文件。
+setuptools @ https://files.pythonhosted.org/packages/5d/40/e1e72872c6354b306daef1703549e8e83b4d43cfea356311bf722a043752/setuptools-83.0.0-py3-none-any.whl

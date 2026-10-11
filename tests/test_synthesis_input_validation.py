@@ -9,7 +9,8 @@ from kokoro_tts.validation import NO_SYNTHESIZABLE_TEXT_CODE, prepare_text_for_s
 
 
 def test_zipvoice_numeric_text_is_naturalized_before_tokenizer():
-    cfg = TTSConfig()
+    # 中文数字黄金输出属于 legacy 规则；WeText 的自动语言选择独立验证。
+    cfg = TTSConfig(angevoice_tn_engine="legacy")
     assert prepare_text_for_synthesis("3.5", cfg, model_id="zipvoice") == "三点五"
     assert prepare_text_for_synthesis("2.", cfg, model_id="zipvoice") == "二"
     assert prepare_text_for_synthesis("50%", cfg, model_id="zipvoice") == "百分之五十"
@@ -18,6 +19,31 @@ def test_zipvoice_numeric_text_is_naturalized_before_tokenizer():
     assert prepare_text_for_synthesis("-42", cfg, model_id="zipvoice") == "负四十二"
     assert prepare_text_for_synthesis("-3.5", cfg, model_id="zipvoice") == "负三点五"
     assert prepare_text_for_synthesis("2026-06-11", cfg, model_id="zipvoice") == "二零二六年六月十一日"
+
+
+def test_zipvoice_default_numeric_text_uses_selected_backend(monkeypatch):
+    from kokoro_tts.text import frontend
+
+    calls = []
+
+    def normalize(text):
+        calls.append(text)
+        return "three point five"
+
+    monkeypatch.setattr(frontend, "normalize_with_wetext", normalize)
+    assert prepare_text_for_synthesis("3.5", TTSConfig(), model_id="zipvoice") == "three point five"
+    assert calls == ["3.5"]
+
+
+def test_zipvoice_numeric_text_falls_back_when_backend_unavailable(monkeypatch):
+    from kokoro_tts.text import frontend
+    from kokoro_tts.text.tn import TextNormalizerUnavailable
+
+    def unavailable(text):
+        raise TextNormalizerUnavailable("synthetic unavailable backend")
+
+    monkeypatch.setattr(frontend, "normalize_with_wetext", unavailable)
+    assert prepare_text_for_synthesis("3.5", TTSConfig(), model_id="zipvoice") == "三点五"
 
 
 def test_zipvoice_non_natural_text_returns_structured_error():

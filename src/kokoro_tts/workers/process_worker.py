@@ -260,6 +260,11 @@ class EngineProcessClient:
         """进程已退出后读取其回执；其他请求的残留消息不决定关闭结果。"""
         if self._result_queue is None:
             return "worker_protocol_failed"
+        # 父进程只读结果；子进程退出后关闭父端未使用的写端。
+        # 否则部分帧缺少余下字节时，父端自身仍持有写端，读取不会得到 EOF。
+        # Queue 没有公开的半关闭 API，此处限定现有 multiprocessing.Queue。
+        with suppress(Exception):
+            self._result_queue._writer.close()
         while True:
             try:
                 raw = self._result_queue.get_nowait()
@@ -477,25 +482,15 @@ class EngineProcessClient:
         return self._result_queue
 
     def _discard_queues(self) -> None:
-        result_queue = self._result_queue
-        command_queue = self._command_queue
-
-        if result_queue is not None:
-            while True:
-                try:
-                    result_queue.get_nowait()
-                except queue.Empty:
-                    break
-                except Exception:
-                    break
-
-        for managed_queue in (command_queue, result_queue):
+        # worker 已退出，残余消息没有消费者；中断写入可能留下不完整帧。
+        # get_nowait 仍可能等待整帧，join_thread 也可能等待无消费者的刷新。
+        for managed_queue in (self._command_queue, self._result_queue):
             if managed_queue is None:
                 continue
             with suppress(Exception):
-                managed_queue.close()
+                managed_queue.cancel_join_thread()
             with suppress(Exception):
-                managed_queue.join_thread()
+                managed_queue.close()
 
         self._command_queue = None
         self._result_queue = None

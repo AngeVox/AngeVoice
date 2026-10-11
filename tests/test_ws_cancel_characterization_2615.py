@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,6 +10,97 @@ import pytest
 
 from kokoro_tts.config import TTSConfig
 from kokoro_tts.routes.ws import TtsWebSocketSession, WsSessionState
+
+
+def test_audio_delivery_is_once_when_completion_notification_is_delayed():
+    """已入队不代表投递 Future 已完成；超时不能再次提交同一音频帧。"""
+    class CompletionLagQueue(asyncio.Queue):
+        async def put(self, value):
+            await super().put(value)
+            if self.qsize() == 1:
+                asyncio.get_running_loop().call_soon(time.sleep, 0.7)
+
+    async def run():
+        session = TtsWebSocketSession(websocket=MagicMock(), state=_fake_state())
+        session.loop = asyncio.get_running_loop()
+        session.queue = CompletionLagQueue()
+        frame = {"type": "audio", "index": 1, "data": "YWI="}
+        assert await asyncio.to_thread(session._thread_put, frame) is True
+        assert session.queue.qsize() == 1
+        assert session.queue.get_nowait() == frame
+
+    asyncio.run(run())
+
+
+def test_cancelled_queue_delivery_stops_without_resubmitting():
+    """事件循环取消投递后，producer 不应重复创建无人消费的任务。"""
+    class CancelledQueue(asyncio.Queue):
+        calls = 0
+
+        async def put(self, _value):
+            self.calls += 1
+            await asyncio.sleep(0.01)
+            raise asyncio.CancelledError
+
+    async def run():
+        session = TtsWebSocketSession(websocket=MagicMock(), state=_fake_state())
+        session.loop = asyncio.get_running_loop()
+        session.queue = CancelledQueue()
+        guard = session.loop.call_later(0.15, session.cancel_event.set)
+        try:
+            assert await asyncio.to_thread(session._thread_put, session.done_marker) is False
+            assert session.queue.calls == 1
+        finally:
+            guard.cancel()
+            session.cancel_event.set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel_source", ["session", "request"])
+def test_cancelled_request_never_enqueues_another_frame(cancel_source):
+    async def run():
+        state = _fake_state()
+        session = TtsWebSocketSession(websocket=MagicMock(), state=state)
+        session.loop = asyncio.get_running_loop()
+        if cancel_source == "session":
+            session.cancel_event.set()
+        else:
+            state.is_cancelled.return_value = True
+        assert await asyncio.to_thread(session._thread_put, {"type": "audio"}) is False
+        await asyncio.sleep(0)
+        assert session.queue.empty()
+
+    asyncio.run(run())
+
+
+def test_cancelled_cleanup_stops_the_owned_thread_after_a_terminal_frame():
+    """取消 to_thread Task 不会结束线程，收尾仍须发出 session 停止信号。"""
+    async def run():
+        session = TtsWebSocketSession(websocket=MagicMock(), state=_fake_state())
+        session.saw_stream_terminal = True
+        entered = threading.Event()
+        exited = threading.Event()
+
+        def producer():
+            entered.set()
+            session.cancel_event.wait(timeout=2)
+            exited.set()
+
+        session.producer_task = asyncio.create_task(asyncio.to_thread(producer))
+        await asyncio.to_thread(entered.wait, 1)
+        cleanup = asyncio.create_task(session._cancel_background_tasks())
+        await asyncio.sleep(0)
+        cleanup.cancel()
+        try:
+            await cleanup
+            assert session.cancel_event.is_set()
+            assert await asyncio.to_thread(exited.wait, 1)
+        finally:
+            session.cancel_event.set()
+            await asyncio.to_thread(exited.wait, 1)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("failure", ["validation", "resource"])

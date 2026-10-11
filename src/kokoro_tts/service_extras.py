@@ -17,11 +17,12 @@ from io import BytesIO
 from pathlib import Path
 from typing import Callable, Optional
 
-from fastapi import Depends, File, HTTPException, Request, UploadFile
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .admin_auth import make_verify_admin
+from .http_input import FORM_OVERHEAD_BYTES, limited_form
 from .audio_formats import (
     ffmpeg_effective_enabled,
     normalize_response_format as normalize_public_audio_format,
@@ -33,6 +34,31 @@ from .validation import validate_model_speed, validate_tts_text
 logger = logging.getLogger(__name__)
 
 ALLOWED_MP3_BITRATES = {"64k", "96k", "128k", "160k", "192k", "256k", "320k"}
+
+# 手动解析可让鉴权先于接收文件；公开请求体仍保留原file必填语义。
+_VOICE_UPLOAD_OPENAPI = {
+    "requestBody": {
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "properties": {
+                        "file": {"type": "string", "contentMediaType": "application/octet-stream", "title": "File"},
+                    },
+                    "type": "object",
+                    "required": ["file"],
+                    "title": "Body_upload_voice_admin_voices_upload_post",
+                },
+            },
+        },
+        "required": True,
+    },
+    "responses": {
+        "422": {
+            "description": "Validation Error",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}},
+        },
+    },
+}
 _fallback_stats_lock = threading.Lock()
 
 
@@ -239,20 +265,24 @@ def _register_admin_resource_routes(*, app, cfg, cache_clear):
         await verify_admin(request)
         return {"voices": cfg.get_voices(), "voices_dir": str(cfg.voices_dir)}
 
-    @app.post("/admin/voices/upload")
-    async def upload_voice(request: Request, file: UploadFile = File(...)):
+    @app.post("/admin/voices/upload", openapi_extra=_VOICE_UPLOAD_OPENAPI)
+    async def upload_voice(request: Request):
         await verify_admin(request)
         if not cfg.voice_upload_enabled:
             raise HTTPException(status_code=404, detail="Voice upload disabled")
-        filename = Path(file.filename or "").name
-        if not filename.endswith(".pt"):
-            raise HTTPException(status_code=400, detail="Only .pt voice files are accepted")
         max_bytes = int(getattr(cfg, "voice_upload_max_bytes", 10 * 1024 * 1024))
-        content = await file.read(max_bytes + 1)
-        if len(content) > max_bytes:
-            raise HTTPException(status_code=413, detail=f"Voice file too large, max {max_bytes} bytes")
-        if not content:
-            raise HTTPException(status_code=400, detail="Empty file")
+        async with limited_form(request, max_bytes + FORM_OVERHEAD_BYTES) as form:
+            file = form.get("file")
+            if file is None or not callable(getattr(file, "read", None)):
+                raise HTTPException(status_code=422, detail=[{"type": "missing", "loc": ["body", "file"], "msg": "Field required"}])
+            filename = Path(file.filename or "").name
+            if not filename.endswith(".pt"):
+                raise HTTPException(status_code=400, detail="Only .pt voice files are accepted")
+            content = await file.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"Voice file too large, max {max_bytes} bytes")
+            if not content:
+                raise HTTPException(status_code=400, detail="Empty file")
         cfg.voices_dir.mkdir(parents=True, exist_ok=True)
         voices_root = cfg.voices_dir.resolve()
         target = voices_root / filename

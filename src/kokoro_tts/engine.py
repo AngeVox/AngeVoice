@@ -107,6 +107,9 @@ class TTSEngine:
         self._en_pipeline = None
         self._zh_pipeline = None
         self._runtime_lock = threading.RLock()
+        # 提交/卸载与模型执行各有锁域；等待线程退出时不能持有 runtime 锁。
+        self._executor_lock = threading.Lock()
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._device = None
         self._loaded = False
 
@@ -157,19 +160,24 @@ class TTSEngine:
         self._loaded = False
 
     def unload(self) -> None:
-        with self._runtime_lock:
-            self._clear_runtime_state()
-            try:
-                import torch
+        with self._executor_lock:
+            # 阻止新提交，先等待已接收任务结束，再释放它们使用的模型。
+            if self._executor is not None:
+                self._executor.shutdown(wait=True)
+                self._executor = None
+            with self._runtime_lock:
+                self._clear_runtime_state()
+                try:
+                    import torch
 
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                    try:
-                        torch.cuda.ipc_collect()
-                    except Exception:
-                        logger.debug("Kokoro CUDA IPC cleanup skipped", exc_info=True)
-            except Exception:
-                logger.debug("Kokoro CUDA cache cleanup skipped", exc_info=True)
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                        try:
+                            torch.cuda.ipc_collect()
+                        except Exception:
+                            logger.debug("Kokoro CUDA IPC cleanup skipped", exc_info=True)
+                except Exception:
+                    logger.debug("Kokoro CUDA cache cleanup skipped", exc_info=True)
 
 
     def _safe_kokoro_repo_id(self) -> str:
@@ -333,26 +341,33 @@ class TTSEngine:
     def synthesize_array(
         self, text: str, voice: str = "zm_010", speed: float = 1.0, *, text_prepared: bool = False,
     ):
-        self._validate_request(text=text, voice=voice, speed=speed)
-        text = self._clean_text(text, text_prepared=text_prepared)
-        if not text:
-            raise ValueError("清理后文本为空")
-        timeout = self.config.request_timeout_seconds
+        with self._executor_lock:
+            self._validate_request(text=text, voice=voice, speed=speed)
+            text = self._clean_text(text, text_prepared=text_prepared)
+            if not text:
+                raise ValueError("清理后文本为空")
+            timeout = self.config.request_timeout_seconds
 
-        def _run():
-            with self._runtime_lock:
-                return self._do_synthesize(text, voice, speed)
+            def _run():
+                with self._runtime_lock:
+                    return self._do_synthesize(text, voice, speed)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(_run)
-            try:
-                return future.result(timeout=timeout)
-            except concurrent.futures.TimeoutError:
-                future.cancel()
-                raise RuntimeError(
-                    f"Kokoro 推理超时（{timeout}s）。"
-                    "合成可能因 GPU 显存或模型状态异常而卡住。"
-                )
+            # 同一加载周期复用推理线程，避免逐请求创建原生线程资源。
+            if self._executor is None:
+                self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            future = self._executor.submit(_run)
+        try:
+            return future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise RuntimeError(
+                f"Kokoro 推理超时（{timeout}s）。"
+                "合成可能因 GPU 显存或模型状态异常而卡住。"
+            )
+        finally:
+            # 未启动的请求可取消；运行中的任务仍须完成，保持原有资源等待语义。
+            if not future.cancelled():
+                concurrent.futures.wait((future,))
 
     def synthesize_file(self, text: str, output_path: str, voice: str = "zm_010", speed: float = 1.0) -> str:
         audio_bytes = self.synthesize(text, voice, speed)

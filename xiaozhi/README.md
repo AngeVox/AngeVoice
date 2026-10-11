@@ -8,7 +8,7 @@
 - Kokoro WebSocket 流式：日常对话推荐。
 - MOSS 预设音色流式：体验 MOSS-TTS-Nano。
 - MOSS 参考音频克隆：固定一段参考音频，让小智使用克隆音色说话。
-- 智控台预设：提供可复制配置，不改小智前端。
+- 智控台预设：可通过安装脚本导入数据库，不改小智前端。
 
 ## 前置条件
 
@@ -93,7 +93,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/angevox/AngeVoice/main/xiaoz
 3. 添加 `host.docker.internal:host-gateway`，方便小智容器访问宿主机 AngeVoice。
 4. 创建 `data/angevoice_prompts/`，用于放 MOSS/ZipVoice 克隆参考音频。
 5. 可选写入 `data/.config.yaml` 示例配置。
-6. 重启 `xiaozhi-esp32-server` 容器并尝试导入适配器。
+6. 可选导入智控台数据库预设；检测 `manager-api` 时不写入本地 TTS 配置。
+7. 仅重建 `xiaozhi-esp32-server` 容器，使新增挂载生效，并尝试导入适配器。
 
 ## 方式二：手动安装
 
@@ -130,11 +131,11 @@ volumes:
 
 也可以看：`xiaozhi/examples/docker-compose.patch.example.yml`。
 
-### 3. 重启小智 server
+### 3. 重建小智 server 使挂载生效
 
 ```bash
 # 按你的实际 compose 文件名执行，例如 docker-compose.yml：
-docker compose -f docker-compose.yml restart xiaozhi-esp32-server
+docker compose -f docker-compose.yml up -d --no-deps --force-recreate xiaozhi-esp32-server
 ```
 
 ### 4. 测试适配器导入
@@ -266,9 +267,9 @@ xiaozhi-server/data/angevoice_prompts/reference.wav
 
 建议：
 
-- 3-10 秒清晰单人声音。
+- 清晰单人声音，时长按目标模型的参考要求选择。
 - 尽量没有背景音乐和噪声。
-- 建议用 wav；mp3 也可以，但统一命名为 `reference.wav` 最省心。
+- 使用真实 WAV 文件，不将 MP3 直接改扩展名。MOSS 参考遵循裁剪上限，ZipVoice 推荐少于 3 秒、最长允许 15 秒。
 - 替换后无需重新安装适配器，下一次 TTS 请求会使用新音频。
 - ZipVoice 还要同步修改 `prompt_text`，让它和参考音频实际朗读文本一致。
 
@@ -304,10 +305,10 @@ data/angevoice_prompts/
 xiaozhi/manager/presets.yaml
 ```
 
-复制对应预设。
+安装脚本可导入数据库预设；手动配置时复制对应预设并补全 API key 和参考文本。检测到 `manager-api` 的部署不要再混写本地 `selected_module/TTS`。持久化细节见 [智控台指南](MANAGER_PRESETS.md)。
 
 我们只提供预设配置，不修改小智前端源码，避免侵入小智项目。
 
 ## 常见问题
 
-更多排障见：`xiaozhi/TROUBLESHOOTING.md`。
+更多排障见 [小智排障](TROUBLESHOOTING.md)。

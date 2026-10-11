@@ -530,6 +530,10 @@ def test_health_reports_restarting_when_unload_restart_is_scheduled(tmp_path):
     )
     app = create_app(config=cfg)
     state = app.state.angevoice
+    # 本例验证健康状态投影，不在 pytest 进程中启动真实退出定时器。
+    timer = MagicMock()
+    state._timer_factory = MagicMock(return_value=timer)
+    state._process_exit = MagicMock()
     state.handle_model_unload_completed(["moss"], reason="manual")
 
     payload = TestClient(app).get("/health").json()
@@ -537,6 +541,8 @@ def test_health_reports_restarting_when_unload_restart_is_scheduled(tmp_path):
     assert payload["status"] == "restarting"
     assert payload["restart"]["scheduled"] is True
     assert payload["restart"]["reason"] == "manual"
+    timer.start.assert_called_once_with()
+    state._process_exit.assert_not_called()
 
 
 def test_idle_unload_restart_hook_is_cancelled_when_new_connection_arrives(tmp_path):

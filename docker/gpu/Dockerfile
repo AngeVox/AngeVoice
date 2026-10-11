@@ -1,4 +1,4 @@
-FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+FROM nvidia/cuda:12.6.3-runtime-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -26,7 +26,9 @@ RUN for i in 1 2 3; do \
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.10 1 && \
     python3.10 -m pip install --upgrade pip
 
-ARG PYTORCH_VERSION=2.6.0
+ARG PYTORCH_VERSION=2.13.0
+ARG TORCHAUDIO_VERSION=2.11.0
+ARG TORCHCODEC_VERSION=0.13.0
 
 # 依赖约束先复制到镜像中，后续 pip install 全部使用同一份约束，避免 transformers 等间接依赖漂移。
 COPY docker/constraints-gpu.lock /app/docker/constraints-gpu.lock
@@ -34,16 +36,28 @@ COPY docker/constraints-gpu.lock /app/docker/constraints-gpu.lock
 # GPU 版 PyTorch。AngeVoice/MOSS 推理不需要 torchvision，保持镜像更轻。
 # 注意：不使用 -c constraints-gpu.lock，因为 CUDA index 无法解析其中的非 torch 依赖。
 RUN python3 -m pip install --no-cache-dir \
-    "torch==${PYTORCH_VERSION}+cu124" \
-    "torchaudio==${PYTORCH_VERSION}+cu124" \
-    --index-url https://download.pytorch.org/whl/cu124
+    "torch==${PYTORCH_VERSION}+cu126" \
+    "torchaudio==${TORCHAUDIO_VERSION}+cu126" \
+    --index-url https://download.pytorch.org/whl/cu126
+
+# TorchAudio 2.11 的稳定 ABI 支持 Torch 2.13；音频读写使用 CPU TorchCodec。
+# 明确使用 CPU 索引，避免引入面向新显卡的 CUDA 音视频解码依赖。
+RUN python3 -m pip install --no-cache-dir \
+    "torchcodec==${TORCHCODEC_VERSION}" \
+    --index-url https://download.pytorch.org/whl/cpu
+
+# 打包工具版本由本画像 constraints 管理；jieba 使用自身文件读取兼容分支。
+# 安装顺序区分 Torch 专用索引与画像工具约束。
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    python3 -m pip install -c /app/docker/constraints-gpu.lock setuptools "wheel==0.48.0"
 
 ARG INSTALL_MOSS=true
 ARG INSTALL_ZIPVOICE=true
 ARG MOSS_REPO=https://github.com/OpenMOSS/MOSS-TTS-Nano.git
 ARG MOSS_REF=b09d1962a7df4d4007146ea53880c4b282d83e39
 ARG MOSS_RUNTIME_PACKAGE=onnxruntime-gpu==1.20.2
-ARG MOSS_CUDNN_PACKAGE=nvidia-cudnn-cu12==9.1.0.70
+ARG MOSS_CUDNN_PACKAGE=nvidia-cudnn-cu12
 ENV MOSS_TTS_NANO_PATH=/opt/MOSS-TTS-Nano
 ENV ZIPVOICE_REPO_PATH=/opt/ZipVoice
 ENV LD_LIBRARY_PATH=/usr/local/lib/python3.10/dist-packages/nvidia/cudnn/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH}
@@ -51,6 +65,7 @@ ENV LD_LIBRARY_PATH=/usr/local/lib/python3.10/dist-packages/nvidia/cudnn/lib:/us
 # MOSS-TTS-Nano ONNX 推理运行时已预装在 GPU 镜像中，Web UI 可在
 # Kokoro、MOSS CPU、MOSS CUDA 之间切换而无需重新构建。
 # ONNX Runtime 1.20.x 在 CUDA 12 上需要 cuDNN 9 运行时。
+# cuDNN 精确版本统一由 constraints-gpu.lock 管理，与 Torch 依赖保持一致。
 # 保留上游 OpenMOSS 许可证到预构建镜像中。
 RUN if [ "$INSTALL_MOSS" = "true" ]; then \
       mkdir -p "$MOSS_TTS_NANO_PATH" && \
@@ -65,35 +80,55 @@ RUN if [ "$INSTALL_MOSS" = "true" ]; then \
       python3 -c "import sys; sys.path.insert(0, '$MOSS_TTS_NANO_PATH'); import onnx_tts_runtime; print('MOSS ONNX runtime import smoke check: OK')"; \
     fi
 
-# 复制项目
-COPY pyproject.toml README.md README_EN.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md ./
+# 先安装 pyproject 声明的完整依赖，再复制经常变化的源码。
+# editable 安装指向 /app/src；后续复制的模块和静态资源直接生效。
+# 可选 pip_config secret 只在构建时提供镜像源，不写入最终镜像。
+COPY pyproject.toml README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md ./
+COPY vendor/ZipVoice/LICENSE vendor/ZipVoice/LICENSE
+COPY src/kokoro_tts/__init__.py src/kokoro_tts/__init__.py
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    python3 -m pip install -c /app/docker/constraints-gpu.lock -e ".[tn]"
+
+# ZipVoice 在标准 GPU 镜像中支持 PyTorch CUDA runtime，同时保留已冻结的 ONNX INT8 CPU fallback。
+# 仍复用 onnxruntime-gpu 的 CPUExecutionProvider，不额外安装 onnxruntime CPU 包，避免覆盖 MOSS CUDA runtime。
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
+      python3 -m pip install -c /app/docker/constraints-gpu.lock huggingface_hub lhotse vocos pydub cn2an inflect piper_phonemize safetensors; \
+    fi
+
+# 预装 spaCy 英文模型（misaki/kokoro 依赖，避免每次启动重新下载）。
+RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+    --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
+    python3 -m pip install \
+    en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+
+COPY README_EN.md ./
 COPY licenses/ licenses/
 COPY src/ src/
 COPY scripts/ scripts/
 COPY vendor/ZipVoice/ /opt/ZipVoice/
 
-# 安装项目。使用 editable 模式让 Compose 挂载的模板/静态资源能立即生效。
-RUN python3 -m pip install --no-cache-dir -c /app/docker/constraints-gpu.lock -e ".[tn]"
-
-# ZipVoice 在标准 GPU 镜像中支持 PyTorch CUDA runtime，同时保留已冻结的 ONNX INT8 CPU fallback。
-# 仍复用 onnxruntime-gpu 的 CPUExecutionProvider，不额外安装 onnxruntime CPU 包，避免覆盖 MOSS CUDA runtime。
 RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
-      python3 -m pip install --no-cache-dir -c /app/docker/constraints-gpu.lock huggingface_hub lhotse vocos pydub cn2an inflect piper_phonemize safetensors "setuptools<81" && \
       mkdir -p /app/licenses && cp /opt/ZipVoice/LICENSE /app/licenses/ZipVoice-Apache-2.0-LICENSE && \
       python3 -c "import sys, onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers(); sys.path.insert(0, '/opt/ZipVoice'); from zipvoice.bin.infer_zipvoice_onnx import OnnxModel, generate_sentence; from zipvoice.tokenizer.tokenizer import EmiliaTokenizer; from zipvoice.utils.feature import VocosFbank; from kokoro_tts.zipvoice.runtime_cuda_torch import ZipVoiceTorchCudaRuntime; print('ZipVoice CUDA adapter + ONNX CPU fallback import smoke check: OK')"; \
     fi
 
 # 构建阶段验证已安装依赖元数据一致性，尽早发现运行时依赖冲突。
-RUN python3 -m pip check
+RUN python3 -m pip check && \
+    python3 -c "from importlib.metadata import version; assert version('torch') == '${PYTORCH_VERSION}+cu126'; assert version('torchaudio') == '${TORCHAUDIO_VERSION}+cu126'; assert version('torchcodec').split('+')[0] == '${TORCHCODEC_VERSION}'; print('Torch and audio runtime versions: OK')" && \
+    python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '83.0.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
 
-# 预装 spaCy 英文模型（misaki/kokoro 依赖，避免每次启动重新下载）
-RUN python3 -m pip install --no-cache-dir \
-    en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+# 仅更新 Ubuntu 主来源的系统组件，不更新 NVIDIA 附加来源的运行库。
+RUN apt-get -o Dir::Etc::sourceparts=- update && \
+    apt-get -o Dir::Etc::sourceparts=- upgrade -y --no-install-recommends && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 构建阶段验证 Kokoro import 链，避免 transformers/torch 版本组合漂移到运行时才失败。
 RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
 
-# Validate actual reference/output audio I/O, not only runtime imports.
+# 验证参考音频与输出音频的实际读写，及时发现解码库缺失。
 RUN python3 scripts/check_runtime_audio_io.py
 
 COPY docker/entrypoint.sh /entrypoint.sh

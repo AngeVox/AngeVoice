@@ -1,16 +1,16 @@
-"""Phase 0 architecture ratchets.
+"""架构门禁：约束已知热点、模块加载依赖与 worker 的职责方向。
 
-These checks do not claim the current boundaries are clean. They prevent known
-debt from growing while the implementation is split behind characterization
-tests. A baseline entry must be removed when its function is split or reduced
-to the shared threshold.
+复杂度使用现有 AST 近似计数，不等同于完整 McCabe 分析。热点降低后须
+收紧基线，达到通用门槛后移除豁免；门禁通过不代表架构债务已全部清除。
 """
 
 from __future__ import annotations
 
 import ast
 import importlib.util
+import sys
 from pathlib import Path
+from textwrap import indent
 
 import pytest
 
@@ -20,9 +20,7 @@ PACKAGE_ROOT = ROOT / "src" / "kokoro_tts"
 MAX_NEW_FUNCTION_COMPLEXITY = 15
 pytestmark = pytest.mark.quality
 
-# AST McCabe approximation for the current first-party hotspots. Existing
-# functions may decrease, but must not exceed these values. No new unlisted
-# function may exceed MAX_NEW_FUNCTION_COMPLEXITY.
+# 第一方具名函数共用同一计数器。既有热点只降不升，其他函数不得超过通用门槛。
 COMPLEXITY_BASELINE = {
     "kokoro_tts.routes.status_parts.models.model_capabilities": 16,
     "kokoro_tts.validation._looks_like_non_natural_text": 20,
@@ -92,7 +90,8 @@ def _module_name(path: Path) -> str:
     return ".".join(["kokoro_tts", *parts])
 
 
-def _walk_definitions(body: list[ast.stmt], prefix: str = ""):
+def _walk_definitions(body: list[ast.AST], prefix: str = ""):
+    """类/函数改变词法前缀，其他语法节点只展开，避免漏掉控制流内的定义。"""
     for node in body:
         if isinstance(node, ast.ClassDef):
             yield from _walk_definitions(node.body, f"{prefix}{node.name}.")
@@ -100,6 +99,8 @@ def _walk_definitions(body: list[ast.stmt], prefix: str = ""):
             name = f"{prefix}{node.name}"
             yield name, node
             yield from _walk_definitions(node.body, f"{name}.<locals>.")
+        else:
+            yield from _walk_definitions(list(ast.iter_child_nodes(node)), prefix)
 
 
 def _complexities() -> dict[str, int]:
@@ -111,7 +112,9 @@ def _complexities() -> dict[str, int]:
             counter = _DecisionCounter()
             for statement in node.body:
                 counter.visit(statement)
-            result[f"{module}.{name}"] = counter.score
+            key = f"{module}.{name}"
+            # 条件分支或访问器可共用名称，低分定义不能覆盖已经发现的高分定义。
+            result[key] = max(result.get(key, 0), counter.score)
     return result
 
 
@@ -153,6 +156,100 @@ def test_complexity_ratchet_requires_an_explicit_baseline_update(
     else:
         assert not regressions
         assert not improvements
+
+
+@pytest.mark.parametrize(
+    "suite",
+    [
+        "if flag:\n{definition}",
+        "if flag:\n    pass\nelse:\n{definition}",
+        "with context:\n{definition}",
+        "async with context:\n{definition}",
+        "for item in values:\n{definition}",
+        "async for item in values:\n{definition}",
+        "for item in values:\n    pass\nelse:\n{definition}",
+        "while flag:\n{definition}",
+        "while flag:\n    pass\nelse:\n{definition}",
+        "try:\n{definition}\nexcept Exception:\n    pass",
+        "try:\n    pass\nexcept Exception:\n{definition}",
+        "try:\n    pass\nexcept Exception:\n    pass\nelse:\n{definition}",
+        "try:\n    pass\nfinally:\n{definition}",
+        "match flag:\n    case True:\n{definition}",
+    ],
+)
+def test_definition_scan_finds_control_flow_functions_with_lexical_names(suite):
+    """控制流不建立新词法作用域；异步和异常分支也不能漏扫。"""
+    definition = "def target(value):\n    if value:\n        return 1\n    return 0"
+    depth = 8 if suite.startswith("match ") else 4
+    suite = suite.format(definition=indent(definition, " " * depth))
+    tree = ast.parse("class Owner:\n    async def outer(self):\n" + indent(suite, " " * 8))
+    found = dict(_walk_definitions(tree.body))
+    assert set(found) == {"Owner.outer", "Owner.outer.<locals>.target"}
+    expected_nodes = {
+        id(node) for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    assert {id(node) for node in found.values()} == expected_nodes
+
+
+def test_definition_scan_keeps_local_class_and_method_ownership():
+    """局部类和方法名称不能误归到外层类或模块。"""
+    tree = ast.parse(
+        "if enabled:\n"
+        "    class Owner:\n"
+        "        def outer(self):\n"
+        "            with context:\n"
+        "                class Local:\n"
+        "                    if enabled:\n"
+        "                        def method(self):\n"
+        "                            return 1\n"
+    )
+    assert set(name for name, _node in _walk_definitions(tree.body)) == {
+        "Owner.outer", "Owner.outer.<locals>.Local.method",
+    }
+
+
+@pytest.mark.parametrize("complex_first", [True, False])
+def test_complexity_scan_cannot_hide_a_redefinition_behind_a_simpler_branch(
+    tmp_path, monkeypatch, complex_first,
+):
+    """两条分支共用名称时，任一高复杂度定义都必须触发门禁。"""
+    complex_body = "".join(f"    if value == {index}:\n        value += 1\n" for index in range(15))
+    complex_definition = "def choose(value):\n" + complex_body + "    return value\n"
+    simple_definition = "def choose(value):\n    return value\n"
+    first, second = (
+        (complex_definition, simple_definition)
+        if complex_first else (simple_definition, complex_definition)
+    )
+    (tmp_path / "example.py").write_text(
+        "if enabled:\n" + indent(first, "    ") + "else:\n" + indent(second, "    "),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "PACKAGE_ROOT", tmp_path)
+    current = _complexities()
+    assert current == {"kokoro_tts.example.choose": 16}
+    regressions, improvements = _complexity_ratchet_deltas(current, {})
+    assert regressions == {"kokoro_tts.example.choose": (16, 15)}
+    assert improvements == {}
+
+
+def test_complexity_scan_measures_nested_work_without_charging_its_owner(tmp_path, monkeypatch):
+    """局部函数独立计分，不能漏掉，也不能重复记到外层函数。"""
+    body = "".join(f"    if value == {index}:\n        value += 1\n" for index in range(15))
+    child = "def target(value):\n" + body + "    return value\n"
+    (tmp_path / "example.py").write_text(
+        "def owner():\n    with context:\n" + indent(child, "        ") + "    return 1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "PACKAGE_ROOT", tmp_path)
+    current = _complexities()
+    assert current == {
+        "kokoro_tts.example.owner": 1,
+        "kokoro_tts.example.owner.<locals>.target": 16,
+    }
+    assert _complexity_ratchet_deltas(current, {})[0] == {
+        "kokoro_tts.example.owner.<locals>.target": (16, 15),
+    }
 
 
 def test_first_party_function_complexity_only_moves_down() -> None:

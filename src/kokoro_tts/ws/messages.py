@@ -32,7 +32,7 @@ class MessageParsingMixin:
             raise WebSocketPayloadTooLarge(f"WebSocket message exceeds {limit} bytes")
         try:
             value = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise WebSocketPayloadInvalid("WebSocket message must be a JSON object") from exc
         if not isinstance(value, dict):
             raise WebSocketPayloadInvalid("WebSocket message must be a JSON object")

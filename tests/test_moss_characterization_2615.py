@@ -24,6 +24,82 @@ from kokoro_tts.moss_runtime.streaming import (
 )
 
 
+def test_isolated_load_cleanup_failure_preserves_load_error_and_allows_retry(monkeypatch, caplog):
+    from kokoro_tts import moss_engine as module
+    from kokoro_tts.config import TTSConfig
+
+    clients = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.number = len(clients)
+            self.closed = False
+            clients.append(self)
+
+        def load(self, *, timeout):
+            if self.number == 0:
+                raise ValueError("primary load failure")
+            return {"actual_provider": "cpu", "sample_rate": 24000}
+
+        def close(self, *, kill):
+            self.closed = True
+            assert kill is True
+            if self.number == 0:
+                raise RuntimeError("cleanup-secret-marker")
+
+    monkeypatch.setattr(module, "EngineProcessClient", Client)
+    engine = module.MossNanoEngine(TTSConfig(), process_isolation=True)
+    try:
+        with pytest.raises(ValueError, match="primary load failure"):
+            engine.load()
+        assert clients[0].closed
+        assert engine._process_client is None
+        assert not engine.is_loaded
+        assert engine._load_error == "primary load failure"
+        assert "cleanup-secret-marker" not in caplog.text
+
+        assert engine.load() is engine
+        assert engine.is_loaded
+        assert engine._load_error == ""
+        assert engine.sample_rate == 24000
+        assert len(clients) == 2
+    finally:
+        engine._executor.shutdown(wait=True)
+
+
+def test_isolated_request_cleanup_failure_preserves_request_error(caplog):
+    from kokoro_tts import moss_engine as module
+    from kokoro_tts.config import TTSConfig
+
+    class Client:
+        is_loaded = True
+        closed = False
+
+        def request(self, command, payload, *, timeout):
+            raise ValueError("primary request failure")
+
+        def close(self, *, kill):
+            self.closed = True
+            assert kill is True
+            raise RuntimeError("cleanup-secret-marker")
+
+    engine = module.MossNanoEngine(TTSConfig(), process_isolation=True)
+    client = Client()
+    engine._process_client = client
+    engine._loaded = True
+    try:
+        with pytest.raises(ValueError, match="primary request failure"):
+            engine._synthesize_array_process_isolated(
+                text="hello", voice="", speed=1.0, prompt_audio_path=None, timeout=2,
+            )
+        assert client.closed
+        assert engine._process_client is client
+        assert not engine.is_healthy
+        assert "cleanup-secret-marker" not in caplog.text
+    finally:
+        engine._executor.shutdown(wait=True)
+
+
 def test_cancelled_moss_worker_waiting_for_runtime_lock_skips_prompt(monkeypatch):
     from kokoro_tts.config import TTSConfig
     from kokoro_tts.moss_engine import MossNanoEngine

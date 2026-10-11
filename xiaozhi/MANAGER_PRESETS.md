@@ -129,12 +129,12 @@ MYSQL_DATABASE
 ## 验证是否导入成功
 
 ```bash
-docker exec -it xiaozhi-esp32-server-db mysql -uroot -p123456 xiaozhi_esp32_server -e "select id, model_type, model_code, model_name, is_default, is_enabled from ai_model_config where id like 'TTS_AngeVoice%';"
+docker exec -it xiaozhi-esp32-server-db mysql -uroot -p xiaozhi_esp32_server -e "select id, model_type, model_code, model_name, is_default, is_enabled from ai_model_config where id like 'TTS_AngeVoice%';"
 
-docker exec -it xiaozhi-esp32-server-db mysql -uroot -p123456 xiaozhi_esp32_server -e "select id, model_type, provider_code, name from ai_model_provider where id like 'SYSTEM_TTS_AngeVoice%';"
+docker exec -it xiaozhi-esp32-server-db mysql -uroot -p xiaozhi_esp32_server -e "select id, model_type, provider_code, name from ai_model_provider where id like 'SYSTEM_TTS_AngeVoice%';"
 ```
 
-如果能看到 AngeVoice 记录，说明智控台持久化成功。
+命令会交互要求数据库密码，使用实际数据库名和账号，不把密码写入命令或问题报告。能看到 AngeVoice 记录表示预设已入库；再从小智实际调用验证接入。
 
 ## 与小智前端的关系
 

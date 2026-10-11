@@ -39,18 +39,23 @@ class TokenBucket:
 
     def acquire(self) -> bool:
         with self._lock:
-            now = time.monotonic()
-            elapsed = now - self._last_refill
-            self._tokens = min(self._burst, self._tokens + elapsed * self._qps)
-            self._last_refill = now
+            self._refill()
             if self._tokens >= 1.0:
                 self._tokens -= 1.0
                 return True
             return False
 
+    def _refill(self) -> None:
+        """调用方持有桶锁；查询配额或闲置状态也须反映经过的时间。"""
+        now = time.monotonic()
+        elapsed = now - self._last_refill
+        self._tokens = min(self._burst, self._tokens + elapsed * self._qps)
+        self._last_refill = now
+
     @property
     def retry_after(self) -> float:
         with self._lock:
+            self._refill()
             if self._tokens >= 1.0:
                 return 0.0
             return (1.0 - self._tokens) / self._qps if self._qps > 0 else 1.0
@@ -58,6 +63,7 @@ class TokenBucket:
     @property
     def idle(self) -> bool:
         with self._lock:
+            self._refill()
             return self._tokens >= float(self._burst)
 
 
@@ -76,11 +82,12 @@ class _BucketRegistry:
 
     def get_bucket(self, key: str) -> TokenBucket:
         with self._lock:
+            # 先回收再取得本次桶，避免新建的满桶在首次消费前被删除。
+            self._maybe_cleanup()
             bucket = self._buckets.get(key)
             if bucket is None:
                 bucket = TokenBucket(self._qps, self._burst)
                 self._buckets[key] = bucket
-            self._maybe_cleanup()
             return bucket
 
     def _maybe_cleanup(self) -> None:

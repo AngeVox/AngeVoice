@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from ..audio import normalize_browser_preview_wav_to_pcm16_bytes, normalize_reference_wav_to_pcm16_bytes
+from ..http_input import FORM_OVERHEAD_BYTES, limited_form
 from ..service_state import ServiceState
 from ..zipvoice.assets import ZipVoiceAssetManager
 
@@ -57,62 +58,62 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
 
     async def save_profile_for_engine(engine: str, request: Request) -> dict:
         model = require_profile_engine(engine)
-        form = await request.form()
-        upload = form.get("reference_audio") or form.get("prompt_audio")
-        if not upload or not getattr(upload, "filename", ""):
-            raise HTTPException(status_code=400, detail="请上传 WAV 参考音频")
-        if not str(upload.filename).lower().endswith(".wav"):
-            raise HTTPException(status_code=400, detail="保存音色暂仅支持 WAV 参考音频")
         max_bytes = state.voice_profiles.upload_limit_bytes(model)
-        content = await upload.read(max_bytes + 1)
-        if len(content) > max_bytes:
-            raise HTTPException(status_code=413, detail=f"{model} 参考音频超过大小限制")
-        duration = _duration_seconds(content)
-        if duration is None:
-            raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
-        max_seconds = state.voice_profiles.reference_max_seconds(model)
-        if duration > max_seconds:
-            raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。ZipVoice 官方建议单人参考音频少于 3 秒，请裁剪后重试。")
-        try:
-            normalized_content = normalize_reference_wav_to_pcm16_bytes(content)
-            profile = state.voice_profiles.save(
-                model, voice_id=str(form.get("voice_id") or ""), name=str(form.get("name") or ""),
-                prompt_text=str(form.get("prompt_text") or ""), audio_bytes=normalized_content, filename=str(upload.filename),
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        state.cache_clear()
-        return {"ok": True, "engine": model, "profile": profile, "duration_seconds": round(duration, 3), "duration_warning": "ZipVoice 官方建议单人参考音频少于 3 秒；较长音频可能降低速度或音质。" if duration > 3 else ""}
+        async with limited_form(request, max_bytes + FORM_OVERHEAD_BYTES) as form:
+            upload = form.get("reference_audio") or form.get("prompt_audio")
+            if not upload or not getattr(upload, "filename", ""):
+                raise HTTPException(status_code=400, detail="请上传 WAV 参考音频")
+            if not str(upload.filename).lower().endswith(".wav"):
+                raise HTTPException(status_code=400, detail="保存音色暂仅支持 WAV 参考音频")
+            content = await upload.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"{model} 参考音频超过大小限制")
+            duration = _duration_seconds(content)
+            if duration is None:
+                raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
+            max_seconds = state.voice_profiles.reference_max_seconds(model)
+            if duration > max_seconds:
+                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。ZipVoice 官方建议单人参考音频少于 3 秒，请裁剪后重试。")
+            try:
+                normalized_content = normalize_reference_wav_to_pcm16_bytes(content)
+                profile = state.voice_profiles.save(
+                    model, voice_id=str(form.get("voice_id") or ""), name=str(form.get("name") or ""),
+                    prompt_text=str(form.get("prompt_text") or ""), audio_bytes=normalized_content, filename=str(upload.filename),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            state.cache_clear()
+            return {"ok": True, "engine": model, "profile": profile, "duration_seconds": round(duration, 3), "duration_warning": "ZipVoice 官方建议单人参考音频少于 3 秒；较长音频可能降低速度或音质。" if duration > 3 else ""}
 
     async def preview_reference_for_engine(engine: str, request: Request) -> Response:
         model = require_profile_engine(engine)
-        form = await request.form()
-        upload = form.get("reference_audio") or form.get("prompt_audio")
-        if not upload or not getattr(upload, "filename", ""):
-            raise HTTPException(status_code=400, detail="请上传 WAV 参考音频")
-        if not str(upload.filename).lower().endswith(".wav"):
-            raise HTTPException(status_code=400, detail="参考音频试听暂仅支持 WAV 文件")
         max_bytes = state.voice_profiles.upload_limit_bytes(model)
-        content = await upload.read(max_bytes + 1)
-        if len(content) > max_bytes:
-            raise HTTPException(status_code=413, detail=f"{model} 参考音频超过大小限制")
-        duration = _duration_seconds(content)
-        if duration is None:
-            raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
-        max_seconds = state.voice_profiles.reference_max_seconds(model)
-        if duration > max_seconds:
-            raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。ZipVoice 官方建议单人参考音频少于 3 秒，请裁剪后重试。")
-        try:
-            normalized = normalize_browser_preview_wav_to_pcm16_bytes(content)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail="参考音频无法转换为可试听 WAV") from exc
-        headers = {
-            "X-AngeVoice-Audio-Contract": "PCM16_MONO_24000", "X-AngeVoice-Duration-Seconds": f"{duration:.3f}",
-            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-        }
-        if duration > 3:
-            headers["X-AngeVoice-Reference-Warning"] = "exceeds-recommended-duration"
-        return Response(content=normalized, media_type="audio/wav", headers=headers)
+        async with limited_form(request, max_bytes + FORM_OVERHEAD_BYTES) as form:
+            upload = form.get("reference_audio") or form.get("prompt_audio")
+            if not upload or not getattr(upload, "filename", ""):
+                raise HTTPException(status_code=400, detail="请上传 WAV 参考音频")
+            if not str(upload.filename).lower().endswith(".wav"):
+                raise HTTPException(status_code=400, detail="参考音频试听暂仅支持 WAV 文件")
+            content = await upload.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"{model} 参考音频超过大小限制")
+            duration = _duration_seconds(content)
+            if duration is None:
+                raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
+            max_seconds = state.voice_profiles.reference_max_seconds(model)
+            if duration > max_seconds:
+                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。ZipVoice 官方建议单人参考音频少于 3 秒，请裁剪后重试。")
+            try:
+                normalized = normalize_browser_preview_wav_to_pcm16_bytes(content)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="参考音频无法转换为可试听 WAV") from exc
+            headers = {
+                "X-AngeVoice-Audio-Contract": "PCM16_MONO_24000", "X-AngeVoice-Duration-Seconds": f"{duration:.3f}",
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            }
+            if duration > 3:
+                headers["X-AngeVoice-Reference-Warning"] = "exceeds-recommended-duration"
+            return Response(content=normalized, media_type="audio/wav", headers=headers)
 
     async def reference_audio_for_profile(engine: str, voice_id: str) -> Response:
         model = require_profile_engine(engine)

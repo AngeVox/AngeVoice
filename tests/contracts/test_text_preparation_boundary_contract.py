@@ -36,10 +36,8 @@ def _invoke_with_prepared(method, *args, **kwargs):
 def _kokoro_engine():
     from kokoro_tts.engine import TTSEngine
 
-    engine = TTSEngine.__new__(TTSEngine)
+    engine = TTSEngine(SimpleNamespace(max_text_length=10_000, request_timeout_seconds=2.0))
     engine._loaded = True
-    engine.config = SimpleNamespace(max_text_length=10_000, request_timeout_seconds=2.0)
-    engine._runtime_lock = threading.RLock()
     engine._do_synthesize = lambda text, _voice, _speed: text
     return engine
 

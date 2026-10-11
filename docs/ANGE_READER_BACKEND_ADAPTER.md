@@ -1,164 +1,63 @@
-# AngeVoice 后端接入指南（阅读器适配）
+# 阅读器与客户端接入
 
-> 本文档面向 **AngeReader / Koodo / 自定义阅读器** 开发者，说明如何通过 AngeVoice TTS API 实现文本朗读、语音克隆和流式播放。
+面向 AngeReader、Koodo 或自定义阅读器。完整协议见 [API 参考](API_REFERENCE.md)。启用 API key 时 HTTP 带 `Authorization: Bearer <key>`；浏览器 WS 可在首包传 `token`，原生 WS 也可带 Authorization 头。
 
----
+## 能力与音色发现
 
-## 快速接入
-
-### 1. 获取 TTS 能力
-
-```bash
-GET /v1/tts/capabilities
-```
-
-返回当前模型支持的编码格式、音色列表和音频参数：
+`GET /v1/tts/capabilities` 返回服务 envelope，音色位于 `models[].voices`。下面仅展示与阅读器有关的字段，省略其他能力：
 
 ```json
 {
-  "model": { "id": "kokoro", "formats": ["wav", "pcm", "mp3"] },
-  "encodings": ["binary", "base64"],
-  "voices": [
-    {
-      "id": "zm_010",
-      "display_name": "中文男声 010",
-      "gender": "male",
-      "roles": ["male"]
-    }
-  ]
+  "service": "AngeVoice",
+  "current_model": "kokoro",
+  "formats": ["wav", "pcm"],
+  "models": [{
+    "id": "kokoro",
+    "formats": ["wav", "pcm"],
+    "voices": [{"id": "zm_010", "display_name": "中文男声 010", "gender": "male", "role_hints": ["male"]}]
+  }]
 }
 ```
 
-### 2. 基础 TTS 调用
+`GET /v1/audio/voices?model=kokoro&detail=true` 也返回对象，`voices` 是 ID 列表，详细信息位于 `voice_details`，不是顶层数组：
 
-```bash
+```json
+{
+  "model": "kokoro",
+  "voices": ["zm_010"],
+  "count": 1,
+  "voice_details": [{"id": "zm_010", "display_name": "中文男声 010", "gender": "male", "role_hints": ["male"]}]
+}
+```
+
+只读发现不会加载模型权重。格式随 FFmpeg 配置变化，目录公开性由 `public_status_endpoints` 控制。
+
+## HTTP 与 WebView 播放
+
+公开模型使用 `kokoro`、`moss`、`zipvoice`。最小 JSON 请求：
+
+```http
 POST /v1/audio/speech
 Content-Type: application/json
+Authorization: Bearer YOUR_TOKEN
 
-{
-  "model": "kokoro",
-  "input": "要朗读的文本",
-  "voice": "zm_010",
-  "response_format": "wav",
-  "response_encoding": "base64"
-}
+{"model":"kokoro","input":"要朗读的文本","voice":"zm_010","response_format":"wav","response_encoding":"base64"}
 ```
 
-**参数说明：**
+`response_encoding=base64` 返回 JSON，`audio` 是裸 base64，`audio_base64` 是 data URL，可赋给 `<audio>.src`。同时返回 `request_id`、`model`、`voice`、`media_type`、`sample_rate`、`channels` 和 `bytes`。默认 `binary` 直接返回音频字节。
 
-| 参数 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `model` | string | 是 | `kokoro`、`moss`；如已保存 ZipVoice 音色，也可使用 `zipvoice` |
-| `input` | string | 是 | 待合成文本 |
-| `voice` | string | 是 | 音色 ID（见 `/v1/tts/capabilities`） |
-| `response_format` | string | 否 | `wav`（默认）、`mp3`、`pcm` |
-| `response_encoding` | string | 否 | `binary`（默认，返回音频流）、`base64`（返回 JSON） |
-| `speed` | float | 否 | 语速倍率，默认 1.0 |
+MOSS 克隆使用 `/api/tts` multipart：`model=moss`、`text`、`voice=Junhao`、`prompt_audio=@reference.wav`。ZipVoice 临时克隆还必须传对应的 `prompt_text`；重复使用时推荐先保存 Profile，再以保存的音色 ID 请求 `zipvoice`。
 
-### 3. Base64 响应格式
+## WS 播放与停止
 
-设置 `response_encoding=base64` 后返回 JSON：
+连接 `/ws/v1/tts` 后发送 `text`，不要沿用 HTTP 的 `input`：
 
 ```json
-{
-  "request_id": "...",
-  "model": "kokoro",
-  "voice": "zm_010",
-  "response_format": "wav",
-  "media_type": "audio/wav",
-  "encoding": "base64",
-  "audio": "<raw base64>",
-  "audio_base64": "data:audio/wav;base64,<base64>",
-  "sample_rate": 24000,
-  "channels": 1,
-  "bytes": 123456
-}
+{"model":"kokoro","text":"长文本内容","voice":"zm_010","format":"pcm_s16le","binary":false,"token":"YOUR_TOKEN"}
 ```
 
-> **WebView 播放提示：** 直接将 `audio_base64` 赋值给 `<audio>.src` 即可播放，无需额外解码。
+JSON 模式解码每个 audio 事件的 base64 `data`；binary 模式先收 audio 元数据，再收下一二进制消息。PCM 按事件的采样率/声道播放，不能硬编码三模型为同一格式。WAV 分包各有头，不能直接串接成一个合法 WAV。
 
-### 4. 音色详情
+发送 `{"type":"cancel"}` 或 `{"type":"stop"}` 取消本次请求。普通取消保留模型，底层原生任务仍可能短暂忙碌。监听 `done`、`cancelled`、`error`，并处理 `segment_error`；连接关闭或队列耗尽不等于成功完成。
 
-```bash
-GET /v1/audio/voices?detail=true
-```
-
-返回每个音色的性别和显示名，适合阅读器音色选择 UI：
-
-```json
-[
-  {
-    "id": "zm_010",
-    "display_name": "中文男声 010",
-    "gender": "male",
-    "roles": ["male"]
-  },
-  {
-    "id": "zf_010",
-    "display_name": "中文女声 010",
-    "gender": "female",
-    "roles": ["female"]
-  }
-]
-```
-
----
-
-## MOSS 语音克隆
-
-```bash
-POST /api/tts
-Content-Type: multipart/form-data
-
-text=要朗读的文本
-model=moss
-voice=custom
-prompt_audio=@reference.wav
-response_encoding=base64
-```
-
-克隆场景下 `prompt_audio` 传参考音频文件，服务端会自动提取说话人特征。
-
-ZipVoice 临时克隆还需要同时传入与参考录音完全对应的 `prompt_text`；更推荐先在 Studio 保存音色，再由阅读器使用保存后的音色 ID 调用 `zipvoice`。
-
----
-
-## 流式播放（WebSocket）
-
-```bash
-WS /ws/v1/tts
-```
-
-发送：
-
-```json
-{
-  "model": "kokoro",
-  "input": "长文本...",
-  "voice": "zm_010",
-  "format": "pcm"
-}
-```
-
-服务端以小包推送音频片段，适合边下边播。
-
----
-
-## 认证
-
-如服务端启用了 `KOKORO_API_KEY`，所有请求需携带：
-
-```
-Authorization: Bearer <your-api-key>
-```
-
----
-
-## 常见问题
-
-| 问题 | 解决方案 |
-|---|---|
-| 返回 401 | 检查 API Key 是否正确，Header 格式为 `Bearer <key>` |
-| 音频无声 | 检查 `response_format` 是否与播放器兼容；PCM 需指定采样率 |
-| 克隆音色不像 | 参考音频应清晰、单人、无背景音；ZipVoice 官方建议少于 3 秒，MOSS 请遵循当前配置的参考音频上限 |
-| 流式播放卡顿 | 尝试降低文本长度或切换 Kokoro 模型 |
+401 时核对 key；有声音但无法播放时先检查 PCM/WAV、采样率和声道；克隆相似度需试听，清晰单人参考比延长录音更重要。ZipVoice 建议短参考，服务上限和 MOSS 裁剪规则见 [模型运行时](MODEL_RUNTIME.md)。

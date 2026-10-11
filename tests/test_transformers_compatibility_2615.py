@@ -62,21 +62,38 @@ def test_transformers_runtime_constraints_are_synchronized():
 
 
 def test_security_profiles_keep_explicit_torch_and_audio_pairs():
-    expected = {"cpu": ("2.13.0", "2.11.0"), "gpu": ("2.6.0", "2.6.0"), "legacy-gpu": ("2.6.0", "2.6.0")}
+    expected = {"cpu": ("2.13.0", "2.11.0"), "gpu": ("2.13.0", "2.11.0"), "legacy-gpu": ("2.6.0", "2.6.0")}
     for profile, (torch_version, audio_version) in expected.items():
         dockerfile = (REPO_ROOT / "docker" / profile / "Dockerfile").read_text(encoding="utf-8")
         compose = (REPO_ROOT / "docker" / profile / "docker-compose.yml").read_text(encoding="utf-8")
         assert "RUN python3 scripts/check_runtime_audio_io.py" in dockerfile
         assert f"ARG PYTORCH_VERSION={torch_version}" in dockerfile
         assert f'PYTORCH_VERSION: "{torch_version}"' in compose
-        if profile == "cpu":
+        if profile in {"cpu", "gpu"}:
             assert f"ARG TORCHAUDIO_VERSION={audio_version}" in dockerfile
             assert "ARG TORCHCODEC_VERSION=0.13.0" in dockerfile
         else:
             assert '"torchaudio==${PYTORCH_VERSION}' in dockerfile
     assert "torch==2.13.0" in (REPO_ROOT / "requirements/test-torch-cpu.in").read_text()
     assert "/whl/cu118" in (REPO_ROOT / "docker/legacy-gpu/Dockerfile").read_text()
-    assert "/whl/cu124" in (REPO_ROOT / "docker/gpu/Dockerfile").read_text()
+    assert "/whl/cu126" in (REPO_ROOT / "docker/gpu/Dockerfile").read_text()
+
+
+def test_standard_gpu_cudnn_lock_is_compatible_with_public_extra_without_compose_override():
+    from packaging.requirements import Requirement
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    extra = pyproject["project"]["optional-dependencies"]["moss-gpu"]
+    requirement = next(Requirement(spec) for spec in extra if spec.startswith("nvidia-cudnn-cu12"))
+    locked = (REPO_ROOT / "docker/constraints-gpu.lock").read_text(encoding="utf-8")
+    version = re.search(r"^nvidia-cudnn-cu12==([^\s]+)$", locked, re.MULTILINE).group(1)
+    assert version == "9.10.2.21"
+    assert requirement.specifier.contains(version)
+    compose = (REPO_ROOT / "docker/gpu/docker-compose.yml").read_text(encoding="utf-8")
+    assert "MOSS_CUDNN_PACKAGE:" not in compose
+    dockerfile = (REPO_ROOT / "docker/gpu/Dockerfile").read_text(encoding="utf-8")
+    assert "FROM nvidia/cuda:12.6.3-runtime-ubuntu22.04" in dockerfile
+    assert "ARG MOSS_CUDNN_PACKAGE=nvidia-cudnn-cu12\n" in dockerfile
 
 
 def test_patched_torch_preserves_tensor_checkpoint_and_rejects_untrusted_objects(tmp_path):
@@ -101,6 +118,26 @@ def test_optional_model_download_extras_require_compatible_hub_line():
 
     for extra in ("moss", "zipvoice", "moss-gpu"):
         assert "huggingface_hub>=1.3.0,<2" in optional[extra]
+
+
+def test_packaging_security_baseline_has_one_profile_pin_and_no_obsolete_runtime_cap():
+    """发行工具服从画像锁，运行时 extra 不阻止安全升级。"""
+    from packaging.requirements import Requirement
+
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    builder = next(Requirement(spec) for spec in project["build-system"]["requires"]
+                   if Requirement(spec).name == "setuptools")
+    assert builder.specifier.contains("83.0.0")
+    assert not builder.specifier.contains("80.9.0")
+    for dependencies in project["project"]["optional-dependencies"].values():
+        assert all(Requirement(spec).name != "setuptools" for spec in dependencies)
+    for profile, path in zip(("cpu", "gpu", "legacy-gpu"), CONSTRAINT_FILES):
+        tools = [line for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.startswith("setuptools")]
+        assert tools == ["setuptools==83.0.0"]
+        dockerfile = (REPO_ROOT / "docker" / profile / "Dockerfile").read_text(encoding="utf-8")
+        assert "setuptools<81" not in dockerfile and "setuptools==80.9.0" not in dockerfile
+        assert "assert version('setuptools') == '83.0.0'" in dockerfile
 
 
 def test_transformers_upgrade_preserves_disallowed_runtime_pins():

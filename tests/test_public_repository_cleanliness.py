@@ -6,16 +6,25 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_DOCS = [ROOT / "README.md", ROOT / "README_EN.md", *(ROOT / "docs").glob("*.md")]
+# 覆盖所有第一方公开说明；vendor 上游快照保留其原始文档，不套用项目文案规则。
+PUBLIC_DOCS = [
+    *ROOT.glob("*.md"),
+    *(ROOT / "docs").rglob("*.md"),
+    *(ROOT / "docker").rglob("*.md"),
+    *(ROOT / "xiaozhi").rglob("*.md"),
+    *(ROOT / "licenses").rglob("*.md"),
+]
 
 
 def test_public_repository_contains_only_public_documentation():
     assert not (ROOT / "docs" / "delivery").exists()
     assert not (ROOT / "docs" / "ROADMAP.md").exists()
+    assert not (ROOT / "docs" / "ARCHITECTURE_DEBT.md").exists()
     assert not list(ROOT.glob("README_*_FOR_*.md"))
     disallowed = re.compile(
         r"发布候选|release candidate|待验收|待审核|正式发布前|推送正式标签|"
-        r"Architecture Closure|CPU RC|Final Candidate|DEFERRED|交接|审查|FOR_CC"
+        r"Architecture Closure|CPU RC|Final Candidate|DEFERRED|交接|审查|FOR_CC|"
+        r"AV-D\d{3}|ARCHITECTURE_DEBT\.md|D:[/\\]AI[/\\]codex-final|冻结合同|P2A1"
     )
     for path in PUBLIC_DOCS:
         assert not disallowed.search(path.read_text(encoding="utf-8")), path.name
@@ -45,10 +54,10 @@ def test_runtime_templates_use_versioned_images_and_fnos_uses_verified_profile_r
         assert "maxblack777/angevoice-" in text
         for line in text.splitlines():
             if "image:" in line and "maxblack777/angevoice-" in line:
-                assert ":v2.6.616" in line, f"{path.relative_to(ROOT)}: {line}"
+                assert ":v2.7.0" in line, f"{path.relative_to(ROOT)}: {line}"
     compose = (ROOT / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
-    assert "angevoice-cpu:v2.6.616" in compose and "angevoice-gpu:v2.6.616" in compose and "angevoice-legacy-gpu:v2.6.616" in compose
+    assert "angevoice-cpu:v2.7.0" in compose and "angevoice-gpu:v2.7.0" in compose and "angevoice-legacy-gpu:v2.7.0" in compose
     install = (ROOT / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8")
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert not (ROOT / "packaging/fnos/AngeVoice/app/docker/.env").exists()

@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 
 from .admin_credentials import AdminCredentialStore
 from .admin_bootstrap import admin_password, admin_username
+from .security import verify_browser_request_origin
 
 
 def candidate_encodings(value: str) -> list[bytes]:
@@ -93,6 +94,7 @@ def make_verify_admin(cfg):
             valid = username_ok and password_ok
         if not valid:
             raise HTTPException(status_code=401, detail="账号或密码错误", headers=auth_headers())
+        verify_browser_request_origin(cfg, request)
 
     verify_admin.credential_store = credential_store
     return verify_admin

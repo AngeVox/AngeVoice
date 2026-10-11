@@ -1,4 +1,4 @@
-"""Release closeout contracts for AngeVoice 2.6.616."""
+"""Release closeout contracts for AngeVoice 2.7.0."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "2.6.616"
+VERSION = "2.7.0"
 IMAGE_TAG = f"v{VERSION}"
 
 
@@ -61,7 +61,7 @@ def test_public_release_docs_do_not_contain_internal_coordination_terms():
         ROOT / "README_EN.md",
         ROOT / "CHANGELOG.md",
         ROOT / "docs/README.md",
-        ROOT / "docs/RELEASE_NOTES_2.6.616.md",
+        ROOT / "docs/RELEASE_NOTES_2.7.0.md",
         ROOT / "packaging/fnos/AngeVoice/manifest",
     ]
     disallowed = re.compile(
@@ -73,6 +73,7 @@ def test_public_release_docs_do_not_contain_internal_coordination_terms():
 
 
 def test_release_notes_are_copy_ready_and_scope_bounded():
+    # 此合同保留原热修复说明；当前版本的公开文档由上面的清洁合同覆盖。
     notes = (ROOT / "docs/RELEASE_NOTES_2.6.616.md").read_text(encoding="utf-8")
     for required in (
         "cookie",

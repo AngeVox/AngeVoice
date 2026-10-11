@@ -1,53 +1,45 @@
 # 依赖安全基线
 
-下列漏洞范围来自 2026-09-13 的依赖审计，硬件验证更新至 2026-09-21；不是实时漏洞扫描结果。发布前必须重新审计。版本升级不代替真实模型和硬件验证，不自动关闭或忽略告警。
+下表描述 2.7.0 源码构建配置。已部署镜像不会随源码变化自动更新；请核对镜像摘要与实装版本。公告持续变化，固定版本和一次扫描均不能保证没有漏洞。
 
-| 画像 | Torch / TorchAudio | CUDA | Transformers | 说明 |
+| 构建画像 | Torch / TorchAudio | CUDA | TorchCodec | Transformers |
 | --- | --- | --- | --- | --- |
-| CPU、轻量 CI | 2.13.0 / 2.11.0（CI不安装音频包） | CPU | 5.10.4 | CPU音频读写配套 TorchCodec 0.13.0 与共享 FFmpeg 库 |
-| GPU | 2.6.0 / 2.6.0 | 12.4 | 5.11.0 | 使用官方 cu124；5.11.0 修复旧 Torch 导入时误用可选 FP8 类型的问题，硬件验收见下文 |
-| legacy-gpu | 2.6.0 / 2.6.0 | 11.8 | 5.11.0 | 保留旧 GPU 画像；不因兼容问题回退安全基线或伪造 Torch FP8 属性 |
+| CPU | 2.13.0 / 2.11.0 | CPU | 0.13.0 | 5.10.4 |
+| GPU | 2.13.0 / 2.11.0 | 12.6 | 0.13.0 CPU | 5.11.0 |
+| legacy-gpu | 2.6.0 / 2.6.0 | 11.8 | 旧 TorchAudio 音频链 | 5.11.0 |
 
-CPU 组合不再命中上述审计当时已报告的版本范围。两个GPU画像消除Torch反序列化critical告警，但保留以下上游风险；这是兼容性限制，不能描述为GPU无漏洞。原依赖源码安装下限提高为Torch/TorchAudio 2.6，CPU安全部署应使用上述锁定组合，不依赖宽泛下限自动选择画像。
+TorchAudio 2.11 的稳定 ABI 支持 Torch 2.13，音频读写使用 TorchCodec/FFmpeg。标准 GPU 使用 CPU TorchCodec，ONNX Runtime 1.20.2 和 cuDNN 9.10.2.21；cuDNN 精确版本由 `docker/constraints-gpu.lock` 管理，extra 只声明兼容范围。三画像固定 setuptools 83.0.0 与 wheel 0.48.0；jieba 继续使用自身兼容文件读取分支，不注入第三方 shim。
 
-| 告警 GHSA | 风险 | CPU 2.13 | GPU 2.6 |
+资料：[TorchAudio 官方矩阵](https://docs.pytorch.org/audio/stable/installation.html)、[TorchCodec 兼容表](https://github.com/meta-pytorch/torchcodec#compatibility-with-torch-versions)、[ONNX Runtime CUDA 依赖](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)、[setuptools 更新](https://setuptools.pypa.io/en/stable/history.html#v83-0-0)。
+
+## Python 与模型资产风险
+
+2026-10-11 按已验证镜像的实装 Python 包清单重新查询 PyPI/OSV：CPU 与标准 GPU 未报告已知公告；legacy GPU 的 OSV 仍报告 Torch 2.6 的 19 个不同公告 ID，PyPI 未报告。这是依赖清单的当日公告复核，不代表当日重建了镜像。数据库差异不能相互抵消，未知风险仍可能存在。轻量测试锁不代表完整发行依赖；源码安装的宽泛下限也不会自动得到上述组合。
+
+| 公告 | 影响 | Torch 2.13 | legacy Torch 2.6 |
 | --- | --- | --- | --- |
-| 53q9-r3pm-6pq6 | critical：weights_only反序列化 | 已越过受影响范围 | 已越过受影响范围 |
-| rrmf-rvhw-rf47 | low：jit.script内存破坏 | 已越过受影响范围 | 保留 |
-| qfhq-4f3w-5fph | low：lstm_cell内存破坏 | 已越过受影响范围 | 保留 |
-| vgrw-7cvw-pwgx | moderate：unpack_sequence内存破坏 | 已越过受影响范围 | 保留 |
-| x3gm-94wq-g975 | low：Quantized Sigmoid初始化 | 已越过公告受影响范围 | 保留；公告无修复版本 |
-| f4hp-rmr7-r7v8 | moderate：pad_packed_sequence内存消耗 | 已越过公告受影响范围 | 保留；公告无修复版本 |
-| c678-jfcj-6jmf | low：tuple handler内存破坏 | 已越过公告受影响范围 | 保留；公告无修复版本 |
-| 887c-mr87-cxwp | moderate：资源释放 | 已越过受影响范围 | 保留 |
-| 3749-ghw9-m3mg | low：本地拒绝服务 | 已越过受影响范围 | 保留 |
-| xrqw-3rrv-vx5w | high：Transformers保存模板路径穿越 | 5.10.4 | 5.11.0，保留 5.10.4 安全下限 |
+| [GHSA-53q9-r3pm-6pq6](https://github.com/advisories/GHSA-53q9-r3pm-6pq6) | weights_only 反序列化代码执行 | 越过受影响范围 | 越过受影响范围 |
+| [GHSA-63cw-57p8-fm3p](https://github.com/pytorch/pytorch/security/advisories/GHSA-63cw-57p8-fm3p) | 恶意 checkpoint 绕过 weights_only | 越过受影响范围 | 保留告警 |
+| [GHSA-rrmf-rvhw-rf47](https://github.com/advisories/GHSA-rrmf-rvhw-rf47) | jit.script 内存破坏 | 越过受影响范围 | 保留告警 |
 
-依赖告警可能只覆盖测试输入文件；其自动关闭不表示 GPU 残余消失。不要对GPU残余执行dismiss。对无明确修复版本的条目，仅声明不再命中公告列出的版本范围。
+模型权重须来自可信来源并通过既有完整性校验。ZipVoice vendor 显式使用 `weights_only=False`，Torch 升级不会使此路径成为安全反序列化；不得将不可信权重放入可加载模型目录。第一方来源日志只输出固定操作摘要，不能保证第三方 SDK 自行输出的日志不含敏感信息。
 
-模型加载仍必须使用可信来源及既有资产完整性校验；vendor中显式weights_only=False的调用并不会因Torch升级变为安全反序列化。
+## 系统组件
 
-资料：[PyTorch官方版本矩阵](https://pytorch.org/get-started/previous-versions/)、[TorchAudio安装说明](https://docs.pytorch.org/audio/main/installation.html)、[GitHub依赖告警](https://github.com/AngeVox/AngeVoice/security/dependabot)。
+Dockerfile 在实际导入和音频 I/O 检查前更新发行版系统组件；GPU 仅使用 Ubuntu 主来源，排除 NVIDIA 附加来源，保留 CUDA/cuDNN/NCCL 运行库。更新不执行 dist-upgrade，也不跨发行版混装组件。需要新安全补丁时应重新执行这一构建层，不能仅复用旧 Docker 缓存。
 
-## setuptools 与分词依赖限制
+2026-10-03 的 Trivy 0.75.0 全量 OS 基线和更新后复扫保留全部严重度及未修复记录。已更新当前发行版提供补丁的组件；仍有 FFmpeg、系统库等上游告警，不能宣称镜像无漏洞。GPU 报告中的大量内核公告归于 `linux-libc-dev` 头文件包，容器实际使用宿主机内核，主机补丁需单独核对。CPU 的 CVE-2026-6653 被 NVD 标为 Critical，而 Debian 标为 Minor/no-dsa；[Debian 状态](https://security-tracker.debian.org/tracker/CVE-2026-6653)不等于该风险消失。
 
-镜像安装清单扫描另命中 setuptools 的 GHSA-h35f-9h28-mq5c（CVE-2026-59890，修复版83.0.0）。该问题涉及macOS上生成sdist时Unicode文件名绕过排除规则；Linux 容器运行 HTTP 服务并非该触发场景，但版本告警仍保留。
+## 模型与硬件验证边界
 
-现有jieba 0.42.1的 `_compat.py` 仍调用 `pkg_resources.resource_stream`，这是保留 `setuptools<81` 的实际兼容约束。不能直接解除上限并让参考文本处理在运行时失败；后续需验证上游替代包或兼容迁移，再提升setuptools。该条由 AV-D021 继续跟踪，不忽略或误报已修复。
+Tesla P4（驱动 580.142、8 GB、SM 6.1）在标准与 legacy GPU 画像中通过三模型的隔离 HTTP/WS、取消与恢复验证，显式 CUDA 场景未自动回退。标准 P4 无需强制使用 legacy；legacy 模板仍默认 MOSS/ZipVoice CPU。其他 GPU、驱动与显存规模须分别验证。
 
+三个 2.7.0 构建画像完成有限 HTTPS/WSS 和浏览器会话/来源验证；CPU ZipVoice 使用 ONNX INT8。普通取消保留已加载模型和 worker，运行中的原生任务可能继续执行；故障超时、显式 force 和空闲卸载独立处理。有限负载下的资源趋势不能证明长期无泄漏，隔离自签 TLS 测试也不替代生产代理和证书验收。
 
+人工试听样本可接受，MOSS 中英混合较差仍是已知模型能力限制。全面品牌读音、真人克隆、长时间负载、其他硬件和 ARM64 实机仍需单独验证。这里的结果仅适用于被验证的源码、实装依赖与镜像摘要，不保证未来重建产物或全部输入。
 
-## 2026-09-21 Tesla P4 候选镜像实测
+## 版本与更新策略
 
-GPU 使用 `12.4.1-cudnn-runtime-ubuntu22.04` 基础镜像。Transformers 5.11.0 包含[上游修复 #46393](https://github.com/huggingface/transformers/pull/46393)，避免在 Torch 2.6 上访问不存在的可选 FP8 类型。CPU 约束为 5.10.4，项目允许范围 `<5.12` 容纳两套锁定组合。
+将通过验收的源码标签、镜像 digest、实装依赖清单及模型 revision/摘要作为部署基线。测试锁提供哈希约束，生产约束固定关键依赖；它们尚不是全部传递依赖和系统组件的完整可复现锁。
 
-在 Tesla P4（驱动 580.142，8 GB）上，两套完整候选镜像均构建成功，构建阶段 Kokoro/ZipVoice/MOSS 导入、pip check 和 WAV 读写/重采样通过。标准 GPU 实际 Torch/TorchAudio 2.6.0+cu124、ORT GPU 1.20.2；legacy 为 2.6.0+cu118、ORT GPU 1.20.1，二者 Transformers 均为 5.11.0。
-
-直接使用新镜像内源码和依赖，独立容器、复制权重、禁网，真实隔离 worker 的 Kokoro/MOSS/ZipVoice HTTP 与 WS 全部生成有效音频；MOSS 实际 provider=cuda、ZipVoice=cuda_pytorch，关闭自动 CPU fallback。Kokoro/MOSS 额外通过 raw/prepared、收到音频后取消及后续请求恢复。标准 GPU 在这台 P4 上可运行，不要求仅因卡型切换 legacy；legacy 默认 MOSS CPU 策略不变，CUDA 验证使用显式配置。
-
-这些是 ASGI 路由和真实模型 smoke，未涵盖所有宿主驱动、P40/V100、外部 TCP/代理部署、长期压力及主观音质/品牌读音。上表 GPU 安全残余仍开放，不能称为无漏洞。该验证对应 `91062e1` 所含 GPU 兼容修复，不代表 v2.6.616 发行镜像或后续源码候选已通过相同验证。
-
-
-2026-09-23 针对本地未提交候选，分别在上述标准 GPU 与 legacy-gpu 依赖镜像中挂载当前源码，使用复制模型资产、禁网与真实隔离 worker，在 Tesla P4 上验证 ZipVoice 收到首个 WS 音频片段后发送取消，两套画像均收到 `cancelled`，随后 HTTP 请求均生成有效 WAV。标准画像 Torch 2.6.0+cu124，legacy 为 2.6.0+cu118。此结果验证的是“既有镜像依赖 + 当前挂载源码”组合，不是重新构建后的完整发行镜像，也不覆盖外部 TCP/代理、持续压力或听感。独立探针和结果见仓库外 `angevoice-repository-audit` 证据包。
-
-2026-09-25 在独立局域网端口上，Tesla P4 的 Kokoro 服务通过了带 API Key 的 HTTP WAV 与 WebSocket 音频请求；无密钥 HTTP 返回 401，错误 WebSocket 密钥被拒绝。相同请求经一次性反向代理转发后也通过，实际 provider 为 CUDA、未回退 CPU。验证使用既有标准 GPU 依赖镜像挂载本轮候选源码和只读模型资产，未替换运行中的服务。代理为受控测试实现，不代表正式部署的代理或 TLS 配置；当前 Dockerfile 的完整 GPU 镜像重建仍需在稳定的包仓库连接下完成。
+固定部署基线用于回滚和复核，不代替持续安全更新。依赖调整需重新核对兼容组合、Python 导入、音频 I/O、真实模型与目标硬件；旧 GPU 兼容组合的残余告警继续保留，不以永久冻结或放宽扫描消除风险。

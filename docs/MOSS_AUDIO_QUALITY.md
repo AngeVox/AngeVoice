@@ -1,139 +1,44 @@
-# MOSS 音频质量与长文本自然度调优
+# MOSS 音频质量与长文本调优
 
-本项目只参考 MOSS-TTS-Nano 的官方推理思路，不复制官方 runtime。AngeVoice 在适配层重点解决中文用户常遇到的长文本问题：切片过碎、英文/中英混排硬切、3-5 秒异常静音、流式播放断流感、片段拼接电流感、局部重复读和音色漂移。
+MOSS 中英混合效果受模型能力限制。AngeVoice 的分段、静音压缩、峰值保护和缓冲可以改善播放表现，不能保证修复吞字、漂移或英文读音。保留原始文本和音频作对照，最终以试听为准。
 
-## 默认策略
+## 参数与实际默认值
 
-默认值以“稳定、自然、NAS 可承受”为目标：
+| 参数 | 程序默认 | 用途与注意事项 |
+| --- | --- | --- |
+| `MOSS_SEGMENT_LENGTH` | 120 | 外层文本分段；增大可能提升连贯性，也增加延迟和资源压力 |
+| `MOSS_VOICE_CLONE_MAX_TEXT_TOKENS` | 56 | runtime 内部文本切片预算 |
+| `MOSS_MAX_NEW_FRAMES` | 320 | 生成帧上限；过小可能截尾，过大可能拖慢或重复 |
+| `MOSS_SAMPLE_MODE` / `MOSS_SEED` | fixed / 1234 | 便于同输入对照；不保证跨硬件输出逐字节一致 |
+| `MOSS_MIXED_ENGLISH_POLICY` | translate | 对已有映射的英文短语转中文；`preserve` 保留英文，不是通用翻译器 |
+| `MOSS_REALTIME_STREAMING_DECODE` | true | 官方逐帧解码；设备出现边界噪声时对照关闭后的效果 |
+| `MOSS_STREAM_CHUNK_SECONDS` | 0.40 | 输出小包时长 |
+| `MOSS_STREAM_PREBUFFER_SECONDS` | 0.75 | 浏览器预缓冲；标准/legacy Docker Compose 覆盖为 3.0，fnOS 模板为 0.75 |
+| `MOSS_STREAM_QUEUE_MAX_ITEMS` | 8 | producer 队列容量，不等于端到端背压 |
+| `MOSS_MAX_SILENCE_MS` | 480 | 后处理连续静音上限，可能改变自然停顿 |
+| `MOSS_CROSSFADE_MS` | 12 | 非流式拼接过渡；过大可能抹掉辅音 |
+| `MOSS_SEGMENT_PAUSE_MS` | 80 | 外层分段间停顿 |
+| `MOSS_RUNTIME_PAUSE_MAX_MS` | 350 | 内部分段停顿上限 |
+| `MOSS_OUTPUT_TARGET_PEAK` / `MOSS_OUTPUT_GAIN` | 0.86 / 0.94 | 波形峰值保护与增益；不能补回缺失语音 |
+| `MOSS_PROMPT_AUDIO_MAX_SECONDS` | 8 | 参考音频裁剪上限 |
+| `MOSS_PROMPT_CACHE_MAX_ITEMS` | 8 | 编码参考缓存条目数 |
 
-```env
-KOKORO_SEGMENT_LENGTH=160
-KOKORO_STREAM_CHUNK_SECONDS=0.55
-KOKORO_STREAM_PREBUFFER_SECONDS=0.25
+上述为源码默认，不代表后台已保存配置或部署覆盖值。配置按默认值 → ENV → runtime 文件 → 显式调用参数生效，实际值在管理后台查看。流式等待、取消与资源策略见 [模型运行时](MODEL_RUNTIME.md)。
 
-MOSS_SEGMENT_LENGTH=120
-MOSS_VOICE_CLONE_MAX_TEXT_TOKENS=56
-MOSS_MAX_NEW_FRAMES=320
-MOSS_SAMPLE_MODE=fixed
-MOSS_SEED=1234
-MOSS_APPLY_ANGEVOICE_RULES=auto
-MOSS_MIXED_ENGLISH_POLICY=translate
-MOSS_STREAM_CHUNK_SECONDS=0.40
-MOSS_STREAM_QUEUE_MAX_ITEMS=8
-MOSS_STREAM_PREBUFFER_SECONDS=0.75
-ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS=120
-ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=120
+## 调整顺序
 
-MOSS_AUDIO_POLISH_ENABLED=true
-MOSS_TRIM_SILENCE_ENABLED=true
-MOSS_TRIM_SILENCE_DB=-45
-MOSS_MAX_SILENCE_MS=480
-MOSS_CROSSFADE_MS=12
-MOSS_SEGMENT_PAUSE_MS=80
-MOSS_RUNTIME_PAUSE_MAX_MS=350
-MOSS_OUTPUT_TARGET_PEAK=0.86
-MOSS_OUTPUT_GAIN=0.94
-MOSS_OUTPUT_EDGE_FADE_MS=1.5
-MOSS_VRAM_SNAPSHOT_TTL_SECONDS=10
-```
+1. 固定文本、参考录音和种子；参考音频使用清晰单人声音，减少背景音乐。
+2. 先用默认分段和单请求并发。OOM 时缩短参考音频到 5 秒，核对实际 Provider 与其他显存使用者，不先提高并发。
+3. WAV 正常但网页播放断续时，提高预缓冲；这增加起播等待，不加速推理。
+4. 中文过碎时，小步增加分段；吞尾时对照提高帧预算或缩短文本段。没有所有硬件通用的高显存参数档。
+5. 混合英文读音仍差时，对照 `preserve` 与 `translate`，必要时改写文本或选择其他模型，勿靠音频滤镜宣称模型质量改善。
 
-## 这些参数分别解决什么
+后台已有 NAS 稳定、长文本旁白、低延迟、克隆质量预设。应用前查看参数和资源预算，一次改变少量参数并试听；实时流式、token、增益和 VRAM 阈值会按配置规则收敛。
 
-- `MOSS_MIXED_ENGLISH_POLICY`：MOSS 中英文混排策略。默认 `translate` 会把 deadline、work-life balance、personal growth 等常见英文词组转成自然中文，优先减少长停顿、怪声和尾部漂移；需要保留英文原文时改为 `preserve`。
-- `MOSS_SEGMENT_LENGTH`：AngeVoice 外层自然切片长度。默认 120 是面向稳定性的保守值，用较短分段降低中英文混合尾部变调、卡顿和失真；高显存机器可在后台切到 180-260。
-- `MOSS_VOICE_CLONE_MAX_TEXT_TOKENS`：MOSS runtime 内部切片 token 上限。太小会让一句话被拆成多段，太大则可能增加显存和生成不稳。
-- `MOSS_MAX_NEW_FRAMES`：生成帧预算。长句过低可能吞尾、突然断；过高可能拖慢或尾部重复。
-- `MOSS_AUDIO_POLISH_ENABLED`：开启最终音频自然化后处理。
-- `MOSS_TRIM_SILENCE_ENABLED`：裁掉每个 chunk 首尾异常静音，减少段间“卡住”。
-- `MOSS_MAX_SILENCE_MS`：最终音频中超过该上限的连续静音会被压缩。默认 480ms，能减少“卡住几秒”的听感；旁白特别需要长停顿时可提高。
-- `MOSS_CROSSFADE_MS`：HTTP 非流式拼接时的短 crossfade，减少硬切电流感。默认 12ms，过大可能抹掉辅音和边界动态。
-- `MOSS_SEGMENT_PAUSE_MS`：AngeVoice 外层文本段之间补的短停顿。推荐 80-180。
-- `MOSS_RUNTIME_PAUSE_MAX_MS`：MOSS runtime 估算出的内部 chunk pause 上限，避免出现 2-5 秒异常空白。
-- `MOSS_STREAM_PREBUFFER_SECONDS`：浏览器开始播放前的初始缓冲。默认 3.0，用更充足首包等待降低长文本断续；低延迟短句可降到 2.0。
-- `MOSS_REALTIME_STREAMING_DECODE`：逐帧实时解码开关。默认开启，保持低延迟流式体验；若特定设备出现边界噪声或显存压力，可在后台关闭。
-- `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` / `ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS`：长文本首帧或分段之间等待下一帧音频的空闲窗口。默认 120 秒，避免 MOSS 慢帧被普通请求超时误判断开。
-
-## 推荐预设
-
-### NAS 稳定
-
-```env
-MOSS_SEGMENT_LENGTH=120
-MOSS_VOICE_CLONE_MAX_TEXT_TOKENS=56
-MOSS_MAX_NEW_FRAMES=320
-MOSS_STREAM_CHUNK_SECONDS=0.40
-MOSS_STREAM_QUEUE_MAX_ITEMS=8
-MOSS_MAX_SILENCE_MS=480
-MOSS_CROSSFADE_MS=12
-MOSS_RUNTIME_PAUSE_MAX_MS=350
-```
-
-### 中文长文本旁白（推荐 12GB+ 或确认显存充足后开启）
-
-```env
-MOSS_SEGMENT_LENGTH=280
-MOSS_VOICE_CLONE_MAX_TEXT_TOKENS=56
-MOSS_MAX_NEW_FRAMES=460
-MOSS_STREAM_CHUNK_SECONDS=0.40
-MOSS_MAX_SILENCE_MS=480
-MOSS_CROSSFADE_MS=12
-MOSS_SEGMENT_PAUSE_MS=100
-MOSS_RUNTIME_PAUSE_MAX_MS=350
-```
-
-### 英文/中英混排旁白（推荐 12GB+）
-
-```env
-MOSS_SEGMENT_LENGTH=300
-MOSS_VOICE_CLONE_MAX_TEXT_TOKENS=96
-MOSS_MAX_NEW_FRAMES=480
-MOSS_STREAM_CHUNK_SECONDS=0.60
-MOSS_MAX_SILENCE_MS=480
-MOSS_CROSSFADE_MS=12
-MOSS_RUNTIME_PAUSE_MAX_MS=350
-```
-
-### 低延迟流式
-
-```env
-MOSS_SEGMENT_LENGTH=120
-MOSS_STREAM_CHUNK_SECONDS=0.35
-MOSS_STREAM_QUEUE_MAX_ITEMS=8
-MOSS_STREAM_PREBUFFER_SECONDS=2.0
-MOSS_MAX_SILENCE_MS=480
-MOSS_CROSSFADE_MS=20
-```
-
-## 质量诊断
-
-合成后可以用脚本定位长静音、削波和响度问题：
+## 客观诊断
 
 ```bash
 python scripts/analyze_audio_quality.py output.wav
 ```
 
-重点看：
-
-- `clip_ratio`：应接近 0；
-- `long_silence_count`：正式旁白最好为 0；
-- `max_silence_ms`：默认应被压到 550ms 附近；
-- `silence_ratio`：长文本旁白可有自然停顿，但过高会显得卡顿。
-
-## 后台防呆联动（自动收敛）
-
-从 2.6.5.x 起，管理后台在保存配置或应用预设时，会自动收敛几组高风险参数组合，避免“看似可配、实际不稳”：
-
-- `MOSS_VRAM_CRITICAL_FREE_MB` 会自动保持小于 `MOSS_VRAM_SAFE_FREE_MB`；
-- 开启实时流式解码时，`MOSS_STREAM_PREBUFFER_SECONDS` 不低于 `MOSS_STREAM_CHUNK_SECONDS`（且最低 0.35）；
-- `MOSS_VOICE_CLONE_MAX_TEXT_TOKENS` 不高于 `MOSS_SEGMENT_LENGTH * 0.5`（至少 40）；
-- `MOSS_OUTPUT_GAIN` 不高于 `MOSS_OUTPUT_TARGET_PEAK * 1.2`（软上限）。
-
-这样做的目标是：在保证实时对话首包速度的同时，减少爆音、断续、显存尖峰和长句后半段漂移。
-
-## 排查建议
-
-1. 出现 2-5 秒卡顿：先确认 `MOSS_MAX_SILENCE_MS` 和 `MOSS_RUNTIME_PAUSE_MAX_MS` 是否生效。
-2. 出现重复读：降低 `MOSS_MAX_NEW_FRAMES` 到 300-400，保持 `MOSS_SAMPLE_MODE=fixed`。
-3. 出现尾部吞字：提高 `MOSS_MAX_NEW_FRAMES` 到 460-500，或略降低 `MOSS_SEGMENT_LENGTH`。
-4. 流式播放卡顿但保存 WAV 正常：提高 `MOSS_STREAM_PREBUFFER_SECONDS` 到 4.0-6.0，或增大 `MOSS_STREAM_CHUNK_SECONDS`。
-5. 中文听起来碎：先尝试均衡档 `MOSS_SEGMENT_LENGTH=180-220`；显存充足时再提高到 260，并保持 `MOSS_SEGMENT_PAUSE_MS=80-120`。
+`clip_ratio`、静音时长和峰值可定位波形异常，不判断漏字、发音准确性或音色相似度。HTTP/WS 分句可能不同，不以时长差异单独判定丢词。当前部署依赖与硬件范围见 [依赖安全基线](DEPENDENCY_SECURITY.md)。

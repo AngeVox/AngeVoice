@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import shutil
 import subprocess
+import sys
+import tarfile
 import zipfile
+from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 import soundfile as sf
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -21,6 +27,105 @@ from kokoro_tts.engine_manager import EngineManager
 from kokoro_tts.routes.zipvoice import create_zipvoice_router
 from kokoro_tts.service_state import ServiceState
 from kokoro_tts.update_checker import UpdateChecker
+
+
+_RELEASE_LICENSE_FILES = (
+    "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "ACKNOWLEDGEMENTS.md",
+    "vendor/ZipVoice/LICENSE",
+)
+
+
+@pytest.fixture(scope="module")
+def built_release_archives(tmp_path_factory):
+    """实际构建发行包，避免只检查配置文本却漏掉产物。"""
+    root = Path(__file__).resolve().parents[1]
+    source = tmp_path_factory.mktemp("release-source")
+    for name in ("pyproject.toml", "README.md", *_RELEASE_LICENSE_FILES):
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, target)
+    shutil.copytree(root / "src", source / "src", ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
+    result = subprocess.run(
+        [sys.executable, "-c", "from setuptools.build_meta import build_sdist; build_sdist('dist')"],
+        cwd=source, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    sdist = next((source / "dist").glob("*.tar.gz"))
+    unpacked = source / "unpacked"
+    with tarfile.open(sdist) as archive:
+        archive.extractall(unpacked, filter="data")
+    rebuilt = next(unpacked.iterdir())
+    result = subprocess.run(
+        [sys.executable, "-c", "from setuptools.build_meta import build_wheel; build_wheel('dist')"],
+        cwd=rebuilt, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "project.license` as a TOML table" not in result.stderr
+    assert "License classifiers are deprecated" not in result.stderr
+    return sdist, next((rebuilt / "dist").glob("*.whl"))
+
+
+def test_wheel_and_sdist_preserve_release_licenses(built_release_archives):
+    root = Path(__file__).resolve().parents[1]
+    sdist, wheel = built_release_archives
+    with zipfile.ZipFile(wheel) as archive, tarfile.open(sdist) as source:
+        metadata_path = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        metadata = BytesParser().parsebytes(archive.read(metadata_path))
+        assert metadata["License-Expression"] == "Apache-2.0"
+        assert set(metadata.get_all("License-File", [])) == set(_RELEASE_LICENSE_FILES)
+        assert not any(value.startswith("License ::") for value in metadata.get_all("Classifier", []))
+        license_root = metadata_path.removesuffix("METADATA") + "licenses/"
+        for name in _RELEASE_LICENSE_FILES:
+            assert archive.read(license_root + name) == (root / name).read_bytes()
+            member = source.extractfile(f"{sdist.name.removesuffix('.tar.gz')}/{name}")
+            assert member is not None
+            assert member.read() == (root / name).read_bytes()
+
+
+def test_rebuilt_wheel_preserves_source_resources_and_entry_points(built_release_archives):
+    root = Path(__file__).resolve().parents[1]
+    _, wheel = built_release_archives
+    with zipfile.ZipFile(wheel) as archive:
+        for path in (root / "src/kokoro_tts").rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                assert archive.read(path.relative_to(root / "src").as_posix()) == path.read_bytes()
+        entry_path = next(name for name in archive.namelist() if name.endswith(".dist-info/entry_points.txt"))
+        from configparser import ConfigParser
+        entries = ConfigParser()
+        entries.read_string(archive.read(entry_path).decode("utf-8"))
+        assert dict(entries["console_scripts"]) == {
+            "angevoice": "kokoro_tts.cli:main", "kokoro-tts": "kokoro_tts.cli:main",
+        }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fnOS 发行脚本需要 Linux Bash/GNU tar")
+def test_fnos_fpk_preserves_release_licenses_and_app_checksum(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    output = tmp_path / "release.fpk"
+    result = subprocess.run(
+        ["bash", str(root / "scripts/build_fnos_release.sh"), str(output)],
+        env={**os.environ, "GITHUB_REF_NAME": "local-validation"},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    import hashlib
+    with tarfile.open(output) as archive:
+        for name in _RELEASE_LICENSE_FILES:
+            member = archive.extractfile("./" + name)
+            assert member is not None
+            assert member.read() == (root / name).read_bytes()
+        manifest = archive.extractfile("./manifest").read().decode("utf-8")
+        payload = archive.extractfile("./app.tgz").read()
+        fields = dict(line.split("=", 1) for line in manifest.splitlines() if "=" in line)
+        fields = {key.strip(): value.strip() for key, value in fields.items()}
+        assert fields["checksum"] == hashlib.md5(payload).hexdigest()
+        from kokoro_tts import __version__
+        assert fields["version"] == __version__
+        with tarfile.open(fileobj=BytesIO(payload)) as app:
+            compose = app.extractfile("./docker/docker-compose.yaml").read().decode("utf-8")
+        for profile in ("cpu", "gpu", "legacy-gpu"):
+            assert f'profiles: ["{profile}"]' in compose
+            assert f"maxblack777/angevoice-{profile}:v{__version__}" in compose
 
 
 def _cfg(tmp_path: Path) -> TTSConfig:
@@ -240,7 +345,7 @@ def test_update_checker_reports_new_release_without_auto_update():
 
 def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default_warning():
     from kokoro_tts import __version__
-    assert __version__ == "2.6.616"
+    assert __version__ == "2.7.0"
     root = Path(__file__).resolve().parents[1]
     install = json.loads((root / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8"))
     text = json.dumps(install, ensure_ascii=False)
@@ -250,7 +355,7 @@ def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default
     compose = (root / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     assert 'profiles: ["cpu"]' in compose and 'profiles: ["gpu"]' in compose and 'profiles: ["legacy-gpu"]' in compose
-    assert "angevoice-cpu:v2.6.616" in compose and "angevoice-gpu:v2.6.616" in compose and "angevoice-legacy-gpu:v2.6.616" in compose
+    assert "angevoice-cpu:v2.7.0" in compose and "angevoice-gpu:v2.7.0" in compose and "angevoice-legacy-gpu:v2.7.0" in compose
     assert "${wizard_admin_password:-admin123}" in compose
     assert compose.count("${TRIM_PKGVAR}/credentials:/app/credentials") == 3
     assert compose.count("${TRIM_PKGVAR}/prompts:/app/prompts") == 3
@@ -263,7 +368,7 @@ def test_fnos_uses_verified_compose_profiles_and_release_workflow_uploads_fpk():
     callback = (root / "packaging/fnos/AngeVoice/cmd/install_callback").read_text(encoding="utf-8")
     workflow = (root / ".github/workflows/container.yml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
-    assert "angevoice-cpu:v2.6.616" in compose and "angevoice-gpu:v2.6.616" in compose and "angevoice-legacy-gpu:v2.6.616" in compose
+    assert "angevoice-cpu:v2.7.0" in compose and "angevoice-gpu:v2.7.0" in compose and "angevoice-legacy-gpu:v2.7.0" in compose
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert "COMPOSE_PROFILES" in callback and "wizard_run_mode" not in callback
     assert not (root / "packaging/fnos/AngeVoice/cmd/_mode_env.sh").exists()

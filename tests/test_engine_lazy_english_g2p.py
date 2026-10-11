@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import sys
+import threading
 import time
 from types import ModuleType, SimpleNamespace
 
@@ -83,7 +84,10 @@ def lazy_engine(monkeypatch, tmp_path):
 
     engine = TTSEngine(TTSConfig(model_dir=tmp_path, device="cpu", model_source="offline"))
     engine.load()
-    return engine, state
+    try:
+        yield engine, state
+    finally:
+        engine.unload()
 
 
 def test_load_builds_only_chinese_pipeline(lazy_engine):
@@ -250,3 +254,202 @@ def test_concurrent_first_english_callbacks_construct_one_pipeline(lazy_engine):
     assert results == [f"phonemes:word-{index}" for index in range(8)]
     assert state.english_creations == 1
     assert engine._en_pipeline is not None
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_sync_inference_reuses_thread_after_error_and_releases_it_on_unload(
+    lazy_engine, monkeypatch, error_type,
+):
+    """用真实线程验证复用与回收，不把替身推理当作显存验收。"""
+    engine, _state = lazy_engine
+    threads = []
+    error = error_type("synthetic inference failure")
+
+    def infer(text, _voice, _speed):
+        threads.append(threading.current_thread())
+        if text == "fail":
+            raise error
+        return text
+
+    monkeypatch.setattr(engine, "_do_synthesize", infer)
+    assert engine.synthesize_array("first", text_prepared=True) == "first"
+    with pytest.raises(error_type) as caught:
+        engine.synthesize_array("fail", text_prepared=True)
+    assert caught.value is error
+    assert engine.synthesize_array("again", text_prepared=True) == "again"
+    assert all(thread is threads[0] for thread in threads)
+    engine.unload()
+    assert not threads[0].is_alive()
+    with pytest.raises(RuntimeError, match="引擎未加载"):
+        engine.synthesize_array("unloaded", text_prepared=True)
+    engine.load()
+    assert engine.synthesize_array("reload", text_prepared=True) == "reload"
+    assert threads[-1] is not threads[0]
+    engine.unload()
+    assert not threads[-1].is_alive()
+
+
+def test_running_timeout_and_unload_wait_for_actual_inference_exit(lazy_engine, monkeypatch):
+    """超时不宣称强停线程，卸载也不能提前释放正在使用的模型。"""
+    engine, _state = lazy_engine
+    engine.config.request_timeout_seconds = 0.01
+    entered, release, timed_out = threading.Event(), threading.Event(), threading.Event()
+    unloaded = threading.Event()
+    errors, inference_threads = [], []
+    original_cancel = engine_module.concurrent.futures.Future.cancel
+
+    def cancel(future):
+        result = original_cancel(future)
+        timed_out.set()
+        return result
+
+    def infer(*_args):
+        inference_threads.append(threading.current_thread())
+        entered.set()
+        assert release.wait(3)
+        assert engine.is_loaded
+        return "finished"
+
+    def request():
+        try:
+            engine.synthesize_array("timeout", text_prepared=True)
+        except BaseException as error:
+            errors.append(error)
+
+    def unload():
+        engine.unload()
+        unloaded.set()
+
+    monkeypatch.setattr(engine_module.concurrent.futures.Future, "cancel", cancel)
+    monkeypatch.setattr(engine, "_do_synthesize", infer)
+    caller = threading.Thread(target=request)
+    closer = threading.Thread(target=unload)
+    caller.start()
+    try:
+        assert entered.wait(2) and timed_out.wait(2)
+        closer.start()
+        assert caller.is_alive()
+        assert not unloaded.wait(0.05)
+    finally:
+        release.set()
+        caller.join(3)
+        if closer.ident is not None:
+            closer.join(3)
+    assert not caller.is_alive() and not closer.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
+    assert "Kokoro 推理超时" in str(errors[0])
+    assert unloaded.is_set() and not engine.is_loaded
+    assert not inference_threads[0].is_alive()
+
+
+def test_queued_timeout_does_not_execute_expired_request(lazy_engine, monkeypatch):
+    """正在运行的请求保留资源；尚未开始的超时请求不再进入模型。"""
+    engine, _state = lazy_engine
+    engine.config.request_timeout_seconds = 10
+    entered, release, timed_out = threading.Event(), threading.Event(), threading.Event()
+    calls, results, errors = [], [], []
+    original_cancel = engine_module.concurrent.futures.Future.cancel
+
+    def cancel(future):
+        result = original_cancel(future)
+        timed_out.set()
+        return result
+
+    def infer(text, _voice, _speed):
+        calls.append(text)
+        if text == "first":
+            entered.set()
+            assert release.wait(3)
+        return text
+
+    def request(text):
+        try:
+            results.append(engine.synthesize_array(text, text_prepared=True))
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(engine_module.concurrent.futures.Future, "cancel", cancel)
+    monkeypatch.setattr(engine, "_do_synthesize", infer)
+    first = threading.Thread(target=request, args=("first",))
+    second = threading.Thread(target=request, args=("expired",))
+    first.start()
+    try:
+        assert entered.wait(2)
+        engine.config.request_timeout_seconds = 0.01
+        second.start()
+        assert timed_out.wait(2)
+        second.join(0.5)
+        assert not second.is_alive()
+        assert engine.is_loaded and first.is_alive()
+    finally:
+        release.set()
+        first.join(3)
+        if second.ident is not None:
+            second.join(3)
+    assert not first.is_alive() and not second.is_alive()
+    assert calls == ["first"] and results == ["first"]
+    assert len(errors) == 1 and "Kokoro 推理超时" in str(errors[0])
+    engine.config.request_timeout_seconds = 5
+    assert engine.synthesize_array("recovery", text_prepared=True) == "recovery"
+
+
+def test_unload_drains_accepted_requests_and_rejects_new_admission(lazy_engine, monkeypatch):
+    """卸载先收尾已接收工作，等待期间的新请求不能越过生命周期边界。"""
+    engine, _state = lazy_engine
+    entered, release = threading.Event(), threading.Event()
+    queued, closing = threading.Event(), threading.Event()
+    calls, results, errors = [], [], []
+    submissions = []
+    original_submit = ThreadPoolExecutor.submit
+    original_shutdown = ThreadPoolExecutor.shutdown
+
+    def submit(pool, *args, **kwargs):
+        future = original_submit(pool, *args, **kwargs)
+        submissions.append(future)
+        if len(submissions) == 2:
+            queued.set()
+        return future
+
+    def shutdown(pool, *args, **kwargs):
+        closing.set()
+        return original_shutdown(pool, *args, **kwargs)
+
+    def infer(text, _voice, _speed):
+        calls.append(text)
+        if text == "first":
+            entered.set()
+            assert release.wait(3)
+        assert engine.is_loaded
+        return text
+
+    def request(text):
+        try:
+            results.append(engine.synthesize_array(text, text_prepared=True))
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", submit)
+    monkeypatch.setattr(ThreadPoolExecutor, "shutdown", shutdown)
+    monkeypatch.setattr(engine, "_do_synthesize", infer)
+    first = threading.Thread(target=request, args=("first",))
+    second = threading.Thread(target=request, args=("accepted",))
+    third = threading.Thread(target=request, args=("late",))
+    closer = threading.Thread(target=engine.unload)
+    first.start()
+    try:
+        assert entered.wait(2)
+        second.start()
+        assert queued.wait(2)
+        closer.start()
+        assert closing.wait(2)
+        third.start()
+        assert engine.is_loaded and closer.is_alive()
+    finally:
+        release.set()
+        for thread in (first, second, closer, third):
+            if thread.ident is not None:
+                thread.join(3)
+    assert all(not thread.is_alive() for thread in (first, second, closer, third))
+    assert calls == ["first", "accepted"] and sorted(results) == ["accepted", "first"]
+    assert len(errors) == 1 and "引擎未加载" in str(errors[0])
+    assert not engine.is_loaded

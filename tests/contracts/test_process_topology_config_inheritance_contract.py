@@ -221,6 +221,9 @@ class _FakeQueue:
     def join_thread(self) -> None:
         self.events.append((self.label, "join_thread"))
 
+    def cancel_join_thread(self) -> None:
+        self.events.append((self.label, "cancel_join_thread"))
+
 
 class _FakeValue:
     def __init__(self, value: int):
@@ -940,11 +943,10 @@ class TestEngineChildLifecycleOwnership:
             ("join", 0.25),
             "kill",
             ("join", 0.25),
-            ("result", "get_nowait"),
+            ("command", "cancel_join_thread"),
             ("command", "close"),
-            ("command", "join_thread"),
+            ("result", "cancel_join_thread"),
             ("result", "close"),
-            ("result", "join_thread"),
         ]
         assert client._process is None
         assert client._command_queue is None

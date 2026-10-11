@@ -2,18 +2,19 @@ name: angevoice-gpu
 
 services:
   angevoice-gpu:
-    image: maxblack777/angevoice-gpu:v2.6.616
+    image: maxblack777/angevoice-gpu:v2.7.0
     container_name: angevoice-gpu
     build:
       context: ../..
       dockerfile: docker/gpu/Dockerfile
       args:
-        PYTORCH_VERSION: "2.6.0"
+        PYTORCH_VERSION: "2.13.0"
+        TORCHAUDIO_VERSION: "2.11.0"
+        TORCHCODEC_VERSION: "0.13.0"
         INSTALL_MOSS: "true"
         INSTALL_ZIPVOICE: "true"
         # MOSS 使用 CUDA provider；ZipVoice 请求 CUDA provider，并在失败时回退冻结 CPU ONNX INT8 runtime。
         MOSS_RUNTIME_PACKAGE: "onnxruntime-gpu==1.20.2"
-        MOSS_CUDNN_PACKAGE: "nvidia-cudnn-cu12==9.1.0.70"
 
     ports:
       - "8101:8000"

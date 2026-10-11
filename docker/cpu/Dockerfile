@@ -41,6 +41,9 @@ RUN python3 -m pip install --no-cache-dir \
     "torchcodec==${TORCHCODEC_VERSION}" \
     --index-url https://download.pytorch.org/whl/cpu
 
+# constraints 不会主动升级未被请求的包，显式替换基础镜像的打包工具。
+RUN python3 -m pip install --no-cache-dir -c /app/constraints.txt setuptools "wheel==0.48.0"
+
 # MOSS-TTS-Nano CPU ONNX 推理运行时。MOSS-TTS-Nano 官方仓库是推理代码来源，
 # AngeVoice 通过 MOSS_TTS_NANO_PATH 环境变量引用它。
 # 保留上游 OpenMOSS 许可证到预构建镜像中。
@@ -59,6 +62,7 @@ RUN if [ "$INSTALL_MOSS" = "true" ]; then \
 
 # 复制项目
 COPY pyproject.toml README.md README_EN.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md ./
+COPY vendor/ZipVoice/LICENSE vendor/ZipVoice/LICENSE
 COPY licenses/ licenses/
 COPY src/ src/
 COPY scripts/ scripts/
@@ -85,11 +89,18 @@ RUN python3 -m pip check
 RUN python3 -m pip install --no-cache-dir \
     en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 
+# 更新基础镜像遗留的系统组件；保守升级不新增包、不切换发行版。
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
 # 构建阶段验证 Kokoro import 链，避免 transformers/torch 版本组合漂移到运行时才失败。
 RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
 
 # Validate actual reference/output audio I/O, not only runtime imports.
 RUN python3 scripts/check_runtime_audio_io.py
+
+# 同时验证实际工具版本与分词资源读取，避免旧上限或基础镜像工具残留。
+RUN python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '83.0.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

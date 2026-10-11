@@ -14,6 +14,10 @@ logger = logging.getLogger("kokoro_tts.routes.ws")
 class CancelLifecycleMixin:
     """Stop/cancel/disconnect cleanup behavior shared by TTS sessions."""
 
+    def _is_stream_cancelled(self) -> bool:
+        """统一查询本 session 的线程停止信号和请求取消状态。"""
+        return self.cancel_event.is_set() or self.state.is_cancelled(self.request_id)
+
     async def _drain_queue(self) -> None:
         while True:
             try:
@@ -57,7 +61,9 @@ class CancelLifecycleMixin:
                 self.producer_task.cancel()
                 logger.warning("WebSocket 音频生产任务未在取消宽限时间内退出", extra={"request_id": self.request_id})
             except asyncio.CancelledError:
-                pass
+                # to_thread Task 被取消时，底层线程仍可能等待队列投递。
+                # 发出本 session 的停止信号，让它关闭迭代器并退出。
+                self.cancel_event.set()
 
     def _finish(self, start: float) -> None:
         elapsed = time.perf_counter() - start

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from . import StatusRouteContext
+
+logger = logging.getLogger(__name__)
 
 
 class ModelSwitchRequest(BaseModel):
@@ -34,7 +38,9 @@ def attach_control_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            # SDK异常可能包含仓库URL/代理凭据，不能作为普通API响应回显。
+            logger.warning("model_switch_failed exception_type=%s", type(exc).__name__)
+            raise HTTPException(status_code=500, detail="模型切换失败") from exc
 
     @router.post("/v1/models/{model_id}/load")
     async def load_model(model_id: str, _=Depends(ctx.verify_api_key)):
@@ -52,7 +58,8 @@ def attach_control_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            logger.warning("model_load_failed exception_type=%s", type(exc).__name__)
+            raise HTTPException(status_code=500, detail="模型加载失败") from exc
 
     @router.post("/v1/models/{model_id}/unload")
     async def unload_model(model_id: str, _=Depends(ctx.verify_api_key)):

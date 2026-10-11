@@ -56,5 +56,6 @@ htmlcov/
 # Internal handoff and validation materials are not part of the public repository.
 docs/delivery/
 docs/internal/
+/docs/ARCHITECTURE_DEBT.md
 docs/refactor/
 README_*_FOR_*.md

@@ -1,6 +1,6 @@
 # API 参考
 
-本文档是 AngeVoice v2.6.x 的 API 参考手册，涵盖 Studio Web UI、可复制示例页面 `/api-docs`、OpenAI 兼容 HTTP 合成、旧版 `/api/tts` 接口、模型切换、MOSS-TTS-Nano 参考音频克隆、WebSocket 流式合成、批量导出及可选管理接口。
+本文档是 AngeVoice v2.7 的 API 参考手册，涵盖 Studio Web UI、可复制示例页面 `/api-docs`、OpenAI 兼容 HTTP 合成、旧版 `/api/tts` 接口、模型切换、MOSS-TTS-Nano 参考音频克隆、WebSocket 流式合成、批量导出及可选管理接口。
 
 ## 调用地址
 
@@ -30,7 +30,15 @@ Docker 部署时只需替换端口号。远程 NAS 部署时把 `localhost` 换�
 
 ## 鉴权
 
-当 `KOKORO_API_KEY` 为空时，本地可信部署无需 token 即可调用接口。当设置了 API key 后，HTTP 请求需要携带：
+合成与普通业务 API 使用 API key；管理页面及管理 API 使用独立的管理员 Basic Auth，普通 API key 或 Studio 会话不提供管理员权限。
+
+| 入口 | 认证方式 |
+| --- | --- |
+| 合成、请求状态与普通业务 API | 配置 API key 后使用 Bearer 或有效的 API 会话 Cookie；部分只读目录默认公开 |
+| `/admin`、`/admin/api/*`、`/admin/cache`、`/admin/voices*` | 启用管理后台后，使用管理员用户名/密码的 Basic Auth |
+| `POST /v1/diagnostics/resources/release`、旧别名 `POST /v1/admin/cache/clear` | 同样要求管理员 Basic Auth，即使路径不以 `/admin` 开头 |
+
+当 `KOKORO_API_KEY` 为空时，本地可信部署的普通业务 API 无需 token；这不会关闭管理接口的 Basic Auth。当设置了 API key 后，原生 HTTP 客户端可携带：
 
 ```bash
 -H "Authorization: Bearer YOUR_TOKEN"
@@ -46,7 +54,11 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 }
 ```
 
-内置 Studio Web UI 会在设置面板保存 Bearer Token，同时用于 HTTP 请求和 WebSocket 首包。
+内置 Studio 在用户输入 API key 后，通过 `POST /v1/auth/session`（显式 Bearer）创建签名的 HttpOnly、SameSite=Lax Cookie；HTTPS 下同时设置 Secure。该 Cookie 保存访问记忆，原始 key 不持久化到 localStorage。`DELETE /v1/auth/session` 清除浏览器会话；轮换 API key 后，旧签名会话失效。
+
+自动 Cookie 写请求、Cookie WebSocket 和浏览器缓存 Basic 凭据的写请求必须同源，或来自 `KOKORO_CORS_ORIGINS` 中精确配置的来源；`*` 不授权自动凭据。来源校验拒绝非法 Origin，缺少 Origin 时使用 Referer/Fetch Metadata 线索；无浏览器线索的原生客户端保持兼容。普通业务 API 的显式有效 Bearer 或 WebSocket token 仍可独立认证，不能用于管理接口；HTTP 只读请求保留原有语义。反向代理应向受信 ASGI 服务提供正确的外部协议和 Host，应用不直接信任任意客户端的转发头。
+
+接口表中的公开状态与目录入口按默认配置说明；关闭 `public_status_endpoints` 后，相应状态查询也需要 API key。
 
 ## 接口列表
 
@@ -55,6 +67,8 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 | `GET` | `/` | Studio Web UI | 否 |
 | `GET` | `/api-docs` | 可复制示例文档页 | 否 |
 | `GET` | `/health` | 服务健康状态、当前模型、音色列表、流式能力 | 否 |
+| `POST` | `/v1/auth/session` | 创建浏览器 HttpOnly 会话 | 显式 Bearer |
+| `DELETE` | `/v1/auth/session` | 清除浏览器会话 | 浏览器来源校验 |
 | `GET` | `/stats` | 运行时指标快照 | 设置 API key 后需要 |
 | `GET` | `/requests` | 最近请求状态 | 设置 API key 后需要 |
 | `GET` | `/v1/models` | 已启用模型列表及当前模型 | 否 |
@@ -73,7 +87,8 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 | `POST` | `/v1/audio/batch` | 批量合成 ZIP，返回 `manifest.json` | 设置 API key 后需要 |
 | `POST` | `/v1/audio/requests/{request_id}/cancel` | 标记正在执行的请求为取消状态 | 设置 API key 后需要 |
 | `GET` | `/v1/diagnostics/resources` | 统一 Runtime Resource 状态快照 | 设置 API key 后需要 |
-| `POST` | `/v1/diagnostics/resources/release` | 清理缓存并可选释放模型 | 设置 API key 后需要 |
+| `POST` | `/v1/diagnostics/resources/release` | 清理缓存并可选释放模型 | Basic 管理员 |
+| `POST` | `/v1/admin/cache/clear` | 上述资源释放接口的旧兼容别名 | Basic 管理员 |
 | `GET` | `/v1/zipvoice/profiles` | ZipVoice 保存音色列表（旧兼容路径） | 设置 API key 后需要 |
 | `GET` | `/v1/voice-profiles?engine=zipvoice` | 通用 Voice Profile 列表 | 设置 API key 后需要 |
 | `GET` | `/v1/voice-profiles/verify?engine=zipvoice` | 验证 Profile 元数据、WAV 与 SHA256 完整性 | 设置 API key 后需要 |
@@ -85,11 +100,11 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 | `GET` | `/v1/voice-profiles/{engine}/{voice_id}/reference.wav` | 试听保存 Profile 的参考音频 | 设置 API key 后需要 |
 | `POST` | `/v1/zipvoice/profiles` | 保存 ZipVoice 参考音色（旧版兼容路径） | 设置 API key 后需要 |
 | `POST` | `/v1/zipvoice/reference-preview` | 参考试听（旧版兼容路径） | 设置 API key 后需要 |
-| `GET` | `/admin/api/update` | 查看轻量版本更新提示状态 | 需开启 Admin，使用管理员账号密码或 Bearer Token |
-| `POST` | `/admin/api/update/check` | 手动检查最新发布版本，不执行自动更新 | 需开启 Admin，使用管理员账号密码或 Bearer Token |
-| `DELETE` | `/admin/cache` | 清空内存中的合成缓存 | 需开启 Admin，使用管理员账号密码或 Bearer Token |
-| `GET` | `/admin/voices` | 查看本地 Kokoro 音色目录 | 需开启 Admin，使用管理员账号密码或 Bearer Token |
-| `POST` | `/admin/voices/upload` | 上传可信的 `.pt` Kokoro 音色文件 | 需开启 Admin + 上传功能，使用管理员账号密码或 Bearer Token |
+| `GET` | `/admin/api/update` | 查看轻量版本更新提示状态 | 需开启 Admin，使用 Basic 管理员凭据 |
+| `POST` | `/admin/api/update/check` | 手动检查最新发布版本，不执行自动更新 | 需开启 Admin，使用 Basic 管理员凭据 |
+| `DELETE` | `/admin/cache` | 清空内存中的合成缓存 | 需开启 Admin，使用 Basic 管理员凭据 |
+| `GET` | `/admin/voices` | 查看本地 Kokoro 音色目录 | 需开启 Admin，使用 Basic 管理员凭据 |
+| `POST` | `/admin/voices/upload` | 上传可信的 `.pt` Kokoro 音色文件 | 需开启 Admin + 上传功能，使用 Basic 管理员凭据 |
 
 
 ### `/health` status 字段
@@ -97,9 +112,10 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 | status | 说明 |
 |---|---|
 | `ok` | 服务正常，当前模型已加载 |
-| `idle` | 服务正常，当前模型因空闲超时已卸载；下次请求自动加载 |
+| `idle` | 服务正常，模型未预载或已空闲卸载；下次请求按需加载 |
 | `loading` | 服务已启动但当前模型正在首次加载或尚未加载完成 |
 | `degraded` | 至少有一个已加载模型 unhealthy |
+| `restarting` | 已安排卸载后的进程退出；确认容器/服务管理器会自动拉起 |
 
 Docker 健康检查将 `ok` 和 `idle` 都视为可用状态。Docker 镜像的响应还包含 `deployment_profile`，用于区分 `cpu`、`gpu` 与 `legacy-gpu` 的实际测试路径；源码直跑默认显示 `source`。
 
@@ -155,7 +171,7 @@ curl -X POST "$BASE_URL/v1/models/moss/unload" \
   -H "Authorization: Bearer YOUR_TOKEN"
 ```
 
-设置 `unload_previous=true` 会在切换模型后释放旧引擎并清空音频缓存。GPU/NAS 部署推荐使用此选项。
+设置 `unload_previous=true` 会先释放旧引擎，再加载和切换目标模型；旧模型忙碌返回 409，释放失败返回 503，成功切换清空音频缓存。GPU/NAS 部署推荐使用此选项。
 
 ## OpenAI 兼容合成
 
@@ -172,7 +188,8 @@ Content-Type: application/json
 |---|---|---|---|
 | `model` | string | `kokoro` | `kokoro`、`moss`、`zipvoice`；旧 MOSS ID 仍作为兼容输入 |
 | `input` | string | 必填 | 待合成文本，`text` 也可作为别名 |
-| `voice` | string | 模型默认 | Kokoro 音色 ID 或 MOSS 预设音色 |
+| `text_normalization` | string | `default` | 本次请求选择 `wetext`、`legacy`、`off` 或服务器默认；不保存到后台配置 |
+| `voice` | string | `zm_010` | JSON schema 默认值；MOSS 应显式选预设音色，ZipVoice 应选保存 Profile 或提供参考条件 |
 | `speed` | number | `1.0` | 范围 `0.5` 到 `2.0`；MOSS 暂不支持语速调节，使用 MOSS 时必须为 `1.0`，否则返回 400 |
 | `response_format` | string | `wav` | 可选 `wav`、`pcm`；启用 FFmpeg 后支持 `mp3`、`ogg_opus`/`telegram_voice`、`m4a` |
 | `response_encoding` | string | `binary` | `binary` 返回音频字节流；`base64` 返回 JSON（含 `audio` 裸 base64、`audio_base64` data URL、`sample_rate`、`channels` 等） |
@@ -181,6 +198,8 @@ Content-Type: application/json
 | `style_prompt` | string | null | 保留字段，预留风格指令；当前引擎忽略 |
 
 Kokoro 示例：
+
+WeText 自动选择文本语言，纯数字可能读作英文；需要固定使用保守中文数字规则时选择 `legacy`，例如 `{"input":"3.5","text_normalization":"legacy"}` 得到“三点五”。日期和技术字符串保护仍由文本准备入口处理；`off` 只保留基础清理。
 
 ```bash
 curl -X POST "$BASE_URL/v1/audio/speech" \
@@ -274,6 +293,8 @@ MOSS 参考音频**不是** Kokoro 音色文件，不要放到 `models/models--h
 - 单人说话
 - 语音清晰，背景噪音低
 - 避免过长的音乐或嘈杂片段
+
+上传同时受 `KOKORO_TTS_REQUEST_MAX_BYTES` 总请求体上限（默认 2 MiB）和参考音频单文件上限约束；需要更大文件时合理调整服务及代理两处限制。
 
 相关环境变量：
 
@@ -405,12 +426,14 @@ ws://localhost:8000/ws/v1/tts
 |---|---|---|---|
 | `model` | string | 当前默认模型 | 可选，指定模型 ID |
 | `text` | string | 必填 | 待合成文本 |
-| `voice` | string | 模型默认音色 | Kokoro 音色 ID 或 MOSS 预设 |
+| `text_normalization` | string | `default` | 与 HTTP 相同的单请求文本处理选择 |
+| `voice` | string | 模型默认音色 | Kokoro 音色、MOSS 预设或 ZipVoice Profile；临时 ZipVoice 克隆同时提交参考录音与 `prompt_text` |
 | `speed` | number | 配置默认值 | 范围 `0.5` 到 `2.0`；MOSS 暂不支持语速调节，使用 MOSS 时必须为 `1.0`，否则返回 400 |
 | `format` | string | `pcm_s16le` | 可选 `pcm_s16le` 或 `wav` |
 | `binary` | boolean | `false` | 启用后发送二进制音频帧（需满足条件） |
 | `token` | string | 空 | 启用 API key 时需传递 |
-| `prompt_audio.data` | string | 空 | MOSS 克隆流式的 base64 或 data URL |
+| `prompt_audio.data` | string | 空 | MOSS/ZipVoice 参考录音的 base64 或 data URL |
+| `prompt_text` | string | 空 | ZipVoice 参考音频对应的真实朗读文本 |
 | `prompt_audio.filename` | string | `prompt.wav` | 用于后缀校验 |
 
 ### 基础浏览器流式示例
@@ -438,7 +461,10 @@ ws.onmessage = (event) => {
   }
 };
 
-ws.send(JSON.stringify({ type: "cancel" }));
+// 将此函数绑定到停止按钮；仅在已连接时发送。
+function stopStream() {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "cancel" }));
+}
 ```
 
 ### MOSS 克隆流式首包
@@ -547,7 +573,7 @@ async def main():
 asyncio.run(main())
 ```
 
-上面的示例保存的是原始 PCM s16le 数据。如需直接得到 WAV 文件，可请求 `format:"wav"`，或根据返回的 `sample_rate`、`channels` 自行封装。
+上面的示例保存原始 PCM s16le；按返回的 `sample_rate`、`channels` 封装 WAV。请求 `format:"wav"` 时每个音频块是独立 WAV，不可直接拼接文件头；需逐块解码后合并采样。
 
 服务端消息类型：
 
@@ -556,7 +582,7 @@ asyncio.run(main())
 | `started` | 流元信息：`segments`、`sample_rate`、`channels`、`format`、`dtype`，可选 `voice_clone` |
 | `audio` | 音频块：`index`、可选 `segment_index`、`data`、`format`、`sample_rate`、`channels`、`request_id`、`model` |
 | `segment_error` | 某个分段合成失败，但流可能继续或正常结束 |
-| `done` | 合成完成，包含 `total_segments` 和 `total_audio_chunks` |
+| `done` | 合成完成；具体计数随引擎变化，不保证每种模型都返回相同计数字段 |
 | `cancelled` | 客户端发送了 `cancel`/`stop`，或请求被标记为取消 |
 | `error` | 请求级错误 |
 
@@ -647,7 +673,11 @@ ANGEVOICE_RUNTIME_CONFIG_FILE=/app/config/runtime-config.json
 | `GET` | `/admin/api/update` | 当前版本与更新提示状态 | Basic 管理员 |
 | `POST` | `/admin/api/update/check` | 手动查询最新版本提示，不自动更新 | Basic 管理员 |
 | `GET/PATCH` | `/admin/api/config` | 查询/保存持久化运行配置 | Basic 管理员 |
+| `GET` | `/admin/api/config/schema` | 参数 schema 和预设 | Basic 管理员 |
+| `GET` | `/admin/api/config/env` | 导出 ENV patch | Basic 管理员 |
 | `POST` | `/admin/api/config/profile` | 应用预设，包括 `nas_deep_sleep_cpu` 低内存预设 | Basic 管理员 |
+
+后台保存配置写入 `ANGEVOICE_RUNTIME_CONFIG_FILE`，Docker 默认 `/app/config/runtime-config.json`。启动按默认值、ENV、runtime 文件加载；已保存值优先于 ENV。后台也可导出 ENV patch。管理页集中提供状态、模型、调优、安全和诊断入口，预设以 `/admin/api/config/schema` 的实际返回为准。
 
 修改管理员凭据示例：
 
@@ -715,7 +745,7 @@ curl "$BASE_URL/admin/api/diagnostics/bundle" \
 | `KOKORO_WS_MAX_CONNECTIONS` | `16` | WebSocket 同时会话上限；`0` 表示关闭保护 |
 | `KOKORO_WS_MAX_MESSAGE_BYTES` | `33554432` | WebSocket 单条 JSON 消息上限；默认兼容 20 MiB 参考音频经 base64 传输 |
 | `KOKORO_TRUST_PROXY_HEADERS` | `false` | 是否信任 `X-Forwarded-For`/`X-Real-IP`；裸露公网保持 false，反代后确认可信再开启 |
-| `KOKORO_TTS_REQUEST_MAX_BYTES` | `2097152` | `/api/tts` 请求体统一上限（字节），要求带 `Content-Length`；缺失返回 `411`，超限返回 `413`，建议与反向代理 body 限制一致 |
+| `KOKORO_TTS_REQUEST_MAX_BYTES` | `2097152` | `/api/tts` 与 `/v1/audio/speech` 请求体统一上限，要求 `Content-Length`；缺失 411、超限 413。multipart 总体也受此限制，和参考音频单文件 20 MiB 上限分别生效 |
 | `KOKORO_PUBLIC_STATUS_ENDPOINTS` | `true` | 是否公开 `/v1/models`、`/v1/models/current`、`/v1/audio/voices` 和页面模型目录 bootstrap；设为 false 后目录接口需要 Bearer Token，`/health` 仅返回最小健康信息 |
 | `MOSS_STREAM_BUDGET_THRESHOLD_LOW` | `0.25` | 音频播放余量低阈值（秒）：低于此值每次只解码 1 帧，优先保证点生成后尽快出声 |
 | `MOSS_STREAM_BUDGET_THRESHOLD_MID` | `0.65` | 音频播放余量中阈值（秒）：低于此值每次解码 2 帧 |
@@ -794,7 +824,7 @@ HTTP multipart 仍可直接提交以上旧字段；OpenAI 风格 JSON 还可在 
 }
 ```
 
-WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句流式**，而非字级或 token 级实时输出；早期 CPU NAS 首段实测延迟约 19.38 秒，因此实时定位只能由最终 CPU/GPU 实测门槛决定。标准 GPU 支持 CUDA 路线，并保留 CPU 自动回退；实际性能请以目标主机诊断数据为准。
+WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句流式**，不保证字级或 token 级实时输出；首段延迟须在目标 CPU/GPU、文本和参考条件下测量。标准 GPU 支持 CUDA 路线，并保留 CPU 自动回退；实际性能请以目标主机诊断数据为准。
 
 ## 常见错误
 
@@ -808,59 +838,18 @@ WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句�
 | 克隆合成出现 OOM / 爆音 / 失真 | prompt 过长、CUDA provider 不稳定、显存不足 | 降低 `MOSS_PROMPT_AUDIO_MAX_SECONDS` 至 5-8，或令 `moss` 使用 CPU provider 测试 |
 | `401 Unauthorized` | 已配置 `KOKORO_API_KEY` 但请求未携带 token | 在请求头添加 Bearer token，或在 WebSocket 首包中添加 `token` 字段 |
 
+## 进程隔离与启动配置
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
 | `KOKORO_PROCESS_ISOLATION_ENABLED` | 程序默认 `false`；正式模板 `true` | 是否将 Kokoro 运行于可销毁 Worker；释放后用于回收主机内存与显存 |
 | `MOSS_PROCESS_ISOLATION_ENABLED` | 程序默认 `false`；正式模板 `true` | 是否启用 MOSS 进程级隔离；Docker/fnOS 正式模板默认开启，超时或底层卡死时可终止 worker 并恢复 |
 | `MOSS_PROCESS_ISOLATION_PROVIDERS` | 程序默认 `cuda`；正式模板 `cpu,cuda` | 哪些 provider 使用隔离子进程 |
-| `MOSS_PROCESS_KILL_GRACE_SECONDS` | `2` | worker 超时后终止/强杀的宽限秒数 |
+| `MOSS_PROCESS_KILL_GRACE_SECONDS` | 程序 `2`；正式模板 `5` | MOSS worker 关闭宽限 |
 | `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | WebSocket 长文本流式空闲等待窗口 |
 | `ANGEVOICE_ENGINE_PROCESS_STREAM_DRAIN_SECONDS` | `30` | 隔离 Worker 取消后的排空等待窗口 |
 | `ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | 隔离 Worker 流式空闲等待窗口 |
 | `ZIPVOICE_PROCESS_ISOLATION_ENABLED` | 程序默认 `false`；正式模板 `true` | 是否将 ZipVoice 运行于可销毁 Worker；NAS/GPU 长驻部署建议开启 |
-| `ANGEVOICE_ENGINE_PROCESS_KILL_GRACE_SECONDS` | `2` | Kokoro/ZipVoice Worker 释放时的优雅退出宽限秒数 |
+| `ANGEVOICE_ENGINE_PROCESS_KILL_GRACE_SECONDS` | 程序 `2`；正式模板 `5` | Kokoro/ZipVoice Worker 关闭宽限 |
 | `ANGEVOICE_STARTUP_PRELOAD_ENABLED` | `false` | 是否启动时通过 Worker 预载模型；默认关闭以保持空闲低占用 |
 | `ANGEVOICE_STARTUP_PRELOAD_MODEL` | `kokoro` | 启动预载目标模型 |
-
-### 管理后台页面
-
-浏览器访问：
-
-```text
-GET /admin
-```
-
-开启方式：
-
-```bash
-KOKORO_ADMIN_ENABLED=true
-ANGEVOICE_ADMIN_USERNAME=admin
-ANGEVOICE_ADMIN_PASSWORD='admin123'  # 首次进入默认值，登录后立即改密
-```
-
-`/admin` 使用 HTTP Basic 登录。Docker 部署支持中文管理员用户名以及字母、数字和 `_ . @ -`；首次以默认凭据登录后，应立即在管理页保存新的哈希化凭据。
-
-管理页面提供五个区块：
-
-- Dashboard：当前模型、缓存、请求、音频质量概览。
-- Models：加载、切换、释放、强制释放模型，并校验/修复模型资产。
-- Tuning：MOSS 长文本、流式、静音压缩、crossfade、峰值保护、空闲卸载和“空闲后彻底清理”等参数；内置 NAS 稳定、长文本旁白、低延迟流式、克隆质量优先四个预设。
-- Security：默认凭据风险提示、API Key 状态/查看/轮换，以及支持中文用户名的持久化改密。
-- Diagnostics：最近请求、last_output_quality、ENV patch、脱敏诊断 ZIP、版本更新提示和折叠的原始 JSON。
-
-后台保存配置会写入 `ANGEVOICE_RUNTIME_CONFIG_FILE`，Docker 默认 `/app/config/runtime-config.json`。启动加载顺序是代码默认值、环境变量、runtime-config，所以上次在后台保存的值会在重启后继续生效。页面也可以导出 ENV patch，方便把最终参数固化到 `.env`。
-
-常用 Admin API：
-
-| 方法 | 路径 | 用途 |
-|---|---|---|
-| `GET` | `/admin/api/status` | 后台总状态 |
-| `GET` | `/admin/api/config` | 当前可编辑配置、schema、ENV patch |
-| `GET` | `/admin/api/config/schema` | 配置 schema 和预设 |
-| `PATCH` | `/admin/api/config` | 保存运行时配置 |
-| `POST` | `/admin/api/config/profile` | 应用预设 |
-| `GET` | `/admin/api/config/env` | 导出 ENV patch |
-| `PUT` | `/admin/api/security/credentials` | 保存哈希化管理员凭据 |
-| `GET` | `/admin/api/assets` | 统一模型资产状态 |
-| `POST` | `/admin/api/assets/{model_id}/repair` | 修复模型资产 |
-| `GET` | `/admin/api/diagnostics/bundle` | 下载脱敏诊断包 |
-| `GET` | `/admin/api/update` | 查询版本提示状态 |
-| `POST` | `/admin/api/update/check` | 手动检查最新发布版本 |

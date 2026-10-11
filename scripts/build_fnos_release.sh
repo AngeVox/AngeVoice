@@ -5,7 +5,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="$ROOT/packaging/fnos/AngeVoice"
 VERSION="$(ROOT_PATH="$ROOT" python3 - <<'PYV'
-import os, tomllib
+import os
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 使用现有开发依赖。
+    import tomli as tomllib
 from pathlib import Path
 root = Path(os.environ['ROOT_PATH'])
 print(tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version'])
@@ -99,9 +103,28 @@ text = re.sub(r'^version\s*=.*$', f'version                       = {version}', 
 text = re.sub(r'^checksum\s*=.*$', f'checksum                   = {checksum}', text, flags=re.M)
 out.write_text(text, encoding='utf-8')
 PYMANIFEST
-for item in ICON.PNG ICON_256.PNG LICENSE NOTICE cmd config wizard; do
+for item in ICON.PNG ICON_256.PNG cmd config wizard; do
   cp -a "$PKG/$item" "$STAGE/root/"
 done
+# 与 Python 发行包共用许可文件声明，避免模板副本和打包产物漂移。
+python3 - "$ROOT" "$STAGE/root" <<'PYLICENSES'
+import shutil, sys
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 使用现有开发依赖。
+    import tomli as tomllib
+from pathlib import Path
+root, target = map(Path, sys.argv[1:])
+project = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']
+for pattern in project['license-files']:
+    files = sorted(path for path in root.glob(pattern) if path.is_file())
+    if not files:
+        raise SystemExit(f'license file pattern has no matches: {pattern}')
+    for source in files:
+        destination = target / source.relative_to(root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+PYLICENSES
 tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf "$OUT" -C "$STAGE/root" .
 tar -tzf "$OUT" > "$OUT.contents.txt"
 sha256sum "$OUT" > "$OUT.sha256"

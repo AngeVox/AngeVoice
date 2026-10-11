@@ -1,6 +1,6 @@
 # AngeVoice 安全说明 / Security Notes
 
-AngeVoice 默认面向本地、内网或可信环境部署。若要公网暴露，请先完成管理员改密、API Key 配置、反向代理与证据脱敏验证。接口位置见 [API 参考](API_REFERENCE.md)。
+AngeVoice 默认面向本地、内网或可信环境部署。若要公网暴露，请先完成管理员改密、API Key 配置、受信反向代理与日志脱敏。接口位置见 [API 参考](API_REFERENCE.md)。
 
 ## 首次进入与管理员凭据
 
@@ -18,6 +18,8 @@ AngeVoice 默认面向本地、内网或可信环境部署。若要公网暴露�
 ```
 
 磁盘不会写入修改后的明文密码。`credentials/` 必须作为持久化卷随重启、镜像更新和 profile 切换保留。
+
+管理页面、`/admin/api/*` 及旧管理入口只接受管理员 Basic Auth；普通 API Bearer key 和 Studio 的 API 会话 Cookie 不提供管理员权限。资源释放 `POST /v1/diagnostics/resources/release` 及旧别名 `POST /v1/admin/cache/clear` 也要求 Basic。未配置 API key 不会关闭管理员认证；禁用管理后台时相关接口返回 404。
 
 需要首次启动前即使用自定义凭据时，可以建立不提交仓库的本地覆盖文件：
 
@@ -37,6 +39,16 @@ ANGEVOICE_API_KEY_FILE=/app/credentials/.angevoice-api-key
 
 首次启动自动生成随机 API Key；管理员登录后台后可查看/轮换。不得把完整 API Key 放入日志、截图、GitHub Issue、测试报告或公开交付包。
 
+## 浏览器会话与来源
+
+Studio 通过签名的 HttpOnly、SameSite=Lax Cookie 记住 API Key 访问，HTTPS 下使用 Secure。JavaScript 不持久化原始 key；轮换 key 后旧会话失效。浏览器自动 Cookie/Basic 写请求以及 Cookie WebSocket 校验 Origin，并兼顾 Referer/Fetch Metadata。只有同源或明确配置的精确 CORS 来源允许自动凭据；通配符不授权它们。
+
+普通业务 API 的有效显式 Bearer/token 客户端保持兼容，管理 API 仍使用 Basic。无浏览器线索的旧客户端仍可调用，因此来源检查不是身份验证的替代品，也不能阻止持有凭据的客户端。生产反向代理的受信范围、外部协议和 Host 必须配置正确，不应无条件信任转发头。
+
+## 依赖与运行环境
+
+版本固定不能保证没有漏洞。CPU/标准 GPU 与 legacy GPU 的工具链、已知告警及实测限制见 [依赖安全基线](DEPENDENCY_SECURITY.md)。模型目录与运行代码必须由可信管理员维护，不能接收任意来源的 checkpoint。容器共享宿主机内核；主机安全更新应独立维护。
+
 ## 持久化目录
 
 CPU、标准 GPU 与 Legacy GPU 兼容画像统一保留：
@@ -52,7 +64,7 @@ CPU、标准 GPU 与 Legacy GPU 兼容画像统一保留：
 
 ## 诊断与证据脱敏
 
-共享诊断资料或提交问题报告前，先使用实际可用的敏感信息扫描工具检查整个目录或归档，并核对下列内容。仓库目前没有 `scripts/evidence_secret_scan.py`；不能把不存在的脚本作为已执行的门禁。扫描失败或未完成核对时不得发送或上传证据包。至少不得包含：
+共享诊断资料或提交问题报告前，检查整个目录和归档中的敏感信息；未经脱敏的配置、日志和截图不得公开。至少不得包含：
 
 ```text
 管理员明文密码
@@ -71,6 +83,14 @@ Authorization: Bearer ...
 ## 更新提示
 
 管理后台提供轻量版本检查与发布说明链接，只用于提示新版本；本版不做自动拉取镜像或自动升级。升级仍应先阅读发布说明、备份持久目录并在版本化镜像或测试部署中验证。
+
+## HTTP 输入与上传预算
+
+JSON与表单合成入口按 `KOKORO_TTS_REQUEST_MAX_BYTES` 限制声明长度及实际读取字节；现有合成 POST 仍要求 `Content-Length`。参考音频保存/试听和管理员音色上传按各自文件上限另加 64 KiB 表单开销限制总请求体，文件本身的上限不变。参考音频接口未提供长度时仍可按流计数接收。
+
+管理员音色上传先检查 Basic 身份与功能开关，再开始读取表单。已创建的上传文件在正常完成、业务校验失败和字节超限时关闭；上传 `.pt` 的可信权重要求不因这一限制而改变。模型加载/切换的未预期错误使用固定响应，首方日志只记录操作名及异常类型。
+
+这些限制不替代反向代理的总请求大小、读取超时和 Host 校验，也不覆盖所有第三方解码器的资源消耗。公网部署须同时配置上游限制与认证，不能将文件扩展名或一次安全扫描当作内容安全保证。
 
 
 ## 默认入口保护与 WebSocket 边界

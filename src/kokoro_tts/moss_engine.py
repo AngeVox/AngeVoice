@@ -262,11 +262,16 @@ class MossNanoEngine(MossStreamingMixin):
             metadata = self._process_client.load(timeout=float(self.config.request_timeout_seconds))
         except Exception as exc:
             self._load_error = str(exc)
-            self._process_client.close(kill=True)
+            failed_client = self._process_client
             self._process_client = None
+            try:
+                failed_client.close(kill=True)
+            except Exception as cleanup_exc:
+                logger.warning("MOSS isolated load cleanup failed (%s)", type(cleanup_exc).__name__)
             raise
         self._runtime = None
         self._loaded = True
+        self._load_error = ""
         self._unhealthy = False
         self._actual_provider = (
             str(metadata.get("actual_provider") or self.execution_provider)
@@ -457,9 +462,12 @@ class MossNanoEngine(MossStreamingMixin):
         # 保持 _process_client 引用：EngineManager 通过 is_healthy 感知状态，
         # drop_model 时会调用 unload()，unload() 会正确地 close + null client。
         if self._process_client is not None:
-            self._process_client.close(kill=True)
+            try:
+                self._process_client.close(kill=True)
+            except Exception as cleanup_exc:
+                logger.warning("MOSS isolated worker cleanup failed (%s)", type(cleanup_exc).__name__)
         logger.warning(
-            "MOSS isolated worker failed (%s, %.0fs); process killed (consecutive=%d)",
+            "MOSS isolated worker failed (%s, %.0fs); process cleanup requested (consecutive=%d)",
             reason,
             timeout,
             self._consecutive_timeouts,

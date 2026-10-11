@@ -52,39 +52,36 @@ class StreamingLoopMixin:
         )
         queue_wait_limit = min(max(60.0, request_timeout, stream_timeout, process_stream_timeout, 1800.0), 3600.0)
         deadline = time.monotonic() + queue_wait_limit
-        last_error = ""
-        while not self.cancel_event.is_set() and not self.state.is_cancelled(self.request_id):
-            if time.monotonic() >= deadline:
-                if last_error:
-                    logger.warning(
-                        "WebSocket 发送队列写入持续失败：%s",
-                        last_error,
-                        extra={"request_id": self.request_id},
-                    )
-                logger.warning("WebSocket 发送队列持续阻塞，终止生产任务", extra={"request_id": self.request_id})
-                return False
-            if self.loop.is_closed():
-                return False
-            pending_put = self.queue.put(item)
-            try:
-                fut = asyncio.run_coroutine_threadsafe(pending_put, self.loop)
-            except RuntimeError:
-                pending_put.close()
-                return False
-            try:
-                fut.result(timeout=min(0.5, max(0.01, deadline - time.monotonic())))
-                return True
-            except TimeoutError:
-                fut.cancel()
-                continue
-            except concurrent.futures.CancelledError:
-                continue
-            except Exception as exc:
-                last_error = repr(exc)
-                fut.cancel()
-                time.sleep(0.01)
-                continue
-        return False
+        if self._is_stream_cancelled():
+            return False
+        pending_put = self.queue.put(item)
+        try:
+            fut = asyncio.run_coroutine_threadsafe(pending_put, self.loop)
+        except RuntimeError:
+            pending_put.close()
+            return False
+        try:
+            # 入队与 Future 完成通知之间存在时差。每帧只提交一次，
+            # 短等待超时后继续等待同一 Future，避免重发已入队的音频。
+            while not self._is_stream_cancelled():
+                if time.monotonic() >= deadline:
+                    logger.warning("WebSocket 发送队列持续阻塞，终止生产任务", extra={"request_id": self.request_id})
+                    return False
+                if self.loop.is_closed():
+                    return False
+                try:
+                    fut.result(timeout=min(0.5, max(0.01, deadline - time.monotonic())))
+                    return True
+                except concurrent.futures.TimeoutError:
+                    continue
+                except concurrent.futures.CancelledError:
+                    return False
+                except Exception as exc:
+                    logger.warning("WebSocket 发送队列写入失败（%s）", type(exc).__name__, extra={"request_id": self.request_id})
+                    return False
+            return False
+        finally:
+            fut.cancel()
 
     def _producer(self, request: StreamingRequest) -> None:
         produced_terminal = False
@@ -92,7 +89,7 @@ class StreamingLoopMixin:
         last_chunk_type = ""
         frames = None
         try:
-            cancel_check = lambda: self.cancel_event.is_set() or self.state.is_cancelled(self.request_id)
+            cancel_check = self._is_stream_cancelled
             frames = self.state.streaming.iter_frames(request, cancel_check=cancel_check)
             for chunk in frames:
                 if isinstance(chunk, dict):

@@ -699,6 +699,244 @@ def test_openai_speech_rejects_oversized_body_before_synthesis():
     engine.synthesize.assert_not_called()
 
 
+@pytest.mark.parametrize("field", ["text_normalization", "tn_engine"])
+@pytest.mark.parametrize("value", [[], {}, ["off"], {"mode": "off"}])
+def test_tts_rejects_container_normalization_parameters(field, value):
+    """客户端传错参数类型应返回4xx，不能抛出未处理的TypeError。"""
+    engine = _fake_engine()
+    client = TestClient(create_app(config=TTSConfig(rate_limit_qps=0), engine=engine))
+    response = client.post("/api/tts", json={"text": "测试", field: value})
+    assert response.status_code == 400
+    engine.synthesize.assert_not_called()
+
+
+@pytest.mark.parametrize("route", ["/api/tts", "/v1/audio/speech"])
+@pytest.mark.parametrize("body", [b'{"text":"\xff"}', b'{"text":' + b'[' * 20000 + b'0' + b']' * 20000 + b'}'], ids=["invalid-utf8", "excessive-depth"])
+def test_speech_rejects_undecodable_or_excessively_nested_json(route, body):
+    """编码和深度错误属于非法请求，不进入模型或暴露服务异常。"""
+    engine = _fake_engine()
+    client = TestClient(create_app(config=TTSConfig(rate_limit_qps=0), engine=engine))
+    response = client.post(route, content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 400
+    engine.synthesize.assert_not_called()
+
+
+def test_json_reader_checks_actual_stream_size_and_stops_before_parsing():
+    """ASGI层声明长度偏小时，按实际字节拒绝且不继续读取后续帧。"""
+    import asyncio
+    from starlette.requests import Request
+    from fastapi import HTTPException
+    from kokoro_tts.routes.audio import _read_limited_json
+
+    frames = iter([b'{"text":"', b'a' * 40, b'"}'])
+    consumed = []
+
+    async def receive():
+        body = next(frames)
+        consumed.append(body)
+        return {"type": "http.request", "body": body, "more_body": True}
+
+    request = Request({"type": "http", "headers": [(b"content-length", b"10")]}, receive)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(_read_limited_json(request, 32))
+    assert caught.value.status_code == 413
+    assert len(consumed) == 2
+
+
+def test_json_reader_accepts_split_multibyte_text_at_exact_limit():
+    """字节上限保留原JSON编码语义，不能逐帧解码破坏中文。"""
+    import asyncio
+    from starlette.requests import Request
+    from kokoro_tts.routes.audio import _read_limited_json
+
+    body = '{"text":"测试"}'.encode("utf-8")
+    frames = iter([body[:10], body[10:]])
+    consumed = []
+
+    async def receive():
+        chunk = next(frames)
+        consumed.append(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": len(consumed) < 2}
+
+    request = Request({"type": "http", "headers": [(b"content-length", str(len(body)).encode())]}, receive)
+    assert asyncio.run(_read_limited_json(request, len(body))) == {"text": "测试"}
+
+
+@pytest.mark.parametrize("method,route,body", [
+    ("switch_model", "/v1/models/switch", {"model": "kokoro"}),
+    ("get_engine", "/v1/models/kokoro/load", None),
+])
+def test_model_control_runtime_failure_does_not_echo_sensitive_exception(method, route, body, monkeypatch, caplog):
+    """底层错误可能含代理/仓库凭据；普通API响应和首方日志仅留固定摘要。"""
+    marker = "SYNTHETIC_CONTROL_CREDENTIAL_B28"
+    app = create_app(config=TTSConfig(rate_limit_qps=0), engine=_fake_engine())
+    failure = RuntimeError(f"https://operator:{marker}@example.invalid/model failed")
+    monkeypatch.setattr(app.state.angevoice.model_manager, method, MagicMock(side_effect=failure))
+    response = TestClient(app).post(route, json=body)
+    assert response.status_code == 500
+    assert marker not in response.text
+    assert marker not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_model_control_retains_expected_http_errors(monkeypatch):
+    """已有结构化业务错误继续保留原状态及detail，不能全部包成500。"""
+    from fastapi import HTTPException
+
+    app = create_app(config=TTSConfig(rate_limit_qps=0), engine=_fake_engine())
+    monkeypatch.setattr(app.state.angevoice.model_manager, "get_engine", MagicMock(side_effect=HTTPException(status_code=409, detail="模型正在使用")))
+    response = TestClient(app).post("/v1/models/kokoro/load")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "模型正在使用"
+
+
+def _asgi_upload_frames(app, path, chunks, headers):
+    """直接喂多帧ASGI请求，记录解析阶段实际读取了多少帧。"""
+    import asyncio
+
+    messages = []
+    reads = []
+    frames = iter(chunks)
+
+    async def receive():
+        try:
+            chunk = next(frames)
+        except StopIteration:
+            return {"type": "http.disconnect"}
+        reads.append(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": len(reads) < len(chunks)}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(),
+             "query_string": b"", "headers": headers, "server": ("testserver", 80),
+             "client": ("127.0.0.1", 12345)}
+    asyncio.run(app(scope, receive, send))
+    status = next(message["status"] for message in messages if message["type"] == "http.response.start")
+    return status, reads
+
+
+@pytest.mark.parametrize("path,field,filename", [
+    ("/api/tts", "prompt_audio", "reference.wav"),
+    ("/v1/reference-audio/zipvoice/preview", "reference_audio", "reference.wav"),
+    ("/v1/voice-profiles/zipvoice", "reference_audio", "reference.wav"),
+    ("/admin/voices/upload", "file", "custom.pt"),
+])
+def test_multipart_budget_stops_receive_and_closes_partial_spools(path, field, filename, tmp_path, monkeypatch):
+    """上限约束解析器收到的字节，而不是等整个文件落盘才拒绝。"""
+    import starlette.formparsers as parsers
+
+    spools = []
+    original = parsers.SpooledTemporaryFile
+
+    def tracked_spool(*args, **kwargs):
+        spool = original(*args, **kwargs)
+        spools.append(spool)
+        return spool
+
+    monkeypatch.setattr(parsers, "SpooledTemporaryFile", tracked_spool)
+    monkeypatch.setenv("KOKORO_ADMIN_USER", "admin")
+    monkeypatch.setenv("KOKORO_ADMIN_PASSWORD", "admin123")
+    cfg = TTSConfig(rate_limit_qps=0, max_queue_length=0, admin_enabled=True,
+                    voice_upload_enabled=True, voice_upload_max_bytes=32,
+                    zipvoice_prompt_upload_max_bytes=32, tts_request_max_bytes=512,
+                    model_dir=tmp_path / "models", admin_credentials_file=tmp_path / "absent.json")
+    app = create_app(config=cfg, engine=_fake_engine())
+    start = f'--budget\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode() + b'abc'
+    headers = [(b"content-type", b"multipart/form-data; boundary=budget"),
+               (b"authorization", _basic()["Authorization"].encode())]
+    if path == "/api/tts":
+        headers.append((b"content-length", b"1"))
+    status, reads = _asgi_upload_frames(app, path, [start, b'x' * 70000, b'\r\n--budget--\r\n'], headers)
+    assert status == 413
+    assert len(reads) == 2
+    assert spools and all(spool.closed for spool in spools)
+    assert not cfg.voices_dir.exists()
+
+
+@pytest.mark.parametrize("enabled,expected", [(True, 401), (False, 404)])
+def test_admin_voice_upload_rejects_access_before_reading_body(enabled, expected, tmp_path):
+    """没有管理员权限时不能先接收并解析文件，再拒绝访问。"""
+    cfg = TTSConfig(rate_limit_qps=0, max_queue_length=0, admin_enabled=enabled,
+                    voice_upload_enabled=enabled, admin_credentials_file=tmp_path / "absent.json")
+    app = create_app(config=cfg, engine=_fake_engine())
+    status, reads = _asgi_upload_frames(app, "/admin/voices/upload", [b'unread'],
+                                       [(b"content-type", b"multipart/form-data; boundary=budget")])
+    assert status == expected
+    assert reads == []
+
+
+def test_reference_upload_closes_spools_on_business_validation_failure(monkeypatch):
+    """即使WAV校验失败，表单所属的所有临时文件也必须关闭。"""
+    import starlette.formparsers as parsers
+
+    spools = []
+    original = parsers.SpooledTemporaryFile
+
+    def tracked_spool(*args, **kwargs):
+        spool = original(*args, **kwargs)
+        spools.append(spool)
+        return spool
+
+    monkeypatch.setattr(parsers, "SpooledTemporaryFile", tracked_spool)
+    app = create_app(config=TTSConfig(rate_limit_qps=0), engine=_fake_engine())
+    response = TestClient(app).post("/v1/reference-audio/zipvoice/preview",
+                                    files={"reference_audio": ("bad.wav", b'bad'), "unused": ("other.wav", b'other')})
+    assert response.status_code == 400
+    assert len(spools) == 2
+    assert all(spool.closed for spool in spools)
+
+
+def test_admin_upload_preserves_required_file_schema_and_valid_upload(tmp_path, monkeypatch):
+    """认证先行后，现有file请求字段、422说明及合法上传行为仍兼容。"""
+    monkeypatch.setenv("KOKORO_ADMIN_USER", "admin")
+    monkeypatch.setenv("KOKORO_ADMIN_PASSWORD", "admin123")
+    cfg = TTSConfig(rate_limit_qps=0, admin_enabled=True, voice_upload_enabled=True,
+                    model_dir=tmp_path / "models", admin_credentials_file=tmp_path / "absent.json")
+    app = create_app(config=cfg, engine=_fake_engine())
+    operation = app.openapi()["paths"]["/admin/voices/upload"]["post"]
+    schema = operation["requestBody"]["content"]["multipart/form-data"]["schema"]
+    assert operation["requestBody"]["required"]
+    assert schema["required"] == ["file"]
+    assert schema["properties"]["file"]["type"] == "string"
+    assert "422" in operation["responses"]
+    client = TestClient(app)
+    missing = client.post("/admin/voices/upload", headers=_basic(), data={"name": "missing"})
+    assert missing.status_code == 422
+    assert missing.json()["detail"][0]["loc"] == ["body", "file"]
+    success = client.post("/admin/voices/upload", headers=_basic(), files={"file": ("custom.pt", b'voice')})
+    assert success.status_code == 200
+    assert (cfg.voices_dir / "custom.pt").read_bytes() == b'voice'
+
+
+@pytest.mark.parametrize("declared,expected", [(b"-1", 400), (b"not-a-number", 400), (b"100000", 413)])
+def test_reference_form_rejects_invalid_or_excessive_declared_size_without_reading(declared, expected):
+    """有声明长度时提前拒绝；实际流预算仍独立验证。"""
+    cfg = TTSConfig(rate_limit_qps=0, max_queue_length=0, zipvoice_prompt_upload_max_bytes=32)
+    app = create_app(config=cfg, engine=_fake_engine())
+    status, reads = _asgi_upload_frames(app, "/v1/reference-audio/zipvoice/preview", [b'unread'],
+                                       [(b"content-type", b"multipart/form-data; boundary=budget"), (b"content-length", declared)])
+    assert status == expected
+    assert reads == []
+
+
+def test_websocket_excessive_json_depth_uses_existing_invalid_payload_close():
+    """深度溢出应走JSON无效分支，保持1003并且不启动推理。"""
+    from starlette.websockets import WebSocketDisconnect
+
+    engine = _fake_engine()
+    app = create_app(config=TTSConfig(rate_limit_qps=0), engine=engine)
+    with TestClient(app).websocket_connect("/ws/v1/tts") as ws:
+        ws.send_text('{"nested":' + '[' * 20000 + '0' + ']' * 20000 + '}')
+        assert ws.receive_json()["message"] == "WebSocket 请求格式无效"
+        with pytest.raises(WebSocketDisconnect) as caught:
+            ws.receive_json()
+        assert caught.value.code == 1003
+    engine.synthesize_stream.assert_not_called()
+
+
 def test_engine_process_stream_drain_timeout_can_be_configured(monkeypatch):
     """worker 流取消排空窗口应支持环境变量配置。"""
     from kokoro_tts.config_env import apply_env

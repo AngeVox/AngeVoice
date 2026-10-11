@@ -17,7 +17,7 @@ Studio capability 驱动的录音、上传、Profile 试听/保存/删除 UI
 
 ## 最小 adapter 模板
 
-以下只展示合成与能力投影，不是完整可实例化类。完整 Adapter 还须实现 `engines/base.py::EngineAdapter` 的 load/unload、is_loaded、is_healthy、sample_rate、channels、default_voice、get_voices 和 synthesize_array；运行状态必须来自实际 runtime，不能以常量伪造健康状态。
+以下只展示合成与能力投影，不是完整可实例化类。完整 Adapter 须实现 `engines/base.py::EngineAdapter` 的 load/unload、is_loaded、is_healthy、metadata、capabilities 和合成方法；service/manager 还消费 sample_rate、channels、default_voice、get_voices，须按实际调用方提供；运行状态必须来自实际 runtime，不能以常量伪造健康状态。
 
 ```python
 from ..base import EngineCapabilities, ProviderStatus
@@ -54,6 +54,8 @@ class ExampleAdapter:
 ```
 
 ## 接入步骤
+
+Registry 当前通过 `list_specs()`、`create_engine()` 和 `capabilities_for()` 显式维护产品；没有动态插件注册 API。新增产品需修改这些正式注册点及 Provider/参数声明。只有使用现有契约的模型能复用路由；新增契约能力先定义行为和调用方，再扩展边界。
 
 1. 在 `engines/adapters/` 新增 adapter；包装稳定 runtime，不把实现参数泄漏给公共路由。
 2. 在 `EngineRegistry` 注册唯一 canonical ID、稳定产品展示名与静态 per-product capability 值。Registry 是 capability 值的唯一 owner；adapter 的 `capabilities()` 只是协议投影，不得复制另一套静态声明。
@@ -124,4 +126,4 @@ worker 基础设施只消费 spec protocol，不允许 import 或判断具体 en
 - service 的 `build_request()` 已执行请求选择的通用 TN；adapter/runtime 接受内部 `text_prepared` keyword 并沿隔离 payload 传递，不能把它注册为用户可覆盖的生成参数。默认 false 保留直接 raw 调用；prepared 路径只保留明确的模型专属处理，不再执行通用 TN。
 - 复用 `contracts/errors.py` 的错误码与 `WorkerFailureEnvelope`，保留超时类型兼容。stream 必须给出语义终止事件；拥有迭代器的层负责 close，取消不能泄漏下一请求状态。
 - 使用 `test_engine_adapter_conformance_contract.py`、`test_engine_worker_spec_contract.py`、`test_engine_error_worker_failure_envelope_contract.py` 及文本边界合同作为现有验收入口，不再按阶段创建同义合同。真实 spawn 可以用轻量 factory 验证序列化/调度；模型效果仍须独立 smoke。
-- 兼容入口的删除门槛见 [兼容层台账](COMPATIBILITY_LEDGER.md)，未完成事项见 [架构债务台账](ARCHITECTURE_DEBT.md)。
+- 兼容窗口见 [兼容与迁移](COMPATIBILITY_LEDGER.md)，职责与限制见 [架构说明](ARCHITECTURE.md)。

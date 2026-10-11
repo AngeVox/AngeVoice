@@ -12,6 +12,7 @@ from ..security import (
     _constant_time_equal,
     _extract_bearer_token,
     create_api_session_cookie,
+    verify_browser_request_origin,
 )
 
 
@@ -38,7 +39,8 @@ def create_auth_router(cfg) -> APIRouter:
         return response
 
     @router.delete("/v1/auth/session")
-    async def clear_browser_session():
+    async def clear_browser_session(request: Request):
+        verify_browser_request_origin(cfg, request)
         response = JSONResponse({"ok": True})
         response.delete_cookie(API_SESSION_COOKIE, path="/")
         return response
