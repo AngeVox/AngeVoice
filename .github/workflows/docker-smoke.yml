@@ -48,12 +48,17 @@ jobs:
           docker logs angevoice-cpu --tail=200 || true
           exit 1
 
-      - name: Run smoke test
+      - name: Run API smoke checks without model weights
         env:
           BASE_URL: http://127.0.0.1:8100
           OUT_DIR: /tmp/angevoice-smoke
           VOICE: zm_010
+          SMOKE_MODE: api
         run: |
+          API_KEY="$(docker exec angevoice-cpu python3 -c "from pathlib import Path; print(Path('/app/credentials/.angevoice-api-key').read_text().strip())")"
+          test -n "$API_KEY"
+          echo "::add-mask::$API_KEY"
+          export API_KEY
           bash scripts/smoke_test.sh
 
       - name: Dump logs on failure

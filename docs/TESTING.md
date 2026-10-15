@@ -74,6 +74,10 @@ wheel/sdist 验证许可、递归资源、隔离导入及 CLI；FPK 需要 Bash/
 
 ## 浏览器与真实模型
 
+Docker CI 使用 `SMOKE_MODE=api bash scripts/smoke_test.sh`，校验服务就绪、认证与非法输入，不下载模型或宣称推理通过。脚本通过环境变量 `API_KEY` 接收凭据，禁止把密钥写入仓库或日志。
+
+已有权重的 Kokoro 服务可运行 `API_KEY="$API_KEY" bash scripts/smoke_test.sh`；默认合成模式检查 HTTP 状态、可解析且完整的 WAV、PCM、长文本与并发请求。JSON 错误响应即使保存为音频扩展名也不能通过。`BASE_URL`、`VOICE` 和 `OUT_DIR` 可指定服务、音色和输出目录。
+
 Playwright 不进入默认 CI。UI 改动需要验证 Studio/Admin/API Docs 的中英切换、语言持久化、刷新恢复、动态 Toast/状态与用户输入保持；静态资源需检查 import map、内容哈希、200、无 404 和 console/page error。涉及认证需测试刷新后的 HttpOnly Cookie、同源及同站不同源请求，而非只看登录页面。
 
 已有真实模型脚本：
