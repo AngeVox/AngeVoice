@@ -68,7 +68,10 @@ def attach_control_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
         removed = await run_in_threadpool(state.model_manager.unload_model, model_id)
         if removed:
             state.cache_clear()
-            restart = state.handle_model_unload_completed([state.model_manager.normalize_model_id(model_id)], reason="manual")
+            restart = await run_in_threadpool(
+                state.handle_model_unload_completed,
+                [state.model_manager.normalize_model_id(model_id)], reason="manual",
+            )
         else:
             restart = state.idle_restart_snapshot()
         return {"ok": True, "model": state.model_manager.normalize_model_id(model_id), "unloaded": removed, "restart": restart}

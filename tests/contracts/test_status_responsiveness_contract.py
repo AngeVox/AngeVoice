@@ -253,3 +253,27 @@ def test_repair_resource_snapshot_wait_does_not_block_http(loading_server, monke
             response = pending.result()
     assert response.status_code == 200
     assert response.json()["resource_status"] == {"marker": "observed"}
+
+
+def test_unload_restart_check_wait_does_not_block_http(loading_server, monkeypatch):
+    address, engine, entered = loading_server
+    state = engine.app_state
+    state.cfg.restart_after_idle_unload_enabled = True
+    # 模拟卸载刚完成，另一请求已开始加载；真正的安全检查仍读取Manager。
+    monkeypatch.setattr(state.model_manager, "unload_model", lambda *args: True)
+    headers = {"Authorization": "Bearer " + API_KEY}
+    with httpx.Client(base_url="http://" + address, trust_env=False, timeout=8) as client:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            loading = pool.submit(client.post, "/v1/models/kokoro/load", headers=headers)
+            try:
+                assert engine.started.wait(3)
+                pending = pool.submit(client.post, "/v1/models/kokoro/unload", headers=headers)
+                assert entered.wait(3)
+                assert client.post("/v1/auth/session", headers=headers, timeout=.8).status_code == 200
+                assert not pending.done()
+            finally:
+                engine.release.set()
+            assert loading.result().status_code == 200
+            response = pending.result()
+    assert response.status_code == 200
+    assert response.json()["restart"]["scheduled"] is False
