@@ -235,7 +235,7 @@ def test_model_source_normalization_behavior_and_error_contract_are_unchanged() 
     assert invalid.model_source == "invalid-source"
 
 
-def test_p2a1_snapshots_remain_unmodified() -> None:
+def test_historical_config_snapshots_remain_unmodified(git_snapshot_root) -> None:
     assert all(path.is_file() for path in P2A1_SNAPSHOT_PATHS)
     result = subprocess.run(
         [
@@ -246,7 +246,7 @@ def test_p2a1_snapshots_remain_unmodified() -> None:
             "--",
             *(str(path.relative_to(ROOT)) for path in P2A1_SNAPSHOT_PATHS),
         ],
-        cwd=ROOT,
+        cwd=git_snapshot_root,
         check=False,
     )
     assert result.returncode == 0

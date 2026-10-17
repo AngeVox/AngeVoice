@@ -12,7 +12,7 @@
 | `services/` | HTTP/WS 合成编排、参考条件和 Voice Profile | 使用统一请求契约，借用 Manager 中的 Adapter |
 | `contracts/` | 请求、音频结果、流事件、取消和错误载荷 | 内部请求不等于公共 JSON schema |
 | `engine_manager.py` | 引擎实例、当前选择、借用计数、切换、卸载和关闭 | 生命周期状态及其 RLock 由 Manager 独占 |
-| `engines/` | 产品 ID、能力、Provider policy、参数 schema 与 Adapter | Registry 保留唯一静态能力声明，按需构造具体引擎 |
+| `engines/` | 产品 ID、能力、Provider policy、参数 schema 与 Adapter | `capabilities.py` 统一提供静态能力；Registry 负责解析和按需构造，引擎不回指 Registry |
 | `workers/` | 通用子进程调度、队列、取消、超时和退出诊断 | 通过可信 `EngineWorkerSpec.factory` 构造；不导入具体引擎 |
 | `engine.py`、`moss_engine*`、`zipvoice/` | 模型专属加载、推理、设备和资源生命周期 | 不让公共路由承担具体模型实现 |
 | `config.py`、`config_env*`、领域 metadata | 配置 facade、ENV 执行和领域声明 | Admin/ENV 使用领域投影，保留既有优先级 |

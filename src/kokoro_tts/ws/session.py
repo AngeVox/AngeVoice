@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import HTTPException, WebSocket
 from starlette.websockets import WebSocketDisconnect
+from starlette.concurrency import run_in_threadpool
 
 from ..contracts import StreamingRequest
 from ..prompt_audio import (
@@ -138,7 +139,7 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
 
         try:
             model = self.state.model_manager.normalize_model_id(msg.get("model"))
-            target_engine = self.state.model_manager.get_engine(model, load=False)
+            target_engine = await run_in_threadpool(self.state.model_manager.get_engine, model, load=False)
             if not await self._prepare_reference_audio(msg, model=model, target_engine=target_engine):
                 return None
             return self._build_streaming_request(msg, model=model, target_engine=target_engine)

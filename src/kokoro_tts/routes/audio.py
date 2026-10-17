@@ -10,6 +10,7 @@ from io import BytesIO
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from ..api_models import TTSRequest
 from ..http_input import limited_form
@@ -272,7 +273,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
             lambda: state.synthesis.response_threaded(internal_request), request_id
         )
         if response_encoding == "base64":
-            return _audio_json_response(
+            return await run_in_threadpool(
+                _audio_json_response,
                 audio_bytes=audio_bytes,
                 media_type=media_type,
                 request_id=request_id,
@@ -306,7 +308,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
             if prompt_audio_path:
                 delete_prompt_audio_path(prompt_audio_path)
         if response_encoding == "base64":
-            return _audio_json_response(
+            return await run_in_threadpool(
+                _audio_json_response,
                 audio_bytes=audio_bytes,
                 media_type=media_type,
                 request_id=request_id,
@@ -344,7 +347,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
             lambda: state.synthesis.response_threaded(internal_request), request_id
         )
         if response_encoding == "base64":
-            return _audio_json_response(
+            return await run_in_threadpool(
+                _audio_json_response,
                 audio_bytes=audio_bytes,
                 media_type=media_type,
                 request_id=request_id,

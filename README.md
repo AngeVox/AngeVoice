@@ -8,7 +8,7 @@
 [![Python 3.10–3.12](https://img.shields.io/badge/python-3.10--3.12-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 
-2.7.0 的升级条件和行为变化见 [发布说明](docs/RELEASE_NOTES_2.7.0.md)。[依赖安全基线](docs/DEPENDENCY_SECURITY.md)说明旧 GPU 告警和硬件验证范围。
+2.7.1 的升级条件和行为变化见 [发布说明](docs/RELEASE_NOTES_2.7.1.md)。[依赖安全基线](docs/DEPENDENCY_SECURITY.md)说明旧 GPU 告警和硬件验证范围。
 
 ## 安装与启动
 
@@ -41,7 +41,7 @@ cd docker/gpu
 docker compose up -d
 ```
 
-模板使用 `maxblack777/angevoice-*:v2.7.0`。NVIDIA 主机先尝试标准 GPU；Tesla P4 的实测不代表所有驱动/旧卡兼容。网络较慢时配置可信 Docker registry mirror，核对版本标签或 digest。部署覆盖、持久化及 fnOS 安装见 [Docker 指南](docs/DEPLOYMENT_PROFILES.md)、[fnOS / FPK](docs/FNOS_FPK.md)。
+模板使用 `maxblack777/angevoice-*:v2.7.1`。NVIDIA 主机先尝试标准 GPU；Tesla P4 的实测不代表所有驱动/旧卡兼容。网络较慢时配置可信 Docker registry mirror，核对版本标签或 digest。部署覆盖、持久化及 fnOS 安装见 [Docker 指南](docs/DEPLOYMENT_PROFILES.md)、[fnOS / FPK](docs/FNOS_FPK.md)。
 
 ## 首次访问与安全
 

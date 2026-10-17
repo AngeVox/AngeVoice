@@ -2,7 +2,7 @@ name: angevoice-cpu
 
 services:
   angevoice-cpu:
-    image: maxblack777/angevoice-cpu:v2.7.0
+    image: maxblack777/angevoice-cpu:v2.7.1
     container_name: angevoice-cpu
     build:
       context: ../..

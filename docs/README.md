@@ -1,6 +1,6 @@
 # AngeVoice 文档
 
-AngeVoice 提供三个稳定产品模型入口：`Kokoro v1.1 Chinese`、`MOSS-TTS-Nano` 与 `ZipVoice`。CPU、CUDA 与自动回退等运行信息在状态与诊断中单独展示。2.7.0 保持现有接口，改善请求准备、流式取消、资源归属与浏览器来源校验。
+AngeVoice 提供三个稳定产品模型入口：`Kokoro v1.1 Chinese`、`MOSS-TTS-Nano` 与 `ZipVoice`。CPU、CUDA 与自动回退等运行信息在状态与诊断中单独展示。2.7.1 保持现有接口，改善请求准备、流式取消、资源归属与浏览器来源校验。
 
 ## 使用与部署
 
@@ -27,4 +27,4 @@ AngeVoice 提供三个稳定产品模型入口：`Kokoro v1.1 Chinese`、`MOSS-T
 
 ## 版本信息
 
-当前说明见 [v2.7.0 发布说明](RELEASE_NOTES_2.7.0.md)；历史变更见 [CHANGELOG.md](../CHANGELOG.md)。依赖告警与实测范围见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
+当前说明见 [v2.7.1 发布说明](RELEASE_NOTES_2.7.1.md)；历史变更见 [CHANGELOG.md](../CHANGELOG.md)。依赖告警与实测范围见 [依赖安全基线](DEPENDENCY_SECURITY.md)。

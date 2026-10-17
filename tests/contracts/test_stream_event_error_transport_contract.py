@@ -24,6 +24,8 @@ from kokoro_tts.engines.adapters.kokoro import KokoroAdapter
 from kokoro_tts.engines.adapters.moss import MossAdapter
 from kokoro_tts.engines.adapters.zipvoice import ZipVoiceEngine as ExportedZipVoiceEngine
 from kokoro_tts.engines.base import EngineAdapter
+from kokoro_tts.engines.capabilities import capabilities_for
+from kokoro_tts.config import TTSConfig
 from kokoro_tts.services.streaming_service import StreamingService
 from kokoro_tts.validation import websocket_error_frame_from_http
 from kokoro_tts.workers import EngineWorkerSpec, process_worker
@@ -262,12 +264,13 @@ class TestThreeEngineStreamingModes:
     """CURRENT-BEHAVIOR CHARACTERIZATION."""
 
     def test_capability_modes_and_implementation_boundaries(self) -> None:
-        registry = _source("src/kokoro_tts/engines/registry.py")
+        cfg = TTSConfig()
         kokoro = _source("src/kokoro_tts/engine.py")
         moss = _source("src/kokoro_tts/moss_engine_streaming.py")
         zipvoice = _source("src/kokoro_tts/zipvoice/engine.py")
-        assert 'stream_mode="segmented"' in registry
-        assert 'stream_mode="native"' in registry
+        assert capabilities_for("kokoro", cfg).stream_mode == "segmented"
+        assert capabilities_for("moss", cfg).stream_mode == "native"
+        assert capabilities_for("zipvoice", cfg).stream_mode == "segmented"
         assert "_synthesize_segment" in kokoro and "_split_stream_audio" in kokoro
         assert "_push_stream_waveforms" in moss and "_synthesize_stream_process_isolated" in moss
         assert "self.synthesize(segment" in zipvoice and '"stream_mode": "segmented"' in zipvoice

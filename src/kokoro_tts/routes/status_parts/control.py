@@ -48,9 +48,9 @@ def attach_control_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
             raise HTTPException(status_code=404, detail="Model management API disabled")
         try:
             engine = await run_in_threadpool(state.model_manager.get_engine, model_id, load=True)
-            metadata = engine.metadata() if hasattr(engine, "metadata") and callable(engine.metadata) else {}
+            metadata = await run_in_threadpool(engine.metadata) if hasattr(engine, "metadata") and callable(engine.metadata) else {}
             if not isinstance(metadata, dict):
-                metadata = state.model_manager.current_snapshot()
+                metadata = await run_in_threadpool(state.model_manager.current_snapshot)
             return {
                 "ok": True,
                 "model": metadata,

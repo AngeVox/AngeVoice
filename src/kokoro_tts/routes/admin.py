@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -45,6 +47,34 @@ def create_admin_router(state: ServiceState) -> APIRouter:
     verify_admin = make_verify_admin(cfg)
     model_assets = ModelAssetService(cfg)
     update_checker = UpdateChecker(cfg)
+    config_write_lock = asyncio.Lock()
+
+    def _apply_config_change(apply_values, values) -> dict:
+        """在同一工作线程完成配置写入和必要重建；调用方串行提交。"""
+        changed, restart_required, rebuild_moss = apply_values(cfg, values)
+        rebuilt: list[str] = []
+        if rebuild_moss:
+            rebuild_targets = set()
+            if any(key.startswith("moss_") for key in changed):
+                rebuild_targets.add("moss")
+            if "kokoro_process_isolation_enabled" in changed:
+                rebuild_targets.add("kokoro")
+            if "zipvoice_process_isolation_enabled" in changed:
+                rebuild_targets.add("zipvoice")
+            for model_id in sorted(rebuild_targets):
+                if state.model_manager.drop_model(model_id, force=False, raise_if_busy=False):
+                    rebuilt.append(model_id)
+            if rebuilt:
+                state.cache_clear()
+        return {
+            "ok": True,
+            "changed": changed,
+            "restart_required": restart_required,
+            "model_rebuild_required": rebuild_moss,
+            "rebuilt_models": rebuilt,
+            "config": config_snapshot(cfg),
+            "env_patch": export_env_patch(admin_config_payload(cfg)["values"], only=changed),
+        }
 
     @router.get("/admin", response_class=HTMLResponse)
     async def admin_panel(request: Request, _=Depends(verify_admin)):
@@ -54,7 +84,7 @@ def create_admin_router(state: ServiceState) -> APIRouter:
         return HTMLResponse("<h1>AngeVoice 管理后台</h1><p>模板支持不可用。</p>")
 
     @router.get("/admin/api/status")
-    async def admin_status(_=Depends(verify_admin)):
+    def admin_status(_=Depends(verify_admin)):
         return {
             "current_model": state.model_manager.current_model_id,
             "models": state.model_manager.list_models(),
@@ -102,7 +132,7 @@ def create_admin_router(state: ServiceState) -> APIRouter:
         }
 
     @router.get("/admin/api/config")
-    async def admin_get_config(_=Depends(verify_admin)):
+    def admin_get_config(_=Depends(verify_admin)):
         return admin_config_payload(cfg)
 
     @router.get("/admin/api/config/schema")
@@ -110,69 +140,26 @@ def create_admin_router(state: ServiceState) -> APIRouter:
         return schema_payload()
 
     @router.get("/admin/api/config/env")
-    async def admin_get_config_env(_=Depends(verify_admin)):
+    def admin_get_config_env(_=Depends(verify_admin)):
         values = admin_config_payload(cfg)["values"]
         return {"env": export_env_patch(values), "config": config_snapshot(cfg)}
 
     @router.delete("/admin/api/config/runtime")
     async def admin_clear_runtime_config(_=Depends(verify_admin)):
-        removed = clear_runtime_config_file(cfg)
-        return {"ok": True, "removed": removed, "config": config_snapshot(cfg)}
+        async with config_write_lock:
+            removed = await run_in_threadpool(clear_runtime_config_file, cfg)
+            return {"ok": True, "removed": removed, "config": await run_in_threadpool(config_snapshot, cfg)}
 
     @router.patch("/admin/api/config")
     async def admin_patch_config(req: AdminConfigPatch, _=Depends(verify_admin)):
-        changed, restart_required, rebuild_moss = apply_config_patch(cfg, req)
-        rebuilt: list[str] = []
-        if rebuild_moss:
-            rebuild_targets = set()
-            if any(key.startswith("moss_") for key in changed):
-                rebuild_targets.add("moss")
-            if "kokoro_process_isolation_enabled" in changed:
-                rebuild_targets.add("kokoro")
-            if "zipvoice_process_isolation_enabled" in changed:
-                rebuild_targets.add("zipvoice")
-            for model_id in sorted(rebuild_targets):
-                if state.model_manager.drop_model(model_id, force=False, raise_if_busy=False):
-                    rebuilt.append(model_id)
-            if rebuilt:
-                state.cache_clear()
-        return {
-            "ok": True,
-            "changed": changed,
-            "restart_required": restart_required,
-            "model_rebuild_required": rebuild_moss,
-            "rebuilt_models": rebuilt,
-            "config": config_snapshot(cfg),
-            "env_patch": export_env_patch(admin_config_payload(cfg)["values"], only=changed),
-        }
+        async with config_write_lock:
+            return await run_in_threadpool(_apply_config_change, apply_config_patch, req)
 
     @router.post("/admin/api/config/profile")
     async def admin_apply_profile(req: AdminProfileAction, _=Depends(verify_admin)):
-        changed, restart_required, rebuild_moss = apply_config_profile(cfg, req.profile)
-        rebuilt: list[str] = []
-        if rebuild_moss:
-            rebuild_targets = set()
-            if any(key.startswith("moss_") for key in changed):
-                rebuild_targets.add("moss")
-            if "kokoro_process_isolation_enabled" in changed:
-                rebuild_targets.add("kokoro")
-            if "zipvoice_process_isolation_enabled" in changed:
-                rebuild_targets.add("zipvoice")
-            for model_id in sorted(rebuild_targets):
-                if state.model_manager.drop_model(model_id, force=False, raise_if_busy=False):
-                    rebuilt.append(model_id)
-            if rebuilt:
-                state.cache_clear()
-        return {
-            "ok": True,
-            "profile": req.profile,
-            "changed": changed,
-            "restart_required": restart_required,
-            "model_rebuild_required": rebuild_moss,
-            "rebuilt_models": rebuilt,
-            "config": config_snapshot(cfg),
-            "env_patch": export_env_patch(admin_config_payload(cfg)["values"], only=changed),
-        }
+        async with config_write_lock:
+            result = await run_in_threadpool(_apply_config_change, apply_config_profile, req.profile)
+            return {"profile": req.profile, **result}
 
     @router.delete("/admin/api/cache")
     async def admin_clear_cache(_=Depends(verify_admin)):
@@ -205,7 +192,7 @@ def create_admin_router(state: ServiceState) -> APIRouter:
     @router.post("/admin/api/models/{model_id}/load")
     async def admin_load_model(model_id: str, _=Depends(verify_admin)):
         engine = await run_in_threadpool(state.model_manager.get_engine, model_id, load=True)
-        metadata = engine.metadata() if hasattr(engine, "metadata") and callable(engine.metadata) else {}
+        metadata = await run_in_threadpool(engine.metadata) if hasattr(engine, "metadata") and callable(engine.metadata) else {}
         return {"ok": True, "model": metadata}
 
     @router.post("/admin/api/models/{model_id}/unload")
@@ -240,7 +227,7 @@ def create_admin_router(state: ServiceState) -> APIRouter:
         except ValueError as exc:
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        repaired["resource_status"] = state.resource_snapshot()
+        repaired["resource_status"] = await run_in_threadpool(state.resource_snapshot)
         return repaired
 
     return router

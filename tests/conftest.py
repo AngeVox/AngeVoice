@@ -1,7 +1,11 @@
 import sys
 import inspect
 import asyncio
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
@@ -22,3 +26,20 @@ def pytest_pyfunc_call(pyfuncitem):
     funcargs = {name: pyfuncitem.funcargs[name] for name in pyfuncitem._fixtureinfo.argnames}
     asyncio.run(test_func(**funcargs))
     return True
+
+
+@pytest.fixture
+def git_snapshot_root():
+    """只有源码检出才检查 Git 历史；归档中的行为合同照常执行。"""
+    if not (ROOT / ".git").exists():
+        pytest.skip("历史快照检查需要本仓库 Git 元数据；源码归档不包含 .git")
+    if shutil.which("git") is None:
+        pytest.skip("历史快照检查需要 Git 可执行文件")
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], cwd=ROOT,
+        capture_output=True, text=True, check=False,
+    )
+    # 元数据存在但损坏、指向其他仓库时应失败，不能当成归档跳过。
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()).resolve() == ROOT.resolve()
+    return ROOT

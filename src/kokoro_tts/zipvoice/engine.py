@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from ..audio import encode_audio_segment
 from ..engines.base import EngineCapabilities, ProviderStatus
-from ..engines.registry import EngineRegistry
+from ..engines.capabilities import capabilities_for
 from ..text_segmenter import segment_text_natural
 from ..validation import no_synthesizable_text_frame, prepare_text_for_synthesis, websocket_error_frame_from_http
 from fastapi import HTTPException
@@ -178,7 +178,7 @@ class ZipVoiceEngine:
                 self._worker.soft_cancel()
 
     def capabilities(self) -> EngineCapabilities:
-        return EngineRegistry.capabilities_for(
+        return capabilities_for(
             self.public_id,
             self.cfg,
             provider=self.requested_provider,

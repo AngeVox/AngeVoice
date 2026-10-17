@@ -7,7 +7,7 @@ from typing import Any, Callable
 from ...config import TTSConfig
 from ...moss_engine import MossNanoEngine
 from ..base import EngineCapabilities, ProviderStatus
-from ..registry import EngineRegistry
+from ..capabilities import capabilities_for
 
 
 class MossAdapter:
@@ -102,7 +102,7 @@ class MossAdapter:
         )
 
     def capabilities(self) -> EngineCapabilities:
-        return EngineRegistry.capabilities_for(self.public_id, self._cfg, provider=self._requested_provider)
+        return capabilities_for(self.public_id, self._cfg, provider=self._requested_provider)
 
     def _provider_status(self, metadata: dict[str, Any]) -> ProviderStatus:
         actual = str(metadata.get("actual_provider") or self._requested_provider).strip().lower()

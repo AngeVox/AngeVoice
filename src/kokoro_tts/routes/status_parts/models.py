@@ -122,8 +122,9 @@ def attach_model_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
     def _public_catalog_allowed() -> bool:
         return public_catalog_allowed_for_config(cfg)
 
+    # 目录读取可能等待模型生命周期锁；同步路由由 FastAPI 在线程池执行。
     @router.get("/v1/audio/voices")
-    async def list_voices(
+    def list_voices(
         model: str | None = None,
         detail: bool = True,
         _=Depends(_verify_status_endpoint_access),
@@ -143,7 +144,7 @@ def attach_model_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
         return response
 
     @router.get("/v1/tts/capabilities")
-    async def tts_capabilities(include_voices: bool = True, _=Depends(_verify_status_endpoint_access)):
+    def tts_capabilities(include_voices: bool = True, _=Depends(_verify_status_endpoint_access)):
         models = []
         for model in state.model_manager.list_models():
             model_id = str(model.get("id") or "")
@@ -178,7 +179,7 @@ def attach_model_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
         }
 
     @router.get("/v1/models")
-    async def list_models(_=Depends(_verify_status_endpoint_access)):
+    def list_models(_=Depends(_verify_status_endpoint_access)):
         return {
             "current_model": state.model_manager.current_model_id,
             "enabled_models": list(getattr(cfg, "enabled_models", []) or []),
@@ -186,7 +187,7 @@ def attach_model_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
         }
 
     @router.get("/v1/models/current")
-    async def current_model(_=Depends(_verify_status_endpoint_access)):
+    def current_model(_=Depends(_verify_status_endpoint_access)):
         return state.model_manager.current_snapshot()
 
     @router.get("/v1/engines/parameter-schema")

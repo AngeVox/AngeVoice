@@ -64,3 +64,10 @@ def test_legacy_moss_pure_helpers_remain_import_compatible():
     assert "kokoro_tts.moss_runtime.audio" in loaded
     assert "kokoro_tts.moss_runtime.prompt" in loaded
     assert "kokoro_tts.moss_runtime.streaming" in loaded
+
+
+def test_moss_text_uses_shared_normalizer_without_kokoro_engine():
+    loaded = _run_import_probe(["kokoro_tts.moss.text"])
+    assert "kokoro_tts.text.legacy" in loaded
+    assert "kokoro_tts.engine" not in loaded
+    assert "kokoro_tts.kokoro_core" not in loaded

@@ -344,6 +344,9 @@ def test_registry_owns_the_three_public_product_ids_and_unknown_semantics() -> N
     )
     unknown = registry.resolve("not-a-product")
     assert unknown.canonical_id == "not-a-product"
+    assert registry.capabilities_for(unknown.canonical_id, _FakeConfig()) == EngineCapabilities(
+        modes=("preset_voice",), voice_clone_supported=False, speed_supported=False,
+    )
     with pytest.raises(HTTPException) as raised:
         registry.create_engine("not-a-product", _FakeConfig())
     assert raised.value.status_code == 404
@@ -401,9 +404,9 @@ def test_capability_differences_are_explicit_and_registry_consistent(product_cas
         capabilities["kokoro"].sample_rate = 48000
 
 
-def test_registry_is_the_only_static_product_capability_value_owner() -> None:
+def test_capability_declarations_have_one_owner_without_registry_back_edges() -> None:
     root = Path(__file__).resolve().parents[2]
-    owner_path = root / "src/kokoro_tts/engines/registry.py"
+    owner_path = root / "src/kokoro_tts/engines/capabilities.py"
     adapter_paths = (
         root / "src/kokoro_tts/engines/adapters/kokoro.py",
         root / "src/kokoro_tts/engines/adapters/moss.py",
@@ -433,6 +436,10 @@ def test_registry_is_the_only_static_product_capability_value_owner() -> None:
 
     for path in adapter_paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        assert not any(
+            isinstance(node, ast.ImportFrom) and (node.module or "").endswith("registry")
+            for node in ast.walk(tree)
+        ), path
         capability_methods = [
             node
             for node in ast.walk(tree)
@@ -441,8 +448,8 @@ def test_registry_is_the_only_static_product_capability_value_owner() -> None:
         assert len(capability_methods) == 1
         assert any(
             isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "capabilities_for"
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "capabilities_for"
             for node in ast.walk(capability_methods[0])
         )
 

@@ -8,7 +8,7 @@ English | [中文](README.md) | [Documentation index](docs/README.md)
 [![Python 3.10–3.12](https://img.shields.io/badge/python-3.10--3.12-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 
-See the [2.7.0 release notes](docs/RELEASE_NOTES_2.7.0.md) for upgrade requirements and behavior changes. The [dependency security baseline](docs/DEPENDENCY_SECURITY.md) records legacy GPU warnings and hardware validation limits.
+See the [2.7.1 release notes](docs/RELEASE_NOTES_2.7.1.md) for upgrade requirements and behavior changes. The [dependency security baseline](docs/DEPENDENCY_SECURITY.md) records legacy GPU warnings and hardware validation limits.
 
 ## Install and start
 
@@ -39,7 +39,7 @@ cd docker/gpu
 docker compose up -d
 ```
 
-Templates use `maxblack777/angevoice-*:v2.7.0`. Try the standard GPU profile first on NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
+Templates use `maxblack777/angevoice-*:v2.7.1`. Try the standard GPU profile first on NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
 
 ## First access and security
 

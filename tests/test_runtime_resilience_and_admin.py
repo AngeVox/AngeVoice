@@ -594,7 +594,6 @@ def test_resource_snapshot_reads_requests_under_registry_lock(tmp_path):
 
 
 def test_admin_status_request_records_are_detached_and_limited(tmp_path):
-    import asyncio
     from kokoro_tts.routes.admin import create_admin_router
     from kokoro_tts.service_state import ServiceState
 
@@ -603,7 +602,7 @@ def test_admin_status_request_records_are_detached_and_limited(tmp_path):
         state.mark_request(str(index), "running", updated_at=float(index))
     router = create_admin_router(state)
     endpoint = next(route.endpoint for route in router.routes if route.path == "/admin/api/status")
-    payload = asyncio.run(endpoint())
+    payload = endpoint()
     records = payload["active_requests"]
     assert len(records) == 50
     assert [item["id"] for item in records] == [str(index) for index in range(54, 4, -1)]
@@ -611,3 +610,64 @@ def test_admin_status_request_records_are_detached_and_limited(tmp_path):
     assert records[0]["status"] == "running"
     records[1]["status"] = "cancelled"
     assert state.request_info("53")["status"] == "running"
+
+
+def test_admin_config_mutations_remain_serial_without_blocking_loop(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import kokoro_tts.routes.admin as admin
+    from kokoro_tts.service_state import ServiceState
+
+    started, release = threading.Event(), threading.Event()
+    seen = {name: threading.Event() for name in ("patch", "clear")}
+    order = []
+
+    def profile(*args):
+        order.append("profile-start")
+        started.set()
+        assert release.wait(5)
+        order.append("profile-end")
+        return [], [], False
+
+    def patch(*args):
+        order.append("patch")
+        return [], [], False
+
+    def clear(*args):
+        order.append("clear")
+        return False
+
+    monkeypatch.setattr(admin, "apply_config_profile", profile)
+    monkeypatch.setattr(admin, "apply_config_patch", patch)
+    monkeypatch.setattr(admin, "clear_runtime_config_file", clear)
+    state = ServiceState(TTSConfig(admin_enabled=True, admin_credentials_file=tmp_path / "admin.json", model_idle_timeout_seconds=0))
+    app = FastAPI()
+    app.include_router(admin.create_admin_router(state))
+
+    @app.middleware("http")
+    async def observe(request, call_next):
+        label = request.headers.get("X-Test-Mutation")
+        if label in seen:
+            seen[label].set()
+        return await call_next(request)
+
+    try:
+        with TestClient(app) as client, ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(client.post, "/admin/api/config/profile", json={"profile": "test"}, auth=("admin", "admin123"))
+            try:
+                assert started.wait(3)
+                second = pool.submit(client.patch, "/admin/api/config", json={}, auth=("admin", "admin123"), headers={"X-Test-Mutation": "patch"})
+                third = pool.submit(client.delete, "/admin/api/config/runtime", auth=("admin", "admin123"), headers={"X-Test-Mutation": "clear"})
+                assert all(event.wait(3) for event in seen.values())
+                assert client.get("/admin/api/config/schema", auth=("admin", "admin123")).status_code == 200
+                assert order == ["profile-start"]
+                assert not second.done() and not third.done()
+            finally:
+                release.set()
+            assert all(future.result().status_code == 200 for future in (first, second, third))
+            assert order[:2] == ["profile-start", "profile-end"]
+            assert set(order[2:]) == {"patch", "clear"}
+    finally:
+        release.set()
+        state.model_manager.close_all()

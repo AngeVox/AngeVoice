@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..engine import normalize_text_for_tts
+from ..text.legacy import normalize_text_for_tts
 from ..text_segmenter import normalize_text_for_segmentation, segment_text_natural
 from ..zh_rules import normalize_chinese_rules
 

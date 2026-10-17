@@ -8,7 +8,7 @@ from ...config import TTSConfig
 from ...engine import TTSEngine
 from ...workers import EngineProcessClient, EngineWorkerSpec
 from ..base import EngineCapabilities
-from ..registry import EngineRegistry
+from ..capabilities import capabilities_for
 
 
 def _create_kokoro_worker_engine(config: object, _requested_provider: str | None) -> TTSEngine:
@@ -134,7 +134,7 @@ class KokoroAdapter:
         )
 
     def capabilities(self) -> EngineCapabilities:
-        return EngineRegistry.capabilities_for(self.public_id, self._cfg)
+        return capabilities_for(self.public_id, self._cfg)
 
     def metadata(self) -> dict[str, Any]:
         if self._worker is None:

@@ -112,8 +112,9 @@ def attach_health_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
     def _minimal_health(status: str, is_healthy: bool, unhealthy_models: list[str], restart: dict | None = None) -> dict:
         return minimal_health_payload(cfg, status, is_healthy, unhealthy_models, restart)
 
+    # 页面组装也会读取持锁快照，不能在事件循环里同步等待。
     @router.get("/", response_class=HTMLResponse)
-    async def index(request: Request):
+    def index(request: Request):
         if templates:
             current_model = state.model_manager.current_snapshot()
             if _public_catalog_allowed():
@@ -140,7 +141,7 @@ def attach_health_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
         return HTMLResponse("<h1>AngeVoice</h1><p>Built on Kokoro v1.1 model.</p>")
 
     @router.get("/api-docs", response_class=HTMLResponse)
-    async def api_docs(request: Request):
+    def api_docs(request: Request):
         """返回带有可复制 MOSS 克隆示例的 API 文档页。"""
         if templates:
             current_model = state.model_manager.current_snapshot()

@@ -712,8 +712,8 @@ def test_cache_integer_apply_env_behavior_and_runtime_precedence(
     assert getattr(cfg, attr) == 19
 
 
-def test_p2a1_snapshots_keep_head_hashes() -> None:
-    root = Path(__file__).resolve().parents[2]
+def test_historical_config_snapshots_keep_head_hashes(git_snapshot_root) -> None:
+    root = git_snapshot_root
     for name in (
         "ttsconfig_shape_2_6_7.json",
         "config_env_surface_2_6_7.json",
