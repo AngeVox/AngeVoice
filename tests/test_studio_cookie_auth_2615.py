@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -247,6 +249,52 @@ def test_session_local_failures_use_descriptors_and_preserve_status_parameters()
     assert "API Key 无效或已失效" not in body
     assert "会话保存失败" not in body
     assert "showPresentationError(err, descriptor('studio.error.session_save_failed'))" in app
+
+
+def test_studio_clears_local_session_only_after_server_confirmation():
+    app = APP_JS.read_text(encoding="utf-8")
+    clear = re.search(r"async function clearApiSession\(\) \{.*?\n\}", app, re.DOTALL).group()
+    handler = re.search(
+        r"els\.clearTokenBtn\.addEventListener\('click', (async \(\) => \{.*?)\n  \}\);",
+        app, re.DOTALL,
+    ).group(1) + "\n}"
+    script = f"""
+    const state = {{hasCookieSession: true, token: ''}};
+    const events = [];
+    let response;
+    const els = {{tokenInput: {{value: ''}}}};
+    const localStorage = {{removeItem: () => {{}}}};
+    const fetch = async () => {{
+      if (!response) throw new Error('offline');
+      return response;
+    }};
+    const readError = async value => value.failure;
+    const presentationError = presentation => ({{presentation}});
+    const descriptor = key => key;
+    const localErrorPresentation = key => key;
+    const showErrorPresentation = value => events.push(value);
+    const setTranslatedProgress = key => events.push(key);
+    const refreshServiceState = () => events.push('refresh');
+    {clear}
+    const click = {handler};
+    await click();
+    response = {{ok: false, failure: {{code: 'browser_origin_forbidden'}}}};
+    await click();
+    const sessionAfterFailure = state.hasCookieSession;
+    response = {{ok: true}};
+    await click();
+    console.log(JSON.stringify({{events, sessionAfterFailure, finalSession: state.hasCookieSession}}));
+    """
+    result = subprocess.run(["node", "--input-type=module", "--eval", script],
+                            check=True, capture_output=True, text=True)
+    assert json.loads(result.stdout) == {
+        "events": [
+            "studio.error.session_remove_failed", {"code": "browser_origin_forbidden"},
+            "studio.session.removed", "refresh",
+        ],
+        "sessionAfterFailure": True,
+        "finalSession": False,
+    }
 
 
 def test_bootstrap_injects_cookie_session_when_valid(tmp_path):

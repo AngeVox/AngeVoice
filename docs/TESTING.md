@@ -4,7 +4,7 @@
 
 ## 可复现环境
 
-支持 Python 3.10–3.12；完整套件还需要 Node.js、Git，音频/发行环境需要 FFmpeg。以 Python 3.12 / PowerShell 为例：
+支持 Python 3.11–3.13；完整套件还需要 Node.js、Git，音频/发行环境需要 FFmpeg。以 Python 3.12 / PowerShell 为例：
 
 ```powershell
 uv venv .venv --python 3.12
@@ -23,8 +23,8 @@ Linux 将虚拟环境路径换成 `.venv/bin/python`。Windows 的 pytest 路径
 更新测试输入后重新生成锁，并检查 Python 最低/最高版本：
 
 ```bash
-uv pip compile requirements/test.in --universal --python-version 3.10 --generate-hashes --output-file requirements/test.lock
-uv pip compile requirements/test-torch-cpu.in --universal --python-version 3.10 --generate-hashes --emit-index-url --output-file requirements/test-torch-cpu.lock
+uv pip compile requirements/test.in --universal --python-version 3.11 --generate-hashes --output-file requirements/test.lock
+uv pip compile requirements/test-torch-cpu.in --universal --python-version 3.11 --generate-hashes --emit-index-url --output-file requirements/test-torch-cpu.lock
 ```
 
 ## 测试层与入口
@@ -60,7 +60,7 @@ uv pip compile requirements/test-torch-cpu.in --universal --python-version 3.10 
 - `tests/quality/test_architecture_ratchets.py` 使用 AST 近似计数，通用函数门槛 **15**；登记热点只降不升，下降后立即收紧或移除其基线。局部函数独立计分，同名定义取最高分，不能用移动定义隐藏热点。
 - 模块加载不得形成循环；worker 基础设施不得导入具体模型。扫描不证明运行时所有动态调用都无循环。
 - `tests/quality/studio_copy_debt.json` 当前为空；i18n 扫描拒绝新的未登记固定文案和动态 key，不能扩大 allowlist 消除失败。
-- 先执行变更相关合同、security、quality；生产改动完成后执行完整覆盖率与必要的 Python 3.10/3.12 验证。纯文档更新不重复模型推理或全量产品测试。
+- 先执行变更相关合同、security、quality；生产改动完成后执行完整覆盖率与必要的 Python 3.11/3.12/3.13 验证。纯文档更新不重复模型推理或全量产品测试。
 
 测试失败、runner 故障和缺少环境分别记录。日志、coverage、补丁及临时构建材料放仓库外；保留可重跑的命令，不能删除失败断言或提高门槛取得通过。
 
@@ -89,3 +89,9 @@ ZIPVOICE_SMOKE_VOICE=voice_001 bash scripts/e2e_loop_test.sh http://127.0.0.1:81
 运行前准备真实模型资产和 ZipVoice Profile。缺少模型或音色的 SKIP 不能算通过。硬件变更核对实际 Provider、无意 CPU fallback、HTTP/WS、取消保留与恢复；音质还需人工试听。
 
 资源稳定性使用固定和变化输入，预热后观察 RSS、线程、FD、worker PID 和活动数。关闭响应缓存并确认实际推理命令；HTTP 200、同 PID 或短循环均不能单独证明长期无泄漏。部署与依赖风险见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
+
+## Python 3.11–3.13 推理依赖
+
+CPU 测试锁同步固定 Torch、TorchAudio、CPU TorchCodec 和打包工具；按前述顺序先安装轻量锁，再安装 Torch CPU 锁，避免把 PyTorch 索引用于所有 Web 依赖。现代 MOSS/ZipVoice extras 声明配套音频依赖；legacy Docker 继续使用自身冻结的 TorchAudio 2.6 链路。
+
+完整推理验收还需 FFmpeg 动态库、模型资产、MOSS 上游固定源码和 ZipVoice vendor，不能以轻量测试通过推导全部推理可用。CPU Docker 可用 `--build-arg PYTHON_VERSION=3.11.18` 或 `3.13.18` 验证边界版本，默认保持 3.12.16。Windows 本地的 FFmpeg DLL 配置与 Linux 发行镜像需分别验收。

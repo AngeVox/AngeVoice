@@ -19,7 +19,7 @@ def test_2615_admin_schema_groups_and_field_count_are_stable():
         "audio",
         "security",
     ]
-    assert len(schema["fields"]) == 81
+    assert len(schema["fields"]) == 82
     assert {profile["key"] for profile in schema["profiles"]} >= {
         "nas_stable",
         "low_latency",

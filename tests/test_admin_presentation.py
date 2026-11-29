@@ -21,6 +21,53 @@ def _node(script: str) -> dict[str, object]:
     return json.loads(completed.stdout)
 
 
+def test_admin_refresh_preserves_last_success_and_ignores_out_of_order_reads():
+    refresh_module = MODULE.with_name("resource-refresh.js")
+    result = _node(
+        f"""
+        import {{createResourceRefresh}} from {json.dumps(refresh_module.as_uri())};
+        const pending = [];
+        const applied = [];
+        const status = createResourceRefresh({{
+          load: signal => new Promise((resolve, reject) => pending.push({{signal, resolve, reject}})),
+          apply: payload => applied.push(payload),
+          onStateChange: () => {{}},
+        }});
+        const old = status.refresh();
+        const recent = status.refresh();
+        pending[1].resolve('current status');
+        const ready = await recent;
+        const successfulTimestamp = status.state.updatedAt;
+        pending[0].resolve('late status');
+        const staleRead = await old;
+
+        const config = createResourceRefresh({{
+          load: async () => ({{enabled: true}}),
+          apply: payload => applied.push(payload),
+          onStateChange: () => {{}},
+        }});
+        const failed = status.refresh();
+        await config.refresh();
+        pending[2].reject(new Error('request failed'));
+        console.log(JSON.stringify({{
+          aborted: pending[0].signal.aborted, applied, ready, staleRead, failed: await failed,
+          statusPhase: status.state.phase, configPhase: config.state.phase,
+          keptTimestamp: status.state.updatedAt === successfulTimestamp && successfulTimestamp !== null,
+        }}));
+        """
+    )
+    assert result == {
+        "aborted": True,
+        "applied": ["current status", {"enabled": True}],
+        "ready": True,
+        "staleRead": False,
+        "failed": False,
+        "statusPhase": "failed",
+        "configPhase": "ready",
+        "keptTimestamp": True,
+    }
+
+
 COPY = """
 const copy = {
   healthOk: 'HEALTHY', healthErrors: count => `ERRORS:${count}`,
@@ -44,7 +91,7 @@ const copy = {
   credentialPersistence: 'PERSISTENCE', yes: 'YES', no: 'NO', none: 'NONE',
   itemCount: count => `ITEMS:${count}`, hashSaved: 'HASH SAVED', notSaved: 'NOT SAVED',
   vramRemaining: 'VRAM REMAINING', vramMode: 'VRAM MODE', lowVramProtection: 'LOW PROTECTION',
-  decodeProtection: 'DECODE PROTECTION', normal: 'NORMAL', maxSilence: 'MAX SILENCE',
+  decodeProtection: 'DECODE PROTECTION', normal: 'NORMAL', notMeasured: 'NO READING', maxSilence: 'MAX SILENCE',
   silenceRatio: 'SILENCE RATIO', clipping: 'CLIPPING', repairedImpulses: 'REPAIRED', peak: 'PEAK',
   characters: 'CHARS', emptyRequests: 'NO REQUESTS',
 };
@@ -206,7 +253,7 @@ def test_config_profiles_security_quality_and_requests_are_pure_and_safe() -> No
           chars: index, elapsed_seconds: index, updated_at: index,
         }})) }}, copy);
         const combined = [config.tabsHtml, config.standardHtml, config.advancedHtml, config.textHtml,
-          profiles.tuningHtml, profiles.deployHtml, security.summaryHtml, quality, requests].join('');
+          profiles.tuningHtml, profiles.deployHtml, security.summaryHtml, quality.vram, quality.audio, requests].join('');
         console.log(JSON.stringify({{
           activeGroup: config.activeGroup, hasAdvanced: config.hasAdvanced,
           configFrozen: Object.isFrozen(config), profilesFrozen: Object.isFrozen(profiles), securityFrozen: Object.isFrozen(security),
@@ -233,7 +280,28 @@ def test_config_profiles_security_quality_and_requests_are_pure_and_safe() -> No
     assert result["firstRequest"] is True
     assert result["emptyRequests"] == '<p class="empty-state">NO REQUESTS</p>'
     assert result["security"]["showWarning"] is True
-    assert "12.5%" in result["quality"] and "0.123%" in result["quality"]
+    assert "12.5%" in result["quality"]["audio"] and "0.123%" in result["quality"]["audio"]
+
+
+def test_diagnostics_distinguish_missing_readings_from_valid_zeroes() -> None:
+    result = _node(
+        f"""
+        import * as p from {json.dumps(MODULE.as_uri())};
+        {COPY}
+        const missing = p.qualityHtml({{ models: [{{ current: true, low_vram_mode: false }}] }}, copy);
+        const measured = p.qualityHtml({{ models: [{{ current: true, low_vram_mode: false,
+          vram: {{ free_mb: 0, total_mb: 16 }}, last_output_quality: {{ long_silence_count: 0, silence_ratio: 0 }} }}] }}, copy);
+        const zeroElapsed = p.requestsHtml({{ active_requests: [{{ elapsed_seconds: 0 }}] }}, copy);
+        console.log(JSON.stringify({{ missing, measured, zeroElapsed }}));
+        """
+    )
+    assert result["missing"]["vram"].count('class="unavailable">NO READING') == 2
+    assert "NORMAL" not in result["missing"]["vram"]
+    assert "0 / 16 MB" in result["measured"]["vram"]
+    assert "NORMAL" in result["measured"]["vram"]
+    assert "<dd>0</dd>" in result["measured"]["audio"]
+    assert "<dd>0.0%</dd>" in result["measured"]["audio"]
+    assert " · 0 s" in result["zeroElapsed"]
 
 
 def test_copy_is_resolved_per_call_without_locale_cache() -> None:

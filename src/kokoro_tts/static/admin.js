@@ -1,4 +1,5 @@
 import { renderTranslationTemplate, translate as t } from './common/i18n.js';
+import { createResourceRefresh } from './admin/resource-refresh.js';
 import {
   configPresentation,
   escapeHtml,
@@ -14,6 +15,8 @@ import {
 
 let lastData = null;
 let lastConfigPayload = null;
+const configDraft = new Map();
+let configSaveInProgress = false;
 let lastUpdateData = null;
 let updateCheckInProgress = false;
 let apiKeyDisplayMode = 'summary';
@@ -109,6 +112,7 @@ function currentAdminPresentationCopy() {
     lowVramProtection: t('presentation.low_vram_protection'),
     decodeProtection: t('presentation.decode_protection'),
     normal: t('presentation.normal'),
+    notMeasured: t('presentation.not_measured'),
     maxSilence: t('presentation.max_silence'),
     silenceRatio: t('presentation.silence_ratio'),
     clipping: t('presentation.clipping'),
@@ -123,7 +127,21 @@ const $ = id => document.getElementById(id);
 
 async function api(path, options = {}) {
   const res = await fetch(path, options);
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) {
+    const body = await res.text();
+    let message = body;
+    try {
+      const payload = JSON.parse(body);
+      const detail = payload.detail;
+      switch (detail?.code) {
+        case 'browser_origin_forbidden': message = t('error.browser_origin_forbidden'); break;
+        case 'invalid_config_value': message = t('error.invalid_config_value'); break;
+        case 'invalid_config_profile': message = t('error.invalid_config_profile'); break;
+        default: message = detail?.message || (typeof detail === 'string' ? detail : body);
+      }
+    } catch (_) { /* Preserve non-JSON transport errors. */ }
+    throw new Error(message);
+  }
   return await res.json();
 }
 
@@ -141,7 +159,9 @@ function renderAdminTab() {
     panel.classList.toggle('hidden-panel', panel.dataset.adminPanel !== activeAdminTab);
   });
   document.querySelectorAll('[data-admin-tab]').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.adminTab === activeAdminTab);
+    const selected = btn.dataset.adminTab === activeAdminTab;
+    btn.classList.toggle('active', selected);
+    btn.setAttribute('aria-pressed', String(selected));
   });
   renderAdminSubnav();
 }
@@ -155,8 +175,13 @@ function renderAdminSubnav() {
     // 不要移除所有 subpanel 的 hidden-panel，否则会把其他 tab 的面板全部显示出来
     return;
   }
+  const focusedTab = document.activeElement?.dataset.adminSubtab;
   holder.classList.add('show');
-  holder.innerHTML = tabs.map(tab => `<button class="admin-subnav-btn ${activeSubtab[activeAdminTab] === tab.key ? 'active' : ''}" data-admin-subtab="${escapeHtml(tab.key)}" type="button">${escapeHtml(tab.labelKey ? t(tab.labelKey) : tab.label)}</button>`).join('');
+  holder.innerHTML = tabs.map(tab => {
+    const selected = activeSubtab[activeAdminTab] === tab.key;
+    return `<button class="admin-subnav-btn ${selected ? 'active' : ''}" aria-pressed="${selected}" data-admin-subtab="${escapeHtml(tab.key)}" type="button">${escapeHtml(t(tab.labelKey))}</button>`;
+  }).join('');
+  Array.from(holder.children).find(btn => btn.dataset.adminSubtab === focusedTab)?.focus();
   document.querySelectorAll('[data-admin-subpanel]').forEach(el => {
     const key = el.dataset.adminSubpanel;
     if (!key.startsWith(`${activeAdminTab}.`)) return;
@@ -478,6 +503,10 @@ function currentRemainingAdminMetadataCopy() {
       trust_proxy_headers: {
         label: t('config.field.trust_proxy_headers.label'),
       },
+      browser_allowed_origins: {
+        label: t('config.field.browser_allowed_origins.label'),
+        help: t('config.field.browser_allowed_origins.help'),
+      },
       public_status_endpoints: {
         label: t('config.field.public_status_endpoints.label'),
       },
@@ -737,7 +766,34 @@ function renderConfigForms(payload) {
   }
   const textForm = $('text-config-form');
   if (textForm) textForm.innerHTML = presentation.textHtml;
+  document.querySelectorAll('[data-config-field]').forEach(input => {
+    const draft = configDraft.get(input.dataset.configField);
+    if (draft) {
+      if (input.type === 'checkbox') input.checked = draft.value;
+      else input.value = draft.value;
+    }
+    input.disabled = configSaveInProgress;
+  });
 }
+
+function updateConfigDraft(event) {
+  const input = event.target;
+  const key = input.dataset?.configField;
+  if (!key) return;
+  let value = input.value;
+  let initial = input.defaultValue;
+  if (input.type === 'checkbox') {
+    value = input.checked;
+    initial = input.defaultChecked;
+  } else if (input instanceof HTMLSelectElement) {
+    initial = Array.from(input.options).find(option => option.defaultSelected)?.value ?? input.options[0]?.value;
+  }
+  if (value === initial) configDraft.delete(key);
+  else configDraft.set(key, {value, unit: input.dataset.configUnit});
+}
+
+document.addEventListener('input', updateConfigDraft);
+document.addEventListener('change', updateConfigDraft);
 
 function captureConfigFormUiState() {
   const fields = new Map();
@@ -876,7 +932,9 @@ function renderSecurity(data, { preserveApiKeyStatus = false } = {}) {
 }
 
 function renderQuality(data) {
-  $('quality-grid').innerHTML = qualityHtml(data, currentAdminPresentationCopy());
+  const quality = qualityHtml(data, currentAdminPresentationCopy());
+  $('vram-grid').innerHTML = quality.vram;
+  $('quality-grid').innerHTML = quality.audio;
 }
 
 function renderRequests(data) {
@@ -886,41 +944,64 @@ function renderRequests(data) {
 function collectConfigValues() {
   const body = {};
   const fields = lastConfigPayload?.schema?.fields || [];
-  const byKey = Object.fromEntries(fields.map(field => [field.key, field]));
-  document.querySelectorAll('[data-config-field]').forEach(input => {
-    const key = input.dataset.configField;
-    const field = byKey[key];
-    if (!field) return;
-    if (field.type === 'bool') {
-      body[key] = input.checked;
-    } else if (field.type === 'int') {
-      body[key] = input.dataset.configUnit === 'mib' ? miBToBytes(input.value) : Number.parseInt(input.value, 10);
+  fields.forEach(field => {
+    const draft = configDraft.get(field.key);
+    if (!draft) return;
+    const {value, unit} = draft;
+    if (field.type === 'int') {
+      body[field.key] = unit === 'mib' ? miBToBytes(value) : Number.parseInt(value, 10);
     } else if (field.type === 'float') {
-      body[key] = Number.parseFloat(input.value);
+      body[field.key] = Number.parseFloat(value);
     } else {
-      body[key] = input.value;
+      body[field.key] = value;
     }
   });
   return body;
 }
 
-async function refresh() {
-  const [status, configPayload] = await Promise.all([
-    api('/admin/api/status'),
-    api('/admin/api/config')
-  ]);
-  lastData = status;
-  lastConfigPayload = configPayload;
-  renderMetrics(status);
-  renderModels(status);
-  renderProfiles(configPayload);
-  renderConfigForms(configPayload);
-  renderSecurity(status);
-  renderUpdate(status.update || {});
-  renderQuality(status);
-  renderRequests(status);
-  $('env-patch').value = configPayload.env_patch || '';
-  $('admin-json').textContent = JSON.stringify(status, null, 2);
+function renderRefreshState(label, resource, {phase, updatedAt}) {
+  const time = updatedAt == null ? '' : new Intl.DateTimeFormat(document.documentElement.lang, {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).format(updatedAt);
+  label.classList.toggle('failed', phase === 'failed');
+  if (phase === 'ready') label.textContent = t('refresh.updated', {resource, time});
+  else if (phase === 'loading') label.textContent = t('refresh.loading', {resource});
+  else if (time) label.textContent = t('refresh.stale', {resource, time});
+  else label.textContent = t('refresh.unavailable', {resource});
+}
+
+const statusRefresh = createResourceRefresh({
+  load: signal => api('/admin/api/status', {signal}),
+  apply(status) {
+    lastData = status;
+    renderMetrics(status);
+    renderModels(status);
+    renderSecurity(status);
+    renderUpdate(status.update || {});
+    renderQuality(status);
+    renderRequests(status);
+    $('admin-json').textContent = JSON.stringify(status, null, 2);
+  },
+  onStateChange: state => renderRefreshState($('status-refresh-state'), t('refresh.service'), state),
+});
+
+const configRefresh = createResourceRefresh({
+  load: signal => api('/admin/api/config', {signal}),
+  apply(configPayload) {
+    lastConfigPayload = configPayload;
+    renderProfiles(configPayload);
+    renderConfigForms(configPayload);
+    $('env-patch').value = configPayload.env_patch || '';
+  },
+  onStateChange: state => renderRefreshState($('config-refresh-state'), t('refresh.config'), state),
+});
+
+let latestRefresh;
+function refresh() {
+  const current = Promise.all([statusRefresh.refresh(), configRefresh.refresh()])
+    .then(results => current === latestRefresh ? results.every(Boolean) : latestRefresh);
+  latestRefresh = current;
+  return current;
 }
 
 async function loadModel(modelId) {
@@ -979,13 +1060,31 @@ async function repairAsset(modelId) {
 }
 
 async function saveConfig() {
+  if (configSaveInProgress) return;
   const body = collectConfigValues();
-  const result = await api('/admin/api/config', {
-    method: 'PATCH',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body)
-  });
-  await refresh();
+  if (!Object.keys(body).length) {
+    toast(t('toast.config_unchanged'));
+    return;
+  }
+  const controls = () => [
+    ...document.querySelectorAll('[data-config-field]'),
+    ...document.querySelectorAll('[data-config-save]'),
+  ];
+  configSaveInProgress = true;
+  controls().forEach(control => { control.disabled = true; });
+  let result;
+  try {
+    result = await api('/admin/api/config', {
+      method: 'PATCH',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    configDraft.clear();
+    await refresh();
+  } finally {
+    configSaveInProgress = false;
+    controls().forEach(control => { control.disabled = false; });
+  }
   const changed = (result.changed || []).length;
   if (!changed) {
     toast(t('toast.config_unchanged'));
@@ -1053,6 +1152,8 @@ document.addEventListener('click', async event => {
 });
 
 document.addEventListener('angevoice:locale-changed', () => {
+  renderRefreshState($('status-refresh-state'), t('refresh.service'), statusRefresh.state);
+  renderRefreshState($('config-refresh-state'), t('refresh.config'), configRefresh.state);
   renderAdminSubnav();
   if (lastData) {
     renderMetrics(lastData);
@@ -1077,7 +1178,9 @@ $('reset-runtime-config-btn').onclick = async () => {
   await refresh();
   toast(data.removed ? t('toast.runtime_config_cleared') : t('toast.runtime_config_not_found'));
 };
-$('refresh-btn').onclick = () => refresh().then(() => toast(t('toast.refreshed'))).catch(err => toast(err.message, true));
+$('refresh-btn').onclick = async () => {
+  if (await refresh()) toast(t('toast.refreshed'));
+};
 $('check-update-btn').onclick = () => checkUpdate({force: true}).catch(err => toast(err.message, true));
 $('clear-cache-btn').onclick = async () => {
   await api('/admin/api/cache', {method: 'DELETE'});
@@ -1096,7 +1199,9 @@ $('force-unload-btn').onclick = async () => {
   await refresh();
   toast(t('toast.force_unloaded'));
 };
-$('save-config-btn').onclick = () => saveConfig().catch(err => toast(err.message, true));
+document.querySelectorAll('[data-config-save]').forEach(button => {
+  button.onclick = () => saveConfig().catch(err => toast(err.message, true));
+});
 $('reveal-key-btn').onclick = async () => {
   const data = await api('/admin/api/security?reveal=true');
   if (data.api_key) {
@@ -1182,19 +1287,31 @@ $('confirm-admin-credentials-btn').onclick = async () => {
   }
 };
 $('download-diagnostics-btn').onclick = async () => {
-  const response = await fetch('/admin/api/diagnostics/bundle');
-  if (!response.ok) throw new Error(await response.text());
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement('a');
-  link.href = url; link.download = 'angevoice-diagnostics.zip'; link.click();
-  URL.revokeObjectURL(url);
-  toast(t('toast.diagnostics_downloaded'));
+  try {
+    const response = await fetch('/admin/api/diagnostics/bundle');
+    if (!response.ok) throw new Error(String(response.status));
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = url; link.download = 'angevoice-diagnostics.zip'; link.click();
+    URL.revokeObjectURL(url);
+    toast(t('toast.diagnostics_downloaded'));
+  } catch (err) {
+    toast(t('toast.action_failed', { message: err.message }), true);
+  }
 };
 $('export-env-btn').onclick = async () => {
-  const data = await api('/admin/api/config/env');
-  $('env-patch').value = data.env || '';
-  document.querySelector('#env-patch').closest('details').open = true;
+  try {
+    const data = await api('/admin/api/config/env');
+    const patch = $('env-patch');
+    patch.value = data.env || '';
+    patch.closest('details').open = true;
+    patch.focus();
+  } catch (err) {
+    toast(t('toast.action_failed', { message: err.message }), true);
+  }
 };
 
-refresh().then(() => checkUpdate({silent: true})).catch(err => toast(err.message, true));
+refresh().then(() => {
+  if (lastUpdateData?.enabled) return checkUpdate({silent: true});
+}).catch(err => toast(err.message, true));
 renderAdminTab();

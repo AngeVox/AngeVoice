@@ -12,8 +12,10 @@ import importlib
 import logging
 import sys
 import types
+import re
 from pathlib import Path
 from unittest.mock import MagicMock
+from packaging.requirements import Requirement
 
 import pytest
 
@@ -45,6 +47,49 @@ def test_sentencepiece_import_smoke_when_installed():
     assert sentencepiece.__version__
 
 
+@pytest.mark.parametrize("package,patched,vulnerable", [
+    ("filelock", "4.2.1", "3.32.3"),
+    ("setuptools", "84.1.0", "83.0.0"),
+    ("certifi", "2026.10.18", "2026.7.22"),
+    ("opentelemetry-api", "1.45.2", "1.45.1"),
+])
+def test_all_production_profiles_exclude_audited_vulnerable_dependencies(package, patched, vulnerable):
+    for path in PIPER_CONSTRAINT_FILES:
+        requirements = [Requirement(line) for line in path.read_text(encoding="utf-8").splitlines()
+                        if line.startswith(package + "==")]
+        assert len(requirements) == 1
+        assert requirements[0].specifier.contains(patched)
+        assert not requirements[0].specifier.contains(vulnerable)
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    if package == "filelock":
+        requirement = next(Requirement(item) for item in project["project"]["dependencies"] if item.startswith("filelock"))
+        assert requirement.specifier.contains(patched)
+        assert not requirement.specifier.contains(vulnerable)
+
+
+def test_kokoro_and_misaki_sources_are_immutable_and_identical_across_profiles():
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    for package in ("kokoro", "misaki"):
+        requirement = next(Requirement(item) for item in project["project"]["dependencies"]
+                           if Requirement(item).name == package)
+        assert re.fullmatch(rf"https://github.com/hexgrad/{package}/archive/[0-9a-f]{{40}}\.zip#sha256=[0-9a-f]{{64}}", requirement.url)
+        for path in PIPER_CONSTRAINT_FILES:
+            constraint = next(Requirement(line) for line in path.read_text(encoding="utf-8").splitlines()
+                              if line.startswith(package + " @"))
+            assert constraint.url == requirement.url
+
+
+@pytest.mark.parametrize("extra", ["moss", "zipvoice", "moss-gpu"])
+def test_modern_audio_extras_include_the_decoder_required_by_torchaudio(extra):
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    requirements = {Requirement(item).name: Requirement(item) for item in project["project"]["optional-dependencies"][extra]}
+    for package, good, bad in [("torch", "2.13.0", "2.6.0"),
+                               ("torchaudio", "2.11.0", "2.6.0"),
+                               ("torchcodec", "0.13.0", "0.12.0")]:
+        assert requirements[package].specifier.contains(good)
+        assert not requirements[package].specifier.contains(bad)
+
+
 def test_modelscope_snapshot_download_import_smoke_when_installed():
     module = pytest.importorskip("modelscope.hub.snapshot_download")
     assert callable(module.snapshot_download)
@@ -71,7 +116,7 @@ def test_zipvoice_extra_uses_public_piper_phonemize_wheel_references():
         "Linux",
         "Darwin",
     }
-    for version in ("3.10", "3.11", "3.12"):
+    for version in ("3.11", "3.12", "3.13"):
         assert any(f"python_version == '{version}'" in item for item in piper_dependencies)
 
 

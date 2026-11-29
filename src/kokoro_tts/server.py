@@ -208,6 +208,7 @@ def _export_config_for_workers(cfg: TTSConfig) -> None:
     for env_name, attr in _WORKER_ENV_EXPORTS.items():
         os.environ[env_name] = _stringify_env_value(getattr(cfg, attr))
     os.environ["KOKORO_CORS_ORIGINS"] = ",".join(cfg.cors_origins)
+    os.environ["KOKORO_BROWSER_ALLOWED_ORIGINS"] = cfg.browser_allowed_origins
     # API 密钥保留在持久凭证文件或运维人员提供的环境变量中；
     # 绝不将轮换/生成的密钥注入父 worker 环境。
     if cfg.moss_model_dir:

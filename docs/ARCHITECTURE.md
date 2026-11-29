@@ -33,6 +33,8 @@ HTTP route / WS session
 
 service 负责本次请求的通用文本规范化、参数解析和参考条件选择。内部 `text_prepared=True` 通过 kwargs/dict 传给支持它的 Adapter/core/worker；它不属于用户可设置字段，也不写入共享状态。
 
+HTTP 与 WebSocket 共用 `services/request_preparation.py` 的模型解析、请求级文本策略、参考文本准备和 Adapter 参数投影。各服务保留原有校验顺序和传输格式，HTTP 缓存与 WebSocket 取消继续由各自服务持有。
+
 Kokoro prepared 路径保留安全清理和校验；MOSS 跳过重复的 generic TN 与下游 WeText，保留分段、中英策略和配置控制的 robust 整理。ZipVoice 分别传递正文与参考文本的 prepared 标记。直接调用引擎默认 raw，保留旧行为。`off` 关闭通用语义规范化，基础清理和模型必要处理仍执行。
 
 HTTP 结果缓存包含模型、文本、音色、参数和参考条件身份。WS 不使用 HTTP 结果缓存；流式发送支持 JSON/base64 或音频元数据后紧跟 binary 字节。拥有迭代器的层显式关闭它，缺少语义结束事件不能当作成功。
@@ -40,6 +42,8 @@ HTTP 结果缓存包含模型、文本、音色、参数和参考条件身份。
 ## 生命周期与取消
 
 Manager 在同一锁域中管理加载、失败重建、provider 替换与借用。旧模型忙碌返回 409，释放失败阻断新模型加载并返回 503。查询当前模型和音色在 Manager 中采集，不为显示复制生命周期状态；目录列表仍不是整批原子快照。
+
+`GET /livez` 是进程探活，直接返回最小文本响应，不读模型生命周期锁，也不等待合成队列。新构建镜像用它执行 Docker 健康检查。Compose 由所选镜像继承探测命令，仍设置各部署的超时与重试。兼容的 `GET /health` 继续提供模型状态与既有访问边界，在 Manager 的同一锁内取得当前模型和目录，模型切换时仍可能等待。
 
 Docker/fnOS 默认开启三模型进程隔离，启动预载关闭。首次生成唤醒模型；单个 Manager 只允许一个热模型，切换、空闲卸载和显式释放结束相应 worker。库级调用仍可关闭隔离。应用 lifespan 关闭时停止新借用、取消或等待活动请求、释放资源；失败的释放保留可诊断或重试边界。
 
@@ -64,6 +68,8 @@ ZipVoice 资产先在同文件系统暂存并验证，再发布单文件；按�
 ## 前端与扩展
 
 Studio/Admin/API Docs 共用按页面组合的 i18n runtime。catalog 保存纯文本与命名 slot，不解析翻译 HTML。Toast 和进度保存 `{key, params}`，切换语言可重绘；用户编辑内容保持。录音模块独占媒体轨道与 AudioContext；参考试听控制器独占 AbortController、迟到响应隔离和 Object URL 清理。
+
+Admin 分别更新服务状态和运行配置。每个资源独立取消旧读取并丢弃过期结果，单侧失败保留最近一份成功数据和时间。保存操作完成后，界面单独报告写入结果与随后读取的状态。
 
 `static_assets.py` 为打包资源计算内容哈希并注入 ESM import map，源文件使用普通相对 import。新增模型复用 Adapter、Provider policy、参数 schema 与 Profile 能力；Registry 当前是显式产品注册代码，不是可动态安装的插件系统。未支持的能力应先定义契约，不能靠复制路由或新增全局注册中心接入。
 

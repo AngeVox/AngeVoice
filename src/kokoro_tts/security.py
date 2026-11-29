@@ -5,31 +5,22 @@ import hmac
 import secrets
 import time
 from http.cookies import SimpleCookie
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, WebSocket
 
 from .config import TTSConfig
 from .config_api_key import effective_api_key
+from .browser_origins import http_origin as _http_origin, normalize_browser_origins
 
 API_SESSION_COOKIE = "angevoice_api_session"
 API_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
 
-def _http_origin(value: str, *, origin_header: bool = True) -> tuple[str, str, int] | None:
-    """规范化来源的协议、主机和有效端口，不接受凭据或伪装来源。"""
-    try:
-        if any(char.isspace() for char in value):
-            return None
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
-            return None
-        if origin_header and (parsed.path or "?" in value or "#" in value):
-            return None
-        port = parsed.port
-        return parsed.scheme, parsed.hostname.lower(), port if port is not None else (443 if parsed.scheme == "https" else 80)
-    except (TypeError, ValueError):
-        return None
+def _browser_origin_error() -> HTTPException:
+    return HTTPException(status_code=403, detail={
+        "code": "browser_origin_forbidden",
+        "message": "Browser request origin is not allowed. Configure exact browser origins in Security settings for HTTPS reverse proxies.",
+    })
 
 
 def _browser_origin_allowed(cfg: TTSConfig, connection) -> bool:
@@ -47,9 +38,16 @@ def _browser_origin_allowed(cfg: TTSConfig, connection) -> bool:
     # 外部协议来自 ASGI 的受信代理配置，不读取客户端自行提供的转发头。
     target_url = str(connection.url).replace("wss:", "https:", 1).replace("ws:", "http:", 1)
     target = _http_origin(target_url, origin_header=False)
+    # An explicit browser policy is independent of CORS. Empty preserves the
+    # pre-existing exact CORS allowlist for upgrades; '*' never grants access.
+    configured = cfg.browser_allowed_origins
+    try:
+        allowed_origins = normalize_browser_origins(configured).split(",") if configured else cfg.cors_origins
+    except ValueError:
+        return False
     return source == target or any(
         source == _http_origin(allowed)
-        for allowed in cfg.cors_origins
+        for allowed in allowed_origins
         if allowed != "*"
     )
 
@@ -57,7 +55,7 @@ def _browser_origin_allowed(cfg: TTSConfig, connection) -> bool:
 def verify_browser_request_origin(cfg: TTSConfig, request: Request) -> None:
     """阻止浏览器借用 Cookie 或已缓存的 Basic 凭据发起跨来源写请求。"""
     if request.method not in {"GET", "HEAD", "OPTIONS"} and not _browser_origin_allowed(cfg, request):
-        raise HTTPException(status_code=403, detail="Browser request origin is not allowed")
+        raise _browser_origin_error()
 
 
 def _extract_bearer_token(auth: str) -> str:
@@ -144,7 +142,9 @@ def make_verify_api_key(cfg: TTSConfig):
     return verify_api_key
 
 
-async def verify_ws_key(cfg: TTSConfig, websocket: WebSocket, token: str = "") -> bool:
+async def verify_ws_key(
+    cfg: TTSConfig, websocket: WebSocket, token: str = "", *, report_origin_error: bool = False,
+) -> bool:
     """Validate WebSocket credentials against ``KOKORO_API_KEY``.
 
     Query-string tokens and Authorization Bearer tokens are treated as
@@ -168,4 +168,10 @@ async def verify_ws_key(cfg: TTSConfig, websocket: WebSocket, token: str = "") -
         return True
 
     cookie_value = _cookie_from_header(websocket.headers.get("cookie", ""), API_SESSION_COOKIE)
-    return verify_api_session_cookie(cookie_value, expected_key) and _browser_origin_allowed(cfg, websocket)
+    if not verify_api_session_cookie(cookie_value, expected_key):
+        return False
+    if _browser_origin_allowed(cfg, websocket):
+        return True
+    if report_origin_error:
+        raise _browser_origin_error()
+    return False

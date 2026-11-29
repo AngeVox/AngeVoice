@@ -160,7 +160,7 @@ def test_current_update_check_flat_facade_is_exact_and_compatible() -> None:
     by_name = {field.name: field for field in fields}
     annotations = get_type_hints(TTSConfig)
 
-    assert (len(fields), sum(field.init for field in fields)) == (179, 177)
+    assert (len(fields), sum(field.init for field in fields)) == (180, 178)
     assert tuple(field.name for field in fields if not field.init) == (
         "_voices_cache",
         "_voices_cache_signature",

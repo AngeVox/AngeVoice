@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
 from ...audio_formats import ffmpeg_effective_enabled
@@ -164,17 +164,14 @@ def attach_health_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
             "<p>Install the package with template support to view the full documentation page.</p>"
         )
 
+    @router.get("/livez", response_class=PlainTextResponse)
+    async def liveness():
+        return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
+
     @router.get("/health")
     async def health():
-        current_model = await run_in_threadpool(
-            state.model_manager.current_snapshot,
-            include_runtime_metadata=False,
-        )
+        current_model, all_models = await run_in_threadpool(state.model_manager.health_snapshot)
         voices = current_model.get("voices") or []
-        all_models = await run_in_threadpool(
-            state.model_manager.list_models,
-            include_runtime_metadata=False,
-        )
         unhealthy_models = [
             m["id"] for m in all_models
             if m.get("loaded") and not m.get("healthy", True)
@@ -195,7 +192,7 @@ def attach_health_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
             "model": current_model,
             "models": all_models,
             "enabled_models": list(getattr(cfg, "enabled_models", []) or []),
-            "current_model": state.model_manager.current_model_id,
+            "current_model": current_model["id"],
             "device": current_model.get("device"),
             "voices": voices,
             "sample_rate": current_model.get("sample_rate") or cfg.sample_rate,

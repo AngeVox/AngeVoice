@@ -101,7 +101,7 @@ def test_admin_frontend_uses_mib_and_shared_i18n_module_graph():
     presentation_js = (root / "static" / "admin" / "presentation.js").read_text(encoding="utf-8")
     admin_html = (root / "templates" / "admin.html").read_text(encoding="utf-8")
     assert "data-config-unit=\"mib\"" in presentation_js
-    assert "miBToBytes(input.value)" in admin_js
+    assert "unit === 'mib' ? miBToBytes(value)" in admin_js
     assert "/static/locale/messages.zh-cn.js" not in admin_html
     assert "/static/locale/messages.en.js" not in admin_html
     assert "asset_url('common/i18n.js')" in admin_html
@@ -239,3 +239,24 @@ def test_admin_runtime_guards_clamp_risky_combinations(tmp_path):
     assert cfg.moss_stream_prebuffer_seconds == 0.6
     assert cfg.moss_voice_clone_max_text_tokens == 60
     assert cfg.moss_output_gain == pytest.approx(0.96)
+
+
+def test_admin_rejects_nonfinite_values_and_unknown_profiles_before_saving(tmp_path):
+    from fastapi import HTTPException
+    from kokoro_tts.routes.admin_runtime import apply_config_patch, apply_config_profile
+
+    cfg = TTSConfig(runtime_config_file=tmp_path / "runtime.json")
+    save_runtime_config_values(cfg, {"moss_output_gain": 0.8})
+    load_runtime_config(cfg)
+    persisted = cfg.runtime_config_file.read_bytes()
+    for value in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(HTTPException) as error:
+            apply_config_patch(cfg, AdminConfigPatch(moss_output_gain=value))
+        assert error.value.status_code == 422
+        assert error.value.detail["code"] == "invalid_config_value"
+    with pytest.raises(HTTPException) as error:
+        apply_config_profile(cfg, "missing-profile")
+    assert error.value.status_code == 422
+    assert error.value.detail["code"] == "invalid_config_profile"
+    assert cfg.moss_output_gain == 0.8
+    assert cfg.runtime_config_file.read_bytes() == persisted

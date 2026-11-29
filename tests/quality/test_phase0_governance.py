@@ -142,7 +142,7 @@ def test_ci_uses_locked_dependencies_quality_job_and_coverage_floor() -> None:
     tests = jobs["test"]
     assert tests["name"] == "Python tests (${{ matrix.python-version }})"
     assert tests["needs"] == "quality"
-    assert tests["python_versions"] == ["3.10", "3.11", "3.12"]
+    assert tests["python_versions"] == ["3.11", "3.12", "3.13"]
     test_install = _commands(_step(tests, "Install lightweight test dependencies"))
     assert _installs_lock(test_install, "requirements/test.lock")
     assert _installs_lock(test_install, "requirements/test-torch-cpu.lock")

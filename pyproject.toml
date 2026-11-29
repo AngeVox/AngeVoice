@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=83.0", "wheel"]
+requires = ["setuptools>=84.1.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,7 @@ description = "AngeVoice: self-hosted TTS service integrating Kokoro, MOSS-TTS-N
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "ACKNOWLEDGEMENTS.md", "vendor/ZipVoice/LICENSE"]
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.11,<3.14"
 authors = [
     {name = "安歌", email = "angevox@users.noreply.github.com"},
 ]
@@ -18,20 +18,22 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 dependencies = [
-    "filelock>=3.29.0,<4",
-    "kokoro>=0.8.2",
-    "misaki[zh]>=0.8.2",
+    "filelock>=4.2.1,<5",
+    "kokoro @ https://github.com/hexgrad/kokoro/archive/dfb907a02bba8152ca444717ca5d78747ccb4bec.zip#sha256=812ff60daa1b292a4e002d9ec016a4961b394f5b427f902714043aaee969757d",
+    "misaki[zh] @ https://github.com/hexgrad/misaki/archive/fba1236595f2d2bf21d414ba6e57d25256afada3.zip#sha256=0981a6f50c5921f79daa5d133252e3873f503efec8734cec479d7982f9b7f1ee",
+    "spacy>=3.8.18,<3.9",
+    "spacy-curated-transformers>=0.3.1,<0.4",
     "jieba>=0.42.1",
     "pypinyin>=0.50.0",
     "torch>=2.6.0",
     "transformers>=5.10.4,<5.12",
-    "numpy>=1.24.0",
+    "numpy>=2.2.6,<3",
     "soundfile>=0.12.0",
     "fastapi>=0.100.0",
     "uvicorn>=0.23.0",
@@ -46,43 +48,50 @@ gpu = [
     "transformers>=5.10.4,<5.12",
 ]
 moss = [
-    "torchaudio>=2.6.0",
+    "torch>=2.13.0,<2.14",
+    "torchaudio>=2.11.0,<2.12",
+    "torchcodec>=0.13.0,<0.14",
     "sentencepiece>=0.2.1",
     "huggingface_hub>=1.3.0,<2",
     "modelscope>=1.27.0",
     "onnxruntime>=1.20.0",
 ]
 zipvoice = [
-    "torchaudio>=2.6.0",
+    "torch>=2.13.0,<2.14",
+    "torchaudio>=2.11.0,<2.12",
+    "torchcodec>=0.13.0,<0.14",
     "onnxruntime>=1.20.0",
     "huggingface_hub>=1.3.0,<2",
     "lhotse>=1.24.0",
     "vocos>=0.1.0",
     "pydub>=0.25.1",
+    "audioop-lts>=0.2.1; python_version >= '3.13'",
     "cn2an>=0.5.22",
     "inflect>=7.0.0",
-    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp310-cp310-win_amd64.whl ; python_version == '3.10' and platform_system == 'Windows' and platform_machine == 'AMD64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp311-cp311-win_amd64.whl ; python_version == '3.11' and platform_system == 'Windows' and platform_machine == 'AMD64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp312-cp312-win_amd64.whl ; python_version == '3.12' and platform_system == 'Windows' and platform_machine == 'AMD64'",
-    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl ; python_version == '3.10' and platform_system == 'Linux' and platform_machine == 'x86_64'",
+    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp313-cp313-win_amd64.whl ; python_version == '3.13' and platform_system == 'Windows' and platform_machine == 'AMD64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl ; python_version == '3.11' and platform_system == 'Linux' and platform_machine == 'x86_64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl ; python_version == '3.12' and platform_system == 'Linux' and platform_machine == 'x86_64'",
-    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl ; python_version == '3.10' and platform_system == 'Linux' and platform_machine == 'aarch64'",
+    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl ; python_version == '3.13' and platform_system == 'Linux' and platform_machine == 'x86_64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl ; python_version == '3.11' and platform_system == 'Linux' and platform_machine == 'aarch64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl ; python_version == '3.12' and platform_system == 'Linux' and platform_machine == 'aarch64'",
-    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp310-cp310-macosx_10_9_x86_64.whl ; python_version == '3.10' and platform_system == 'Darwin' and platform_machine == 'x86_64'",
+    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl ; python_version == '3.13' and platform_system == 'Linux' and platform_machine == 'aarch64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp311-cp311-macosx_10_9_x86_64.whl ; python_version == '3.11' and platform_system == 'Darwin' and platform_machine == 'x86_64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp312-cp312-macosx_10_13_x86_64.whl ; python_version == '3.12' and platform_system == 'Darwin' and platform_machine == 'x86_64'",
-    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp310-cp310-macosx_11_0_arm64.whl ; python_version == '3.10' and platform_system == 'Darwin' and platform_machine == 'arm64'",
+    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp313-cp313-macosx_10_13_x86_64.whl ; python_version == '3.13' and platform_system == 'Darwin' and platform_machine == 'x86_64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp311-cp311-macosx_11_0_arm64.whl ; python_version == '3.11' and platform_system == 'Darwin' and platform_machine == 'arm64'",
     "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp312-cp312-macosx_11_0_arm64.whl ; python_version == '3.12' and platform_system == 'Darwin' and platform_machine == 'arm64'",
-    "safetensors>=0.4.0",
+    "piper_phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/2025.06.23/piper_phonemize-1.3.0-cp313-cp313-macosx_11_0_arm64.whl ; python_version == '3.13' and platform_system == 'Darwin' and platform_machine == 'arm64'",
+    "safetensors>=0.6.2",
 ]
 tn = [
     "wetext>=0.1.4",
 ]
 moss-gpu = [
-    "torchaudio>=2.6.0",
+    "torch>=2.13.0,<2.14",
+    "torchaudio>=2.11.0,<2.12",
+    "torchcodec>=0.13.0,<0.14",
     "sentencepiece>=0.2.1",
     "huggingface_hub>=1.3.0,<2",
     "modelscope>=1.27.0",
@@ -94,7 +103,6 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=4.0",
     "httpx>=0.24.0",
-    "tomli>=1.1.0; python_version < '3.11'",
 ]
 
 [project.scripts]

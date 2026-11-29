@@ -1,10 +1,11 @@
+# syntax=docker/dockerfile:1
 FROM nvidia/cuda:12.6.3-runtime-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 WORKDIR /app
 
-# 安装 Python 3.10 + 系统依赖
+# 安装系统依赖；Python 3.12 独立于系统运行时
 # ffmpeg 用于可选 MP3 转码；建议配置 ANGEVOICE_FFMPEG_ENABLED，旧变量仍兼容
 # 使用 --no-install-recommends 减少依赖，并加重试逻辑应对网络抖动
 RUN for i in 1 2 3; do \
@@ -13,25 +14,23 @@ RUN for i in 1 2 3; do \
     apt-get install -y --no-install-recommends \
       ca-certificates \
       git \
-      python3.10 \
-      python3.10-dev \
-      python3.10-venv \
-      python3-pip \
       libsndfile1 \
       libgomp1 \
       ffmpeg && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# 确保 python3 和 pip3 都指向 3.10
-RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.10 1 && \
-    python3.10 -m pip install --upgrade pip
+# Official python-build-standalone runtime, pinned by release and SHA256.
+# Keep CUDA/driver compatibility independent from the Ubuntu system Python.
+ADD --checksum=sha256:6774c7f49ee21c1723f7ac91961a5bf9f3ee3ae6e4d82ff58bd358958b546461 https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-unknown-linux-gnu-install_only.tar.gz /tmp/python-runtime.tar.gz
+RUN tar -xzf /tmp/python-runtime.tar.gz -C /opt && rm /tmp/python-runtime.tar.gz
+ENV PATH="/opt/python/bin:${PATH}"
+RUN python3 -c "import sys; assert sys.version_info[:3] == (3, 12, 16)" && python3 -m pip install --upgrade pip
 
 ARG PYTORCH_VERSION=2.13.0
 ARG TORCHAUDIO_VERSION=2.11.0
 ARG TORCHCODEC_VERSION=0.13.0
 
 # 依赖约束先复制到镜像中，后续 pip install 全部使用同一份约束，避免 transformers 等间接依赖漂移。
-COPY docker/constraints-gpu.lock /app/docker/constraints-gpu.lock
 
 # GPU 版 PyTorch。AngeVoice/MOSS 推理不需要 torchvision，保持镜像更轻。
 # 注意：不使用 -c constraints-gpu.lock，因为 CUDA index 无法解析其中的非 torch 依赖。
@@ -45,6 +44,9 @@ RUN python3 -m pip install --no-cache-dir \
 RUN python3 -m pip install --no-cache-dir \
     "torchcodec==${TORCHCODEC_VERSION}" \
     --index-url https://download.pytorch.org/whl/cpu
+
+# Keep Torch bootstrap cache independent from security constraints.
+COPY docker/constraints-gpu.lock /app/docker/constraints-gpu.lock
 
 # 打包工具版本由本画像 constraints 管理；jieba 使用自身文件读取兼容分支。
 # 安装顺序区分 Torch 专用索引与画像工具约束。
@@ -60,7 +62,7 @@ ARG MOSS_RUNTIME_PACKAGE=onnxruntime-gpu==1.20.2
 ARG MOSS_CUDNN_PACKAGE=nvidia-cudnn-cu12
 ENV MOSS_TTS_NANO_PATH=/opt/MOSS-TTS-Nano
 ENV ZIPVOICE_REPO_PATH=/opt/ZipVoice
-ENV LD_LIBRARY_PATH=/usr/local/lib/python3.10/dist-packages/nvidia/cudnn/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH}
+ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH}
 
 # MOSS-TTS-Nano ONNX 推理运行时已预装在 GPU 镜像中，Web UI 可在
 # Kokoro、MOSS CPU、MOSS CUDA 之间切换而无需重新构建。
@@ -108,6 +110,8 @@ COPY README_EN.md ./
 COPY licenses/ licenses/
 COPY src/ src/
 COPY scripts/ scripts/
+RUN python3 scripts/configure_nvidia_runtime.py && \
+    python3 -c "import ctypes; ctypes.CDLL('libcudnn.so.9'); ctypes.CDLL('libcublas.so.12'); print('ONNX CUDA loader dependencies: OK')"
 COPY vendor/ZipVoice/ /opt/ZipVoice/
 
 RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
@@ -118,7 +122,7 @@ RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
 # 构建阶段验证已安装依赖元数据一致性，尽早发现运行时依赖冲突。
 RUN python3 -m pip check && \
     python3 -c "from importlib.metadata import version; assert version('torch') == '${PYTORCH_VERSION}+cu126'; assert version('torchaudio') == '${TORCHAUDIO_VERSION}+cu126'; assert version('torchcodec').split('+')[0] == '${TORCHCODEC_VERSION}'; print('Torch and audio runtime versions: OK')" && \
-    python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '83.0.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
+    python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
 
 # 仅更新 Ubuntu 主来源的系统组件，不更新 NVIDIA 附加来源的运行库。
 RUN apt-get -o Dir::Etc::sourceparts=- update && \
@@ -136,11 +140,8 @@ RUN chmod +x /entrypoint.sh
 
 EXPOSE 8000
 
-# 健康检查：每 30 秒访问 /health；ok/idle 都代表服务可用
+# 容器探活只检查 HTTP 进程；模型状态由 /health 提供。
 HEALTHCHECK --interval=30s --timeout=10s --start-period=300s --retries=3 \
-  CMD python3 -c "import urllib.request, json; \
-    d = json.loads(urllib.request.urlopen('http://localhost:8000/health').read()); \
-    s = d.get('status', 'unknown'); \
-    exit(0 if s in {'ok', 'idle'} else 1)" || exit 1
+  CMD ["python3", "-c", "import urllib.request; response = urllib.request.urlopen('http://localhost:8000/livez'); raise SystemExit(response.status != 200 or response.read(3) != b'ok')"]
 
 ENTRYPOINT ["/entrypoint.sh"]

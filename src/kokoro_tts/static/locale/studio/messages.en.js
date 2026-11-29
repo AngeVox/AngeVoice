@@ -71,6 +71,7 @@ export const messages = Object.freeze({
     'studio.stream.completed': 'Synthesis complete: {segments} text segments, {chunks} audio chunks',
     'studio.stream.invalid_message': 'Invalid streaming message; this synthesis was stopped',
     'studio.stream.closed_partial': 'The streaming connection ended early; received audio was preserved. Check the service log for the termination reason',
+    'studio.stream.closed_empty': 'The streaming connection closed before any audio arrived. Check the connection and try again.',
     'studio.model.unloaded': 'Not loaded',
     'studio.speed.unsupported': 'The current model does not support speed adjustment; MOSS uses speed=1.0',
     'studio.model.sleeping': 'Sleeping; select Wake Model to load it',
@@ -185,6 +186,8 @@ export const messages = Object.freeze({
     'profile.update_failed': 'Updating the voice name failed',
     'profile.delete_failed': 'Deleting the voice failed',
     'profile.delete_missing': 'Deleting the voice failed: the voice does not exist or was already deleted',
+    'studio.error.browser_origin_forbidden': 'Browser origin rejected. Open Admin from the local network, add the external HTTPS origin under Configuration → Runtime Settings → Security and access, and check the proxy scheme and Host.',
+    'studio.error.session_remove_failed': 'Could not remove the saved session. Try again.',
     'action.expand': 'Expand',
     'action.collapse': 'Collapse',
     'toast.close': 'Dismiss notification'

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from filelock import FileLock
+from ..browser_origins import normalize_browser_origins
 
 from .fields import AdminConfigField
 from .groups import cache, core, moss, resources, security, streaming, text, zipvoice
@@ -168,6 +170,7 @@ _FIELD_ORDER = (
         "zipvoice_t_shift",
         "zipvoice_target_rms",
         "zipvoice_feat_scale",
+        "browser_allowed_origins",
 )
 
 _FIELDS_BY_KEY = {
@@ -233,12 +236,16 @@ def _coerce_bool(value: Any) -> bool:
 
 
 def _coerce_field(field: AdminConfigField, value: Any) -> Any:
+    if field.key == "browser_allowed_origins":
+        return normalize_browser_origins(value)
     if field.type == "bool":
         coerced = _coerce_bool(value)
     elif field.type == "int":
         coerced = int(value)
     elif field.type == "float":
         coerced = float(value)
+        if not math.isfinite(coerced):
+            raise ValueError("expected a finite number")
     elif field.type == "choice":
         coerced = str(value).strip().lower()
         allowed = {choice_value for choice_value, _ in field.choices}
@@ -339,7 +346,7 @@ def load_runtime_config(cfg) -> list[str]:
     if raw_values:
         try:
             cleaned = validate_admin_config_values(raw_values)
-        except (TypeError, ValueError, KeyError):
+        except (TypeError, ValueError, KeyError, OverflowError):
             pass
         else:
             # 原子替换保证完整读取；有效配置无需创建锁文件，允许只读部署。
@@ -365,7 +372,7 @@ def _load_runtime_values_locked(cfg, path: Path) -> dict[str, Any]:
             continue
         try:
             cleaned[key] = _coerce_field(ADMIN_CONFIG_FIELDS[key], value)
-        except (TypeError, ValueError, KeyError):
+        except (TypeError, ValueError, KeyError, OverflowError):
             invalid_keys.append(key)
             logger.warning("runtime config 字段校验失败，已忽略字段 %s: %r", key, value, exc_info=True)
     if removed_keys:

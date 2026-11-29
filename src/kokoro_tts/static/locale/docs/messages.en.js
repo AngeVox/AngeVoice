@@ -23,7 +23,7 @@ export const messages = Object.freeze({
   'docs.nav.server_default': 'Server default reference audio',
   'docs.nav.errors': 'Common errors',
   'docs.quick.title': 'Quick start',
-  'docs.quick.body': 'Examples use BASE_URL=http://localhost:8000. Replace the port with the port for your Docker deployment profile.',
+  'docs.quick.body': 'Examples use BASE_URL=http://localhost:8000. Use the mapped port for Docker. /livez checks HTTP process liveness, and /health reports model and service status.',
   'docs.quick.auth': 'When KOKORO_API_KEY is set, add Authorization: Bearer YOUR_TOKEN to HTTP requests; WebSocket clients may send token in the first JSON message.',
   'docs.models.title': 'Models and endpoints',
   'docs.models.head.id': 'Model ID',
@@ -77,7 +77,7 @@ export const messages = Object.freeze({
   'docs.moss_ws.python': 'Python websockets example',
   'docs.moss_ws.note': 'The Python example saves raw PCM s16le. Request format:"wav", or wrap PCM using the returned sample_rate and channels.',
   'docs.zip.title': 'ZipVoice HTTP cloning',
-  'docs.zip.body': 'ZipVoice can use a saved voice or use POST /api/tts multipart to temporarily upload reference audio and its actual spoken prompt_text.',
+  'docs.zip.body': 'ZipVoice can use a saved voice or use POST /api/tts multipart to temporarily upload reference audio and its actual spoken prompt_text. Leave the voice field empty for a temporary reference.',
   'docs.zip.warn': 'WebSocket streaming does not output OGG/MP3/M4A; use pcm_s16le or wav chunks.',
   'docs.server.title': 'Server default reference audio',
   'docs.server.body': 'Set MOSS_PROMPT_AUDIO_PATH when all MOSS clone requests should use one reference audio file.',
@@ -123,5 +123,7 @@ export const messages = Object.freeze({
   'docs.example.telegram': 'This voice will be emitted as an OGG Opus format suitable for Telegram.',
   'docs.example.default_clone': 'This request uses the server default reference audio.',
   'docs.example.zip_clone': 'This is a temporary ZipVoice reference-audio cloning test.',
-  'docs.example.prompt': 'This is the text actually spoken in the reference audio.'
+  'docs.example.prompt': 'This is the text actually spoken in the reference audio.',
+  'docs.errors.origin.cause': 'The browser origin does not match the service or an allowed external origin.',
+  'docs.errors.origin.fix': 'Add the exact external origin under Admin → Configuration → Runtime Settings → Security and access, and check the proxy Host and HTTPS scheme.',
 });

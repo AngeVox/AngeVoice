@@ -324,6 +324,16 @@ class EngineManager:
             spec = self._spec_for(self._current_model_id)
             return self._model_snapshot(spec, include_runtime_metadata=include_runtime_metadata)
 
+    def health_snapshot(self) -> tuple[dict, list[dict]]:
+        """Read the selected model and its catalog from the same lifecycle state."""
+        with self._lock:
+            current_id = self._current_model_id
+            models = [self._model_snapshot(spec, include_runtime_metadata=False) for spec in self.list_specs()]
+            current = next((model for model in models if model["id"] == current_id), None)
+            if current is None:
+                current = self._model_snapshot(self._spec_for(current_id), include_runtime_metadata=False)
+            return current, models
+
     def catalog_snapshot(self, model_id: str) -> dict[str, Any]:
         """在生命周期锁内采集目录信息，不加载模型权重。"""
         with self._lock:

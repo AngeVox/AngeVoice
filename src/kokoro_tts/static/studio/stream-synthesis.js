@@ -289,6 +289,8 @@ export function createStreamSynthesisController({
         const partialBlob = operation.player.buildWavBlob();
         if (partialBlob) onBlob(partialBlob, { autoplay: false });
         emit('studio.stream.closed_partial', null, { isError: true, kind: 'warning' });
+      } else if (!operation.terminalReceived) {
+        emit('studio.stream.closed_empty', null, { isError: true });
       }
       cleanup(operation, !operation.terminalReceived);
     };

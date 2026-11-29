@@ -71,6 +71,7 @@ export const messages = Object.freeze({
     'studio.stream.completed': '合成完成：文本 {segments} 段，音频块 {chunks}',
     'studio.stream.invalid_message': '流式消息格式异常，已停止本次合成',
     'studio.stream.closed_partial': '流式连接提前结束，已保留已接收音频；请查看服务日志中的终止原因',
+    'studio.stream.closed_empty': '流式连接提前关闭，未收到音频。请检查连接后重试。',
     'studio.model.unloaded': '未加载',
     'studio.speed.unsupported': '当前模型暂不支持语速调节，MOSS 固定 speed=1.0',
     'studio.model.sleeping': '已休眠，点击“立即唤醒”加载模型',
@@ -185,6 +186,8 @@ export const messages = Object.freeze({
     'profile.update_failed': '更新音色名称失败',
     'profile.delete_failed': '删除音色失败',
     'profile.delete_missing': '删除音色失败：音色不存在或已被删除',
+    'studio.error.browser_origin_forbidden': '浏览器来源被拒绝。请从内网打开管理后台，在「配置 → 运行配置 → 安全访问」添加外部 HTTPS 来源，并检查反代协议和 Host。',
+    'studio.error.session_remove_failed': '未能清除已保存的会话，请重试。',
     'action.expand': '展开',
     'action.collapse': '收起',
     'toast.close': '关闭通知'

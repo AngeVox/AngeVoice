@@ -23,7 +23,7 @@ export const messages = Object.freeze({
   'docs.nav.server_default': '服务端默认参考音频',
   'docs.nav.errors': '常见错误',
   'docs.quick.title': '快速开始',
-  'docs.quick.body': '页面中的示例默认使用 BASE_URL=http://localhost:8000。Docker 部署时把端口替换成你的画像端口即可。',
+  'docs.quick.body': '示例默认使用 BASE_URL=http://localhost:8000。Docker 部署时请使用映射后的端口。/livez 检查 HTTP 进程是否存活，/health 显示模型和服务状态。',
   'docs.quick.auth': '如果设置了 KOKORO_API_KEY，HTTP 请求要加 Authorization: Bearer YOUR_TOKEN；WebSocket 可在首包 JSON 里传 token。',
   'docs.models.title': '模型与端点',
   'docs.models.head.id': '模型 ID',
@@ -77,7 +77,7 @@ export const messages = Object.freeze({
   'docs.moss_ws.python': 'Python websockets 示例',
   'docs.moss_ws.note': '上面的 Python 示例保存的是原始 PCM s16le。要直接得到 wav，可以请求 format:"wav"，或者把 PCM 按返回的 sample_rate、channels 自行封装成 wav。',
   'docs.zip.title': 'ZipVoice HTTP 克隆调用',
-  'docs.zip.body': 'ZipVoice 可以使用已保存的 voice，也可以通过 POST /api/tts multipart 临时上传参考音频与参考文本。prompt_text 必须是参考音频中真实朗读的自然语言文本。',
+  'docs.zip.body': 'ZipVoice 可以使用已保存的 voice，也可以通过 POST /api/tts multipart 临时上传参考音频与参考文本。prompt_text 必须是参考音频中真实朗读的自然语言文本。使用临时参考音频时请留空或省略 voice。',
   'docs.zip.warn': 'WebSocket 流式暂不输出 OGG/MP3/M4A；流式仍使用 pcm_s16le 或 wav 分包。',
   'docs.server.title': '服务端默认参考音频',
   'docs.server.body': '如果你想固定一个参考音频，让所有 MOSS clone 请求默认使用它，可以设置 MOSS_PROMPT_AUDIO_PATH。这适合“单一默认克隆音色”的服务。',
@@ -123,5 +123,7 @@ export const messages = Object.freeze({
   'docs.example.zip_clone': '这是 ZipVoice 临时参考音频克隆测试。',
   'docs.example.prompt': '这是一段参考音频中实际朗读的文字。',
   'docs.example.telegram': '这条语音将输出为 Telegram 可直接尝试的 OGG Opus 格式。',
-  'docs.example.default_clone': '这次请求会使用服务端默认参考音频。'
+  'docs.example.default_clone': '这次请求会使用服务端默认参考音频。',
+  'docs.errors.origin.cause': '浏览器来源与服务地址或允许的外部来源不匹配。',
+  'docs.errors.origin.fix': '在管理后台的「配置 → 运行配置 → 安全访问」添加精确外部来源，并检查反代 Host 和 HTTPS 协议。',
 });

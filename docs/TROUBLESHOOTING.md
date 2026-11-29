@@ -12,14 +12,38 @@ curl http://127.0.0.1:8101/health
 
 `ok` 为已加载、`idle` 为未预载或已空闲卸载，均可服务。默认启动不下载并预载所有模型；首次合成会加载资产。`loading`、`degraded` 和 `restarting` 需结合日志/重启配置判断。只看到 HTTP 200 不代表目标模型健康或已加载。
 
+支持 `/livez` 的版本可单独检查 HTTP 进程是否响应，例如 `curl http://127.0.0.1:8101/livez`。已发布的 `v2.7.1` 镜像可继续使用 `/health`。
+
 宿主机访问映射端口 8101，不是容器内部 8000。反向代理须支持 WebSocket Upgrade、正确外部协议和 Host，信任转发头时必须限制直连后端；`KOKORO_TRUST_PROXY_HEADERS` 只用于限流地址判断，不替代 ASGI 代理信任配置。
+
+## HTTPS 反代下浏览器请求 403
+
+若页面可显示模型列表，但模型加载、合成或后台保存返回 `browser_origin_forbidden`，从内网打开管理后台，在「配置 → 运行配置 → 安全访问」填写「浏览器允许来源 / 反代外部地址」并保存，例如 `https://voice.example.com,https://voice.example.com:8443`。也可在首次启动前设置 `KOKORO_BROWSER_ALLOWED_ORIGINS`。后台持久配置优先于环境变量。来源必须包含协议和非默认端口，不含路径、末尾斜杠或通配符。内网同源访问继续可用，普通显式 Bearer API 不受此来源策略影响。如果仍使用已发布的 `v2.7.1` 镜像，需升级至包含该选项的构建。
+
+单进程保存立即生效；多进程部署需重启全部 worker，使各进程读取同一份持久配置。
+
+该设置为 HTTP Cookie/Basic 写请求和 Cookie WebSocket 共用，独立于通用 CORS。它不自动改写请求 URL、不信任任意转发头，也不重配置现有网关。仍应在可信代理中保留外部 Host 和 HTTPS 协议：
+
+```nginx
+location / {
+    proxy_pass http://angevoice:8000;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+```
+
+让后端 Uvicorn 的 `FORWARDED_ALLOW_IPS` 只包含实际连接后端的代理 IP/CIDR，并限制后端直连。这样 Secure Cookie 和 HTTPS/WSS 协议才能正确识别。多级 Cloudflare/Lucky 链路必须在边界清理客户端转发头，保留可信外部协议；不要直接信任 `*`。`KOKORO_TRUST_PROXY_HEADERS` 仍只控制限流地址推导，不代替 Uvicorn 代理信任。旧的精确 CORS 来源在新设置留空时继续兼容；`KOKORO_CORS_ORIGINS=*` 不会授权浏览器自动凭据。
 
 ## 登录、401 与来源拒绝
 
-- Studio 的 key 访问由 HttpOnly Cookie 记住；有效会话无需重复输入。轮换 key、清 Cookie 或注销会使它失效。
+- Studio 通过 HttpOnly Cookie 保存访问会话。清除会话只删除当前浏览器的 Cookie。轮换 API Key 会让该 key 签发的全部会话失效。
 - HTTP API 使用 Bearer，原生 WS 可带 Authorization，浏览器 WS 首包可传 `token`。管理员接口使用 Basic，普通 API key 不提供 Admin 权限。
 - 管理后台先核对是否启用，持久化凭据存在时优先于启动 ENV。修改 ENV 密码不覆盖已保存的哈希凭据。
-- Cookie/Basic 写请求与 Cookie WS 的跨来源访问可能返回 403 或认证失败；配置精确 CORS 来源，`*` 不授权自动凭据。代理应提供正确协议/Host，不通过禁用鉴权解决来源问题。
+- Cookie/Basic 写请求的 `403 browser_origin_forbidden` 与 Cookie WebSocket 同名错误指向来源配置。检查反代的协议和 Host，或在后台添加精确浏览器来源。凭据缺失或无效时，HTTP 返回 401，WebSocket 首包返回 `invalid_api_key`。
 
 Docker 首次 `admin / admin123` 仅作进入路径，公网开放前必须改密。查看自动 key 可从 Admin 或安装目录的 `credentials/.angevoice-api-key`，不要公开整段 key、Authorization 或凭据日志。更多见 [安全说明](SECURITY.md)。
 

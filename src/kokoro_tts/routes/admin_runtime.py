@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import copy
 from pathlib import Path
+from fastapi import HTTPException
 
 from ..admin_credentials import AdminCredentialStore
 from ..admin_auth import admin_password, admin_username
@@ -66,9 +67,13 @@ def _apply_persisted_admin_config_values(
 ) -> tuple[list[str], list[str], bool]:
     """Persist canonical candidate values before changing the live config."""
     candidate = copy(cfg)
-    changed, restart_required, rebuild_moss = apply_admin_config_values(
-        candidate, values
-    )
+    try:
+        changed, restart_required, rebuild_moss = apply_admin_config_values(candidate, values)
+    except (TypeError, ValueError, OverflowError) as exc:
+        # Reject invalid input before either persistence or live-state mutation.
+        raise HTTPException(status_code=422, detail={
+            "code": "invalid_config_value", "message": str(exc),
+        }) from exc
     adjusted = _apply_quality_runtime_guards(candidate)
     for key in adjusted:
         if key not in changed:
@@ -177,7 +182,12 @@ def apply_config_patch(cfg, patch: AdminConfigPatch) -> tuple[list[str], list[st
 
 
 def apply_config_profile(cfg, profile: str) -> tuple[list[str], list[str], bool]:
-    values = profile_values(profile)
+    try:
+        values = profile_values(profile)
+    except KeyError as exc:
+        raise HTTPException(status_code=422, detail={
+            "code": "invalid_config_profile", "message": "Unknown configuration profile",
+        }) from exc
     return _apply_persisted_admin_config_values(cfg, values)
 
 

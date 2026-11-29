@@ -56,7 +56,7 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 
 内置 Studio 在用户输入 API key 后，通过 `POST /v1/auth/session`（显式 Bearer）创建签名的 HttpOnly、SameSite=Lax Cookie；HTTPS 下同时设置 Secure。该 Cookie 保存访问记忆，原始 key 不持久化到 localStorage。`DELETE /v1/auth/session` 清除浏览器会话；轮换 API key 后，旧签名会话失效。
 
-自动 Cookie 写请求、Cookie WebSocket 和浏览器缓存 Basic 凭据的写请求必须同源，或来自 `KOKORO_CORS_ORIGINS` 中精确配置的来源；`*` 不授权自动凭据。来源校验拒绝非法 Origin，缺少 Origin 时使用 Referer/Fetch Metadata 线索；无浏览器线索的原生客户端保持兼容。普通业务 API 的显式有效 Bearer 或 WebSocket token 仍可独立认证，不能用于管理接口；HTTP 只读请求保留原有语义。反向代理应向受信 ASGI 服务提供正确的外部协议和 Host，应用不直接信任任意客户端的转发头。
+自动 Cookie 写请求、Cookie WebSocket 和浏览器缓存 Basic 凭据的写请求必须同源，或来自 `KOKORO_BROWSER_ALLOWED_ORIGINS` 中精确配置的来源。该设置留空时沿用 `KOKORO_CORS_ORIGINS` 中的精确来源，`*` 不授权自动凭据。来源校验拒绝非法 Origin，缺少 Origin 时使用 Referer/Fetch Metadata 线索。无浏览器线索的原生客户端保持兼容。普通业务 API 可用显式 Bearer 或 WebSocket token 独立认证，管理接口使用 Basic。反向代理须由可信节点转发外部协议并支持 WebSocket Upgrade。
 
 接口表中的公开状态与目录入口按默认配置说明；关闭 `public_status_endpoints` 后，相应状态查询也需要 API key。
 
@@ -67,6 +67,7 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 | `GET` | `/` | Studio Web UI | 否 |
 | `GET` | `/api-docs` | 可复制示例文档页 | 否 |
 | `GET` | `/health` | 服务健康状态、当前模型、音色列表、流式能力 | 否 |
+| `GET` | `/livez` | HTTP 进程存活探测，返回文本 `ok` | 否 |
 | `POST` | `/v1/auth/session` | 创建浏览器 HttpOnly 会话 | 显式 Bearer |
 | `DELETE` | `/v1/auth/session` | 清除浏览器会话 | 浏览器来源校验 |
 | `GET` | `/stats` | 运行时指标快照 | 设置 API key 后需要 |
@@ -108,6 +109,8 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 
 
 ### `/health` status 字段
+
+容器探活使用 `/livez`。它验证 HTTP 进程可响应，不读取模型状态。保持使用 `/health` 查看模型运行状态和可用能力。
 
 | status | 说明 |
 |---|---|
@@ -386,14 +389,13 @@ curl -X POST "$BASE_URL/api/tts" \
 
 ZipVoice 可使用已保存 Voice Profile，也可通过 `/api/tts` multipart 临时上传参考音频与参考文本。`prompt_text` 必须是参考音频中真实朗读的自然语言文本；代码、URL、纯符号或日志会被拒绝。
 
-临时参考音频示例：
+临时参考音频示例。省略 `voice` 或提交空字符串。填写保存音色 ID 时，服务会优先使用该音色的参考音频和文本。
 
 ```bash
 curl -X POST "$BASE_URL/api/tts" \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -F model=zipvoice \
   -F text="这是 ZipVoice 临时参考音频克隆测试。" \
-  -F voice=voice_001 \
   -F prompt_text="这是一段参考音频中实际朗读的文字。" \
   -F prompt_audio=@reference.wav \
   -F response_format=wav \
@@ -581,7 +583,8 @@ asyncio.run(main())
 |---|---|
 | `started` | 流元信息：`segments`、`sample_rate`、`channels`、`format`、`dtype`，可选 `voice_clone` |
 | `audio` | 音频块：`index`、可选 `segment_index`、`data`、`format`、`sample_rate`、`channels`、`request_id`、`model` |
-| `segment_error` | 某个分段合成失败，但流可能继续或正常结束 |
+| `segment_error` | 某个分段合成失败。将本次请求视为失败。即使随后收到生产端的结束帧，也不能视为完整合成成功 |
+| API Key 或来源校验失败 | WebSocket 首包返回 error 帧。凭据缺失或无效时 code 为 invalid_api_key，有效 Cookie 被来源策略拒绝时为 browser_origin_forbidden |
 | `done` | 合成完成；具体计数随引擎变化，不保证每种模型都返回相同计数字段 |
 | `cancelled` | 客户端发送了 `cancel`/`stop`，或请求被标记为取消 |
 | `error` | 请求级错误 |
@@ -744,6 +747,7 @@ curl "$BASE_URL/admin/api/diagnostics/bundle" \
 | `KOKORO_MAX_QUEUE_LENGTH` | `50` | HTTP 同时在途请求入口上限；`0` 表示关闭保护 |
 | `KOKORO_WS_MAX_CONNECTIONS` | `16` | WebSocket 同时会话上限；`0` 表示关闭保护 |
 | `KOKORO_WS_MAX_MESSAGE_BYTES` | `33554432` | WebSocket 单条 JSON 消息上限；默认兼容 20 MiB 参考音频经 base64 传输 |
+| `KOKORO_BROWSER_ALLOWED_ORIGINS` | 空 | Cookie/Basic 写请求及 Cookie WebSocket 额外允许的精确外部来源，英文逗号分隔。单进程保存立即生效，多 worker 部署需重启加载。持久配置优先于环境变量。非空时独立于 CORS，空时兼容旧精确 CORS 来源。 |
 | `KOKORO_TRUST_PROXY_HEADERS` | `false` | 是否信任 `X-Forwarded-For`/`X-Real-IP`；裸露公网保持 false，反代后确认可信再开启 |
 | `KOKORO_TTS_REQUEST_MAX_BYTES` | `2097152` | `/api/tts` 与 `/v1/audio/speech` 请求体统一上限，要求 `Content-Length`；缺失 411、超限 413。multipart 总体也受此限制，和参考音频单文件 20 MiB 上限分别生效 |
 | `KOKORO_PUBLIC_STATUS_ENDPOINTS` | `true` | 是否公开 `/v1/models`、`/v1/models/current`、`/v1/audio/voices` 和页面模型目录 bootstrap；设为 false 后目录接口需要 Bearer Token，`/health` 仅返回最小健康信息 |

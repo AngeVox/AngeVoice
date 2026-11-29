@@ -41,7 +41,7 @@ ANGEVOICE_API_KEY_FILE=/app/credentials/.angevoice-api-key
 
 ## 浏览器会话与来源
 
-Studio 通过签名的 HttpOnly、SameSite=Lax Cookie 记住 API Key 访问，HTTPS 下使用 Secure。JavaScript 不持久化原始 key；轮换 key 后旧会话失效。浏览器自动 Cookie/Basic 写请求以及 Cookie WebSocket 校验 Origin，并兼顾 Referer/Fetch Metadata。只有同源或明确配置的精确 CORS 来源允许自动凭据；通配符不授权它们。
+Studio 通过签名的 HttpOnly、SameSite=Lax Cookie 记住 API Key 访问，HTTPS 下使用 Secure。JavaScript 不持久化原始 key；轮换 key 后旧会话失效。浏览器自动 Cookie/Basic 写请求以及 Cookie WebSocket 校验 Origin，并兼顾 Referer/Fetch Metadata。同源请求可用。反代外部来源通过后台「配置 → 运行配置 → 安全访问」的「浏览器允许来源 / 反代外部地址」配置，也可设置 `KOKORO_BROWSER_ALLOWED_ORIGINS`。多个准确的 `scheme://host[:port]` 用英文逗号分隔，不含路径、凭据或通配符。保存后单进程立即生效并持久化；多进程部署需重启全部 worker 同步配置。显式设置后独立于 CORS；留空时兼容原精确 CORS 来源。遇到 `browser_origin_forbidden` 时先核对浏览器来源和反代设置。
 
 普通业务 API 的有效显式 Bearer/token 客户端保持兼容，管理 API 仍使用 Basic。无浏览器线索的旧客户端仍可调用，因此来源检查不是身份验证的替代品，也不能阻止持有凭据的客户端。生产反向代理的受信范围、外部协议和 Host 必须配置正确，不应无条件信任转发头。
 

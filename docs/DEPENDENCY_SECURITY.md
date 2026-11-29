@@ -1,6 +1,23 @@
 # 依赖安全基线
 
-下表描述 2.7.0 与 2.7.1 保持相同的源码依赖配置。已部署镜像不会随源码变化自动更新；请核对镜像摘要与实装版本。公告持续变化，固定版本和一次扫描均不能保证没有漏洞。
+## 当前源码依赖基线（未发布）
+
+源码支持 Python 3.11–3.13，三种镜像构建默认使用 3.12.16。Python 3.10 已结束上游支持。标准 GPU 使用 CUDA 12.6 / Torch 2.13.0，legacy GPU 使用 CUDA 11.8 / Torch 2.6.0。Tesla P4 优先使用已通过真机验证的标准 GPU 组合。
+
+统一约束：filelock 4.2.1、setuptools 84.1.0、certifi 2026.10.18、opentelemetry-api 1.45.2、NumPy 2.2.6、Safetensors 0.6.2。测试锁保持哈希校验；Torch CPU 索引缺少的 filelock / setuptools 使用明确的 PyPI wheel URL 与哈希，不更换 Torch 索引。
+
+PyPI 上的 Kokoro/Misaki 0.9.4 声明 Python `<3.13`。三个受支持的 Python 版本使用同一组具备 3.13 支持的上游提交，通过提交 ID 和归档 SHA256 固定来源。
+
+- [Kokoro dfb907a](https://github.com/hexgrad/kokoro/commit/dfb907a02bba8152ca444717ca5d78747ccb4bec)
+- [Misaki fba1236](https://github.com/hexgrad/misaki/commit/fba1236595f2d2bf21d414ba6e57d25256afada3)
+
+Python 3.13 的 ZipVoice extra 安装 `audioop-lts`，补齐从标准库移除的 audioop。该依赖组合的验证覆盖 Linux 三个 Python 版本的 CPU 三模型 HTTP/WS、Python 3.12.16 的 Tesla P4 标准 GPU 三模型，以及隔离 HTTPS/WSS。Windows 三个 Python 版本完成了 Kokoro 合成；ARM64、全音色及长期负载仍需验证。
+
+修复依据：[filelock](https://github.com/tox-dev/filelock/releases/tag/4.2.1)、[setuptools](https://github.com/advisories/GHSA-xmj3-9gf7-h52w)、[certifi](https://github.com/advisories/GHSA-6q48-6c7w-9gw2)、[OpenTelemetry API](https://github.com/advisories/GHSA-mf5v-w3w3-f6cg)、[Python 生命周期](https://devguide.python.org/versions/)。上述修复不代表 legacy Torch 或系统库的历史告警已全部消除。
+
+## v2.7.0–v2.7.1 已发布依赖基线
+
+下表是 v2.7.0 和 v2.7.1 使用的依赖配置。请通过镜像摘要和实装版本核对部署是否包含后续安全更新。
 
 | 构建画像 | Torch / TorchAudio | CUDA | TorchCodec | Transformers |
 | --- | --- | --- | --- | --- |

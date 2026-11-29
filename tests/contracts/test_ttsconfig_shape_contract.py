@@ -140,7 +140,18 @@ def _runtime_shape(model_dir: Path) -> dict[str, Any]:
 
 
 def test_ttsconfig_shape_matches_checked_in_2_6_7_snapshot(tmp_path) -> None:
-    assert _runtime_shape(tmp_path / "model") == SNAPSHOT
+    current = _runtime_shape(tmp_path / "model")
+    assert current["fields"][-1] == {
+        "name": "browser_allowed_origins", "annotation": "str", "init": True,
+        "repr": True, "compare": True, "default_kind": "value", "default": "",
+        "kw_only": False,
+    }
+    # The additive field is appended so existing positional parameters stay stable.
+    assert current["constructor_parameters"][-1] == "browser_allowed_origins"
+    current["fields"] = current["fields"][:-1]
+    current["constructor_parameters"] = current["constructor_parameters"][:-1]
+    current["field_count"] -= 1
+    assert current == SNAPSHOT
     assert SNAPSHOT["field_count"] == 179
     assert SNAPSHOT["model_dir_factory"] == {
         "kind": "named_function",

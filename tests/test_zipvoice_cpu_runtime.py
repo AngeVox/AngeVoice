@@ -585,6 +585,41 @@ def test_zipvoice_reference_preview_route_returns_pcm16_wav(tmp_path):
         manager.stop_idle_timer()
 
 
+@pytest.mark.parametrize("voice_params", [{}, {"voice": ""}])
+def test_zipvoice_temporary_reference_route_accepts_omitted_or_empty_voice(tmp_path, monkeypatch, voice_params):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from kokoro_tts.routes.audio import create_audio_router
+
+    cfg = _cfg(tmp_path)
+    manager = EngineManager(cfg)
+    state = ServiceState(cfg, model_manager=manager)
+
+    async def verify():
+        return True
+
+    async def respond(request):
+        assert request.voice == ""
+        assert Path(request.condition.prompt_audio_path).is_file()
+        assert request.condition.prompt_text
+        return _float_wav_bytes(), "audio/wav"
+
+    monkeypatch.setattr(state.synthesis, "response_threaded", respond)
+    app = FastAPI()
+    app.include_router(create_audio_router(state, verify))
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/tts",
+                data={"model": "zipvoice", "text": "你好世界", "prompt_text": "参考文本", **voice_params},
+                files={"prompt_audio": ("reference.wav", _float_wav_bytes(), "audio/wav")},
+            )
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"] == "audio/wav"
+    finally:
+        manager.stop_idle_timer()
+
+
 def test_zipvoice_saved_profile_route_persists_and_serves_pcm16_reference(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

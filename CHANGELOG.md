@@ -1,4 +1,13 @@
-## [2.7.1] - Unreleased
+## Unreleased
+
+- 支持在「配置 → 运行配置 → 安全访问」添加精确的浏览器外部来源，修复 HTTPS 反代改写 Host 时 Cookie/Basic 写请求和 Cookie WebSocket 的误拒绝。来源拒绝提供本地化错误提示。
+- 将生产依赖约束与测试锁的 filelock 升至 4.2.1，处理 Dependabot #31–38。
+- 同步修复 certifi、setuptools 与 OpenTelemetry API 的新增安全公告；固定包含上游 Python 3.13 支持的 Kokoro/Misaki 0.9.4 提交和归档 SHA256，统一 NumPy 2.2.6 与 Safetensors 0.6.2。
+- Python 兼容目标调整为 3.11–3.13，镜像使用 3.12.16；保留 CUDA 12.6 标准 GPU 与 CUDA 11.8 legacy 工具链，补齐 Python 3.13 的音素化 wheel 和测试 NumPy 组合。
+- Admin 分别刷新服务状态和运行配置。失败时保留上一次成功数据及时间，切换分组、刷新或切换语言时保留配置草稿。
+- 添加 `/livez` 供新版容器探活，`/health` 继续报告模型状态。HTTP 和 WebSocket 共用正文、参考文本与模型参数的准备逻辑。
+
+## [2.7.1] - 2026-10-17
 
 - 修复模型加载期间状态、页面、Base64音频元数据、合法WebSocket首包及后台管理操作同步等待生命周期锁，拖住事件循环的问题。
 - 后台配置写入、Profile应用和运行配置清除保持串行执行；配置重建复用同一流程，保留忙碌模型和原返回字段。

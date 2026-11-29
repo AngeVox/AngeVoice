@@ -447,6 +447,7 @@ def test_protocol_message_matrix_terminal_partial_and_error_routing() -> None:
         "studio.stream.completed",
         "studio.stream.invalid_message",
         "studio.stream.closed_partial",
+        "studio.stream.closed_empty",
     ):
         assert key in keys
     assert result["serverErrors"] == [{"type": "segment_error", "message": "raw"}]

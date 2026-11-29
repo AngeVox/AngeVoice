@@ -12,6 +12,7 @@ AngeVoice integrates upstream models, runtime source and dependencies. Matching 
 - Default model: `hexgrad/Kokoro-82M-v1.1-zh`
 - Upstream license: Apache License 2.0, as declared by the upstream model card
 - Role: default Chinese TTS engine/model integration
+- Runtime source: Kokoro 0.9.4 at `dfb907a02bba8152ca444717ca5d78747ccb4bec` and Misaki 0.9.4 at `fba1236595f2d2bf21d414ba6e57d25256afada3`, the upstream Python 3.13 support commits. Source archives are SHA256-pinned in the dependency manifest and constraints; model asset revisions remain independently verified.
 
 ### MOSS-TTS-Nano / OpenMOSS
 

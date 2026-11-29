@@ -534,6 +534,8 @@ class TestAdminPersistenceFirstPreparation:
             expected.add(
                 "model_dump" if owner == "apply_config_patch" else "profile_values"
             )
+            if owner == "apply_config_profile":
+                expected.add("HTTPException")
             assert _call_names(node) == expected
 
     def test_current_admin_mutation_surface_does_not_mutate_cfg_shared_collections(

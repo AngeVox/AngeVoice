@@ -226,7 +226,7 @@ async def _parse_form_tts_parameters(request: Request, state: ServiceState, requ
                 raise
         return {
             "text": form.get("text"),
-            "voice": form.get("voice", cfg.default_voice),
+            "voice": form.get("voice", "" if upload_model == "zipvoice" else cfg.default_voice),
             "speed": form.get("speed", cfg.default_speed),
             "fmt": form.get("response_format", form.get("format", "wav")),
             "response_encoding": form.get("response_encoding", form.get("encoding", "binary")),

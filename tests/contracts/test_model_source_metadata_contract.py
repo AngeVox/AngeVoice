@@ -100,7 +100,7 @@ def test_ttsconfig_default_consumes_metadata_without_changing_shape() -> None:
     assert MODEL_SOURCE_METADATA.default == _ttsconfig_default("model_source")
     fields = list(dataclasses.fields(TTSConfig))
     model_source = next(field for field in fields if field.name == "model_source")
-    assert len(fields) == 179
+    assert len(fields) == 180
     assert model_source.type is str
     assert model_source.default == "auto"
 

@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import inspect
 import logging
-from dataclasses import replace
 from typing import Any, Callable, Iterator, TYPE_CHECKING
 
-from fastapi import HTTPException
-
-from ..contracts import CancellationContext, GenerationParameters, StreamingRequest, StreamingResult
-from ..text.frontend import cfg_with_tn_engine
-from ..validation import prepare_text_for_synthesis, validate_model_speed
+from ..contracts import CancellationContext, StreamingRequest, StreamingResult
+from ..validation import validate_model_speed
+from .request_preparation import RequestPreparation, adapter_kwargs
 
 if TYPE_CHECKING:
     from ..service_state import ServiceState
@@ -55,63 +51,33 @@ class StreamingService:
         text_normalization: str | None = None,
         request_id: str = "",
     ) -> StreamingRequest:
-        model = self.state.model_manager.normalize_model_id(model_id)
-        try:
-            text_cfg = cfg_with_tn_engine(self.cfg, text_normalization)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        condition = self.state.voice_profiles.resolve_condition(
-            model,
+        preparation = RequestPreparation(self.state, model_id, text_normalization, request_id)
+        condition = preparation.resolve_condition(
             voice,
             prompt_audio_path=prompt_audio_path,
             prompt_audio_id=prompt_audio_id,
             prompt_text=prompt_text,
         )
-        clean_text = prepare_text_for_synthesis(text, text_cfg, model_id=model, field_name="text", request_id=request_id)
-        if model == "zipvoice" and condition.prompt_text:
-            condition = replace(
-                condition,
-                prompt_text=prepare_text_for_synthesis(
-                    condition.prompt_text, text_cfg, model_id=model, field_name="prompt_text", request_id=request_id
-                ),
-            )
+        clean_text = preparation.text(text)
+        condition = preparation.prepare_condition(condition)
         return StreamingRequest(
             text=clean_text,
-            model_id=model,
+            model_id=preparation.model_id,
             voice=str(voice or ""),
-            speed=validate_model_speed(model, speed),
+            speed=validate_model_speed(preparation.model_id, speed),
             audio_format=str(audio_format or self.cfg.stream_format),
             binary=bool(binary),
             condition=condition,
-            generation=GenerationParameters(self.state.parameter_schema.parse(model, parameter_source, supplied=engine_params)),
+            generation=preparation.generation(parameter_source, engine_params),
             request_id=request_id,
         )
-
-    @staticmethod
-    def _supported_kwargs(method, candidates: dict[str, Any]) -> dict[str, Any]:
-        try:
-            parameters = inspect.signature(method).parameters
-        except (TypeError, ValueError):
-            return {}
-        accepts_any = any(item.kind == inspect.Parameter.VAR_KEYWORD for item in parameters.values())
-        return {key: value for key, value in candidates.items() if accepts_any or key in parameters}
 
     def iter_frames(self, request: StreamingRequest, *, cancel_check: Callable[[], bool] | None = None) -> Iterator[dict[str, Any]]:
         cancellation = CancellationContext(request.request_id, cancel_check)
         with self.state.model_manager.borrow(request.model_id) as engine:
-            candidates: dict[str, Any] = request.generation.as_dict()
-            # build_request() has already applied the request-selected generic TN.
-            candidates["text_prepared"] = True
-            if request.condition.prompt_audio_path:
-                candidates["prompt_audio_path"] = request.condition.prompt_audio_path
-            if request.condition.prompt_text:
-                candidates["prompt_text"] = request.condition.prompt_text
-            if cancel_check is not None:
-                candidates["cancel_check"] = cancellation.cancelled
-            if request.model_id == "zipvoice":
-                if request.condition.prompt_text:
-                    candidates["prompt_text_prepared"] = True
-            kwargs = self._supported_kwargs(engine.synthesize_stream, candidates)
+            kwargs = adapter_kwargs(
+                engine.synthesize_stream, request, cancel_check=cancellation.cancelled if cancel_check is not None else None
+            )
             saw_terminal_frame = False
             engine_iterator = iter(
                 engine.synthesize_stream(request.text, request.voice, request.speed, request.audio_format, **kwargs)

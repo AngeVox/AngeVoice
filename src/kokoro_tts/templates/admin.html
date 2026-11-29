@@ -13,31 +13,41 @@
   <link rel="stylesheet" href="{{ asset_url('app.css') }}" />
   <link rel="stylesheet" href="{{ asset_url('admin.css') }}" />
 </head>
-<body>
+<body class="admin-page">
   <main class="app-shell admin-shell">
     <header class="topbar admin-topbar">
       <a class="brand-mark brand-wordmark admin-brand" href="/" aria-label="AngeVoice Studio">
         <span class="name-ange">Ange</span><span class="name-voice">Voice</span>
       </a>
       <div class="brand-copy">
-        <p class="eyebrow">Admin</p>
         <h1 data-i18n="header.console">管理控制台</h1>
       </div>
       <div class="topbar-actions">
-        <a class="ghost-button small" href="/">Studio</a>
-        <a class="ghost-button small" href="/api-docs">API</a>
+        <a class="ghost-button small topbar-link" href="/">Studio</a>
+        <a class="ghost-button small topbar-link" href="/api-docs" data-i18n="top.api">API 文档</a>
+        <details class="locale-menu" data-locale-menu>
+          <summary class="ghost-button small" data-i18n-title="top.language"><span data-current-locale>简体中文</span></summary>
+          <div class="locale-options">
+            <button type="button" data-locale-choice="zh-CN" data-i18n="language.zh">简体中文</button>
+            <button type="button" data-locale-choice="en" data-i18n="language.en">English</button>
+          </div>
+        </details>
         <button class="ghost-button small" id="refresh-btn" data-i18n="action.refresh" type="button">刷新</button>
       </div>
     </header>
+    <div class="admin-refresh-state" role="status" aria-atomic="true">
+      <span id="status-refresh-state"></span>
+      <span id="config-refresh-state"></span>
+    </div>
 
-    <section class="admin-nav">
-      <button class="admin-nav-btn active" data-admin-tab="overview" data-i18n="nav.overview" type="button">概览</button>
-      <button class="admin-nav-btn" data-admin-tab="models" data-i18n="nav.models" type="button">模型</button>
-      <button class="admin-nav-btn" data-admin-tab="config" data-i18n="nav.config" type="button">配置</button>
-      <button class="admin-nav-btn" data-admin-tab="security" data-i18n="nav.security" type="button">安全</button>
-      <button class="admin-nav-btn" data-admin-tab="api" data-i18n="nav.api" type="button">API/诊断</button>
-    </section>
-    <section class="admin-subnav" id="admin-subnav"></section>
+    <nav class="admin-nav" data-i18n-aria-label="nav.primary_aria" aria-label="管理后台导航">
+      <button class="admin-nav-btn active" aria-pressed="true" data-admin-tab="overview" data-i18n="nav.overview" type="button">概览</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="models" data-i18n="nav.models" type="button">模型</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="config" data-i18n="nav.config" type="button">配置</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="security" data-i18n="nav.security" type="button">安全</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="api" data-i18n="nav.api" type="button">API/诊断</button>
+    </nav>
+    <nav class="admin-subnav" id="admin-subnav" data-i18n-aria-label="nav.secondary_aria" aria-label="当前栏目导航"></nav>
     <section class="admin-layout">
       <article class="panel admin-panel overview-panel" data-admin-panel="overview">
         <div class="section-head compact">
@@ -84,7 +94,7 @@
           </div>
           <div class="button-row">
             <button class="secondary-button" id="reset-runtime-config-btn" data-i18n="action.reset_runtime_config" type="button">清除持久化</button>
-            <button class="primary-button" id="save-config-btn" data-i18n="action.save_config" type="button">保存配置</button>
+            <button class="primary-button" id="save-config-btn" data-config-save data-i18n="action.save_config" type="button">保存配置</button>
           </div>
         </div>
         <div class="runtime-config-note" id="runtime-config-note">配置来源检查中...</div>
@@ -110,22 +120,16 @@
             <p class="eyebrow" data-i18n="section.dictionary.eyebrow">文本预处理</p>
             <h2 data-i18n="section.dictionary.title">文本与词典</h2>
           </div>
+          <button class="primary-button" id="save-text-config-btn" data-config-save data-i18n="action.save_config" type="button">保存配置</button>
         </div>
         <div class="dictionary-admin-summary">
           <div>
-            <b data-i18n="section.dictionary.phase">当前阶段：实验性文本处理</b>
-            <span data-i18n="section.dictionary.description">默认策略可在这里持久化；Studio 前台仍可按单次合成覆盖。用户词典、品牌改写和多音字词库管理尚未默认启用。</span>
+            <b data-i18n="section.dictionary.phase">默认文本设置</b>
+            <span data-i18n="section.dictionary.description">Studio 可为单次合成覆盖这些默认项。当前版本已内置发音规则，暂未开放自定义词典编辑。</span>
           </div>
           <a class="ghost-button small" href="/" data-i18n="action.open_studio">前往 Studio</a>
         </div>
         <div class="config-form" id="text-config-form"></div>
-        <div class="dictionary-table">
-          <div class="dictionary-table-head">
-            <b data-i18n="section.dictionary.pagination">词典分页</b>
-            <span data-i18n="section.dictionary.placeholder">预留管理面板</span>
-          </div>
-          <p class="empty-state" data-i18n="section.dictionary.empty">当前 recovery 线未启用用户词典。后续接入时应独立分页、独立开关，并继续保持 Kokoro / MOSS / ZipVoice 隔离。</p>
-        </div>
       </article>
 
       <article class="panel admin-panel security-panel" data-admin-panel="security" data-admin-subpanel="security.auth">
@@ -172,7 +176,6 @@
       <article class="panel admin-panel diagnostics-panel" data-admin-panel="api" data-admin-subpanel="api.diagnostics">
         <div class="section-head compact">
           <div>
-            <p class="eyebrow" data-i18n="section.diagnostics.eyebrow">Diagnostics</p>
             <h2 data-i18n="section.diagnostics.title">诊断</h2>
           </div>
           <div class="button-row">
@@ -180,17 +183,28 @@
             <button class="ghost-button small" id="export-env-btn" data-i18n="action.export_env" type="button">导出 ENV</button>
           </div>
         </div>
-        <div class="quality-grid" id="quality-grid"></div>
-        <div class="request-list" id="request-list"></div>
+        <div class="diagnostic-grid">
+          <section class="diagnostic-card">
+            <h3 data-i18n="section.diagnostics.resources">显存</h3>
+            <dl class="quality-grid" id="vram-grid"></dl>
+          </section>
+          <section class="diagnostic-card">
+            <h3 data-i18n="section.diagnostics.audio">最近一次音频质量</h3>
+            <dl class="quality-grid" id="quality-grid"></dl>
+          </section>
+        </div>
+        <section class="diagnostic-card diagnostic-requests">
+          <h3 data-i18n="section.diagnostics.requests">最近请求</h3>
+          <div class="request-list" id="request-list"></div>
+        </section>
         <details class="admin-details">
-          <summary>ENV Patch</summary>
-          <textarea id="env-patch" class="admin-textarea" spellcheck="false" readonly></textarea>
+          <summary id="env-patch-label" data-i18n="section.diagnostics.env_patch">ENV 配置片段</summary>
+          <textarea id="env-patch" class="admin-textarea" aria-labelledby="env-patch-label" spellcheck="false" readonly></textarea>
         </details>
       </article>
       <article class="panel admin-panel diagnostics-panel" data-admin-panel="api" data-admin-subpanel="api.raw">
         <div class="section-head compact">
           <div>
-            <p class="eyebrow">Raw State</p>
             <h2 data-i18n="section.raw_state.title">原始状态 JSON</h2>
           </div>
         </div>

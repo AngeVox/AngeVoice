@@ -313,6 +313,8 @@ class TTSConfig:
     restart_after_idle_unload_cooldown_seconds: float = 1800.0
     restart_after_idle_unload_exit_code: int = 75
 
+    browser_allowed_origins: str = ""
+
     @property
     def model_path(self) -> str:
         return str(self.model_dir)

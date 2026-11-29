@@ -247,17 +247,28 @@ export function qualityHtml(data, copy) {
   const currentModel = (data.models || []).find(model => model.current) || {};
   const quality = currentModel.last_output_quality || {};
   const vram = currentModel.vram || {};
-  const items = [
-    [copy.vramRemaining, vram.free_mb != null ? `${vram.free_mb}/${vram.total_mb || '-'} MB` : '-'],
-    [copy.vramMode, currentModel.low_vram_mode ? copy.lowVramProtection : (currentModel.full_decode_disabled ? copy.decodeProtection : copy.normal)],
-    [copy.longSilence, quality.long_silence_count ?? '-'],
-    [copy.maxSilence, quality.max_silence_ms != null ? `${quality.max_silence_ms}ms` : '-'],
-    [copy.silenceRatio, quality.silence_ratio != null ? `${(Number(quality.silence_ratio) * 100).toFixed(1)}%` : '-'],
-    [copy.clipping, quality.clip_ratio != null ? `${(Number(quality.clip_ratio) * 100).toFixed(3)}%` : '-'],
-    [copy.repairedImpulses, quality.repaired_impulses ?? '-'],
-    [copy.peak, quality.max_abs_after ?? '-'],
-  ];
-  return items.map(([key, value]) => `<div><span>${escapeHtml(key)}</span><b>${escapeHtml(value)}</b></div>`).join('');
+  const measured = vram.available !== false && vram.free_mb != null;
+  const total = vram.total_mb == null ? '' : ` / ${vram.total_mb}`;
+  let mode = null;
+  if (currentModel.low_vram_mode) mode = copy.lowVramProtection;
+  else if (currentModel.full_decode_disabled) mode = copy.decodeProtection;
+  else if (measured && currentModel.low_vram_mode === false) mode = copy.normal;
+
+  const metrics = items => items.map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd${value == null ? ' class="unavailable"' : ''}>${escapeHtml(value ?? copy.notMeasured)}</dd></div>`).join('');
+  return frozen({
+    vram: metrics([
+      [copy.vramRemaining, measured ? `${vram.free_mb}${total} MB` : null],
+      [copy.vramMode, mode],
+    ]),
+    audio: metrics([
+      [copy.longSilence, quality.long_silence_count],
+      [copy.maxSilence, quality.max_silence_ms != null ? `${quality.max_silence_ms} ms` : null],
+      [copy.silenceRatio, quality.silence_ratio != null ? `${(Number(quality.silence_ratio) * 100).toFixed(1)}%` : null],
+      [copy.clipping, quality.clip_ratio != null ? `${(Number(quality.clip_ratio) * 100).toFixed(3)}%` : null],
+      [copy.repairedImpulses, quality.repaired_impulses],
+      [copy.peak, quality.max_abs_after],
+    ]),
+  });
 }
 
 export function requestsHtml(data, copy) {
@@ -269,7 +280,7 @@ export function requestsHtml(data, copy) {
     return `<article class="request-item">
       <b>${escapeHtml(request.model || '-')} · ${escapeHtml(request.voice || '-')}</b>
       <span>${escapeHtml(label || '-')}</span>
-      <small>${escapeHtml(request.chars || 0)} ${escapeHtml(copy.characters)} · ${escapeHtml(request.elapsed_seconds || '-')}s</small>
+      <small>${escapeHtml(request.chars || 0)} ${escapeHtml(copy.characters)} · ${request.elapsed_seconds == null ? escapeHtml(copy.notMeasured) : `${escapeHtml(request.elapsed_seconds)} s`}</small>
     </article>`;
   }).join('') || `<p class="empty-state">${escapeHtml(copy.emptyRequests)}</p>`;
 }
