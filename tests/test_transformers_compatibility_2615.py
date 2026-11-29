@@ -127,17 +127,17 @@ def test_packaging_security_baseline_has_one_profile_pin_and_no_obsolete_runtime
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     builder = next(Requirement(spec) for spec in project["build-system"]["requires"]
                    if Requirement(spec).name == "setuptools")
-    assert builder.specifier.contains("83.0.0")
+    assert builder.specifier.contains("84.1.0")
     assert not builder.specifier.contains("80.9.0")
     for dependencies in project["project"]["optional-dependencies"].values():
         assert all(Requirement(spec).name != "setuptools" for spec in dependencies)
     for profile, path in zip(("cpu", "gpu", "legacy-gpu"), CONSTRAINT_FILES):
         tools = [line for line in path.read_text(encoding="utf-8").splitlines()
                  if line.startswith("setuptools")]
-        assert tools == ["setuptools==83.0.0"]
+        assert tools == ["setuptools==84.1.0"]
         dockerfile = (REPO_ROOT / "docker" / profile / "Dockerfile").read_text(encoding="utf-8")
         assert "setuptools<81" not in dockerfile and "setuptools==80.9.0" not in dockerfile
-        assert "assert version('setuptools') == '83.0.0'" in dockerfile
+        assert "assert version('setuptools') == '84.1.0'" in dockerfile
 
 
 def test_transformers_upgrade_preserves_disallowed_runtime_pins():
@@ -148,20 +148,20 @@ def test_transformers_upgrade_preserves_disallowed_runtime_pins():
             line for line in lines if line.startswith(("transformers", "tokenizers", "huggingface_hub"))
         ).lower()
         assert "torch==" not in source
-        assert "kokoro==0.8.2" in source
-        assert "misaki==0.8.2" in source
+        assert "kokoro @ https://github.com/hexgrad/kokoro/archive/dfb907a02bba8152ca444717ca5d78747ccb4bec.zip#sha256=" in source
+        assert "misaki @ https://github.com/hexgrad/misaki/archive/fba1236595f2d2bf21d414ba6e57d25256afada3.zip#sha256=" in source
         assert "rc" not in manifest_lines
         assert "latest" not in manifest_lines
 
 
 def test_lightweight_test_input_matches_kokoro_numpy_runtime():
     test_input = (REPO_ROOT / "requirements" / "test.in").read_text(encoding="utf-8")
-    assert "numpy==1.26.4" in test_input.splitlines()
+    assert "numpy==2.2.6" in test_input.splitlines()
 
 
 def test_lightweight_test_lock_matches_kokoro_numpy_runtime():
     numpy_versions = _locked_packages().get("numpy", set())
-    assert numpy_versions == {"1.26.4"}
+    assert numpy_versions == {"2.2.6"}
 
 
 def test_hub_snapshot_download_call_does_not_pass_removed_symlink_option():

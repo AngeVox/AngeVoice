@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .config_api_key import AUTO_API_KEY_SENTINELS, load_or_generate_api_key
+from .browser_origins import normalize_browser_origins
 from .config_env_domain import (
     BATCH_INT_DECLARATIONS,
     CACHE_INT_DECLARATIONS,
@@ -334,6 +335,8 @@ def _apply_security_env(config) -> None:
         config.api_key_auto_generated = True
     if os.environ.get("KOKORO_CORS_ORIGINS"):
         config.cors_origins = [o.strip() for o in os.environ["KOKORO_CORS_ORIGINS"].split(",") if o.strip()]
+    if "KOKORO_BROWSER_ALLOWED_ORIGINS" in os.environ:
+        config.browser_allowed_origins = normalize_browser_origins(os.environ["KOKORO_BROWSER_ALLOWED_ORIGINS"])
 
 
 def _apply_model_env(config) -> None:

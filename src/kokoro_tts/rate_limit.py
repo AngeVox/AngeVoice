@@ -109,7 +109,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._trust_proxy_headers = bool(trust_proxy_headers)
 
     async def dispatch(self, request: Request, call_next):  # noqa: ANN201
-        if _is_static_asset_request(request):
+        if _is_static_asset_request(request) or _is_liveness_probe(request):
             return await call_next(request)
         client_key = _extract_client_key(request, trust_proxy_headers=self._trust_proxy_headers)
         bucket = self._registry.get_bucket(client_key)
@@ -134,6 +134,10 @@ def _is_static_asset_request(request: Request) -> bool:
     return request.method in {"GET", "HEAD"} and (
         request.url.path == "/static" or request.url.path.startswith("/static/")
     )
+
+
+def _is_liveness_probe(request: Request) -> bool:
+    return request.method == "GET" and request.url.path == "/livez"
 
 
 class _NonBlockingConcurrencyGate:
@@ -172,6 +176,8 @@ class GlobalQueueMiddleware(BaseHTTPMiddleware):
         self._gate = _NonBlockingConcurrencyGate(max_concurrent)
 
     async def dispatch(self, request: Request, call_next):  # noqa: ANN201
+        if _is_liveness_probe(request):
+            return await call_next(request)
         if not await self._gate.acquire_nowait():
             logger.warning(
                 "Global queue full (%d/%d)",

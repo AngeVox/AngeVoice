@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from kokoro_tts.config import TTSConfig
@@ -53,6 +57,7 @@ def test_2615_status_route_surface_is_stable_and_starlette_router_safe(tmp_path)
         "/": {("GET", "index")},
         "/api-docs": {("GET", "api_docs")},
         "/health": {("GET", "health")},
+        "/livez": {("GET", "liveness")},
         "/v1/audio/voices": {("GET", "list_voices")},
         "/v1/tts/capabilities": {("GET", "tts_capabilities")},
         "/v1/models": {("GET", "list_models")},
@@ -94,6 +99,46 @@ def test_2615_status_auth_boundary_distinguishes_public_read_from_control(tmp_pa
     assert client.get("/v1/models", headers=api_headers).status_code == 200
     assert client.post("/v1/models/switch", headers=api_headers, json={"model": "kokoro"}).status_code == 200
     assert client.post("/v1/diagnostics/resources/release", headers=api_headers).status_code == 401
+
+
+def test_liveness_returns_while_model_lifecycle_lock_is_held():
+    app = create_app(config=TTSConfig(model_source="offline"), engine=_fake_engine())
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as thread:
+        with app.state.angevoice.model_manager._lock:
+            response = thread.submit(client.get, "/livez").result(timeout=3)
+        assert response.status_code == 200
+        assert response.text == "ok"
+        assert response.headers["Cache-Control"] == "no-store"
+        health = client.get("/health").json()
+        assert health["current_model"] == health["model"]["id"]
+        assert health["model"] == next(model for model in health["models"] if model["current"])
+
+
+@pytest.mark.asyncio
+async def test_liveness_is_independent_of_request_queue_and_rate_limit():
+    cfg = TTSConfig(model_source="offline", max_queue_length=1, rate_limit_qps=0.01, rate_limit_burst=1)
+    app = create_app(config=cfg, engine=_fake_engine())
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    @app.get("/held-request")
+    async def held_request():
+        started.set()
+        await finish.wait()
+        return {"ok": True}
+
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        held = asyncio.create_task(client.get("/held-request"))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            assert (await client.get("/health")).json()["error"] == "queue_full"
+            assert (await client.get("/livez")).text == "ok"
+        finally:
+            finish.set()
+            await held
+        assert (await client.get("/health")).json()["error"] == "rate_limit_exceeded"
+        assert (await client.get("/livez")).text == "ok"
 
 
 def test_2615_status_parts_do_not_depend_on_status_facade():

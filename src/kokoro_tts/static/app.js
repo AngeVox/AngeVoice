@@ -199,7 +199,11 @@ async function createApiSession(token) {
 }
 
 async function clearApiSession() {
-  await fetch('/v1/auth/session', { method: 'DELETE', credentials: 'same-origin' });
+  const response = await fetch('/v1/auth/session', { method: 'DELETE', credentials: 'same-origin' });
+  if (response.ok) return;
+  const failure = await readError(response);
+  if (failure.code === 'browser_origin_forbidden') throw presentationError(failure);
+  throw new Error();
 }
 
 function setHealth(kind, label) {
@@ -296,6 +300,8 @@ function localizeTransientCopy() {
 }
 
 const USER_ERROR_MESSAGES = {
+  browser_origin_forbidden: descriptor('studio.error.browser_origin_forbidden'),
+  invalid_api_key: descriptor('studio.error.api_key_invalid'),
   NO_SYNTHESIZABLE_TEXT: descriptor('studio.error.no_synthesizable_text'),
   FFMPEG_DISABLED: descriptor('studio.error.ffmpeg_disabled'),
   FFMPEG_UNAVAILABLE: descriptor('studio.error.ffmpeg_unavailable'),
@@ -1561,16 +1567,17 @@ function bindEvents() {
     }
   });
   els.clearTokenBtn.addEventListener('click', async () => {
+    try {
+      await clearApiSession();
+    } catch (error) {
+      showErrorPresentation(error?.presentation || localErrorPresentation(descriptor('studio.error.session_remove_failed')));
+      return;
+    }
     state.token = '';
     state.authRejected = false;
     state.hasCookieSession = false;
     els.tokenInput.value = '';
     localStorage.removeItem('angevoice.apiToken.v1');
-    try {
-      await clearApiSession();
-    } catch (_) {
-      // Local state should still be cleared even if the server is unavailable.
-    }
     setTranslatedProgress('studio.session.removed');
     refreshServiceState();
   });

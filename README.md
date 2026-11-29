@@ -5,7 +5,7 @@
 [English](README_EN.md) | 中文 | [文档目录](docs/README.md)
 
 [![CI](https://github.com/AngeVox/AngeVoice/actions/workflows/ci.yml/badge.svg)](https://github.com/AngeVox/AngeVoice/actions/workflows/ci.yml)
-[![Python 3.10–3.12](https://img.shields.io/badge/python-3.10--3.12-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11–3.13](https://img.shields.io/badge/python-3.11--3.13-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 
 2.7.1 的升级条件和行为变化见 [发布说明](docs/RELEASE_NOTES_2.7.1.md)。[依赖安全基线](docs/DEPENDENCY_SECURITY.md)说明旧 GPU 告警和硬件验证范围。
@@ -49,6 +49,8 @@ docker compose up -d
 
 Docker 默认 `KOKORO_API_KEY=auto`。从管理后台获取 key，或读取安装目录的 `credentials/.angevoice-api-key`，在 Studio 设置中输入。Studio 使用 HttpOnly 签名 Cookie 记住访问，刷新或重新打开无需重新填写有效 key；原始 key 不存入 localStorage。轮换 key 后旧会话失效。
 
+反代会重写后端 Host 时，在后台「配置 → 运行配置 → 安全访问」添加浏览器看到的外部 HTTPS 来源，例如 `https://voice.example.com`。也可通过 `KOKORO_BROWSER_ALLOWED_ORIGINS` 设置。具体步骤见 [HTTPS 反代排查](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403)。
+
 升级或切换画像保留 **models、prompts、outputs、credentials、config、logs**。不要把真实凭据写入公开 ENV、日志或截图；不要加载不可信 `.pt`/checkpoint。旧 GPU 依赖仍有已知告警，详见 [安全说明](docs/SECURITY.md)。
 
 ## 模型与能力
@@ -83,7 +85,7 @@ curl -X POST "$BASE_URL/v1/audio/speech" \
   --output output.wav
 ```
 
-`/health` 的 `ok` 和 `idle` 都可服务；`idle` 包括未预载或空闲卸载状态。HTTP 200 不证明模型常驻。镜像每 30 秒检查 `/health`，启动宽限为 300 秒。
+`/health` 报告模型状态，`ok` 和 `idle` 均可服务，`idle` 包括未预载和空闲卸载。从当前源码构建的镜像每 30 秒通过 `/livez` 检查 HTTP 进程，启动宽限为 300 秒。已发布的 `v2.7.1` 镜像仍使用 `/health`。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -99,7 +101,7 @@ ZipVoice 临时克隆须提供与录音对应的 `prompt_text`。MP3、OGG Opus�
 
 小智适配器、安装脚本和智控台数据库预设位于 [xiaozhi](xiaozhi/README.md)。新增挂载需重建 server 容器；带智控台时不要混写本地 TTS 配置。ZipVoice 参考录音需同时配置实际朗读文本。
 
-开发环境支持 Python 3.10–3.12。发行包名为 `angevoice`，Python import 包名仍为 `kokoro_tts`，CLI 同时支持 `angevoice` 和 `kokoro-tts`。安装、测试锁与质量门禁见 [测试指南](docs/TESTING.md)；职责和新模型接入分别见 [架构说明](docs/ARCHITECTURE.md)、[Adapter 指南](docs/NEW_MODEL_ADAPTER_GUIDE.md)。
+开发环境支持 Python 3.11–3.13。发行包名为 `angevoice`，Python import 包名仍为 `kokoro_tts`，CLI 同时支持 `angevoice` 和 `kokoro-tts`。安装、测试锁与质量门禁见 [测试指南](docs/TESTING.md)；职责和新模型接入分别见 [架构说明](docs/ARCHITECTURE.md)、[Adapter 指南](docs/NEW_MODEL_ADAPTER_GUIDE.md)。
 
 ## 限制与许可
 

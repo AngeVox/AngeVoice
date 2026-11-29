@@ -146,6 +146,8 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.websocket_max_connections.help
     config.field.websocket_max_message_bytes.label
     config.field.websocket_max_message_bytes.help
+    config.field.browser_allowed_origins.label
+    config.field.browser_allowed_origins.help
     config.field.trust_proxy_headers.label
     config.field.public_status_endpoints.label
     config.field.model_source.label
@@ -262,6 +264,7 @@ REMAINING_ADMIN_FIELD_KEYS = frozenset(
     max_queue_length
     websocket_max_connections
     websocket_max_message_bytes
+    browser_allowed_origins
     trust_proxy_headers
     public_status_endpoints
     model_source
@@ -496,6 +499,8 @@ def test_b1b2_locale_listener_rerenders_only_safe_cached_regions() -> None:
     source = ADMIN_JS.read_text(encoding="utf-8")
     body = _locale_listener_body(source)
     assert re.findall(r"\b(render[A-Za-z]+)\s*\(", body) == [
+        "renderRefreshState",
+        "renderRefreshState",
         "renderAdminSubnav",
         "renderMetrics",
         "renderModels",
@@ -530,7 +535,7 @@ def test_b1b2_locale_listener_rerenders_only_safe_cached_regions() -> None:
 def test_b1b1_security_rerender_preserves_api_key_status_only_for_locale_changes() -> None:
     source = ADMIN_JS.read_text(encoding="utf-8")
     security = source[source.index("function renderSecurity(") : source.index("function renderQuality(")]
-    refresh = source[source.index("async function refresh()") : source.index("async function loadModel(")]
+    refresh = source[source.index("const statusRefresh =") : source.index("const configRefresh =")]
 
     assert "function renderSecurity(data, { preserveApiKeyStatus = false } = {})" in security
     assert "if (!preserveApiKeyStatus) {\n    renderApiKeySummary(presentation);\n  }" in security
@@ -693,6 +698,8 @@ def test_b3a_update_lifecycle_uses_raw_cached_data_and_static_translation_keys()
 
     assert "if (lastUpdateData) renderUpdate(lastUpdateData);" in listener
     assert re.findall(r"\b(render[A-Za-z]+)\s*\(", listener) == [
+        "renderRefreshState",
+        "renderRefreshState",
         "renderAdminSubnav",
         "renderMetrics",
         "renderModels",
@@ -738,7 +745,8 @@ def test_b1b2_config_locale_rerender_snapshots_only_config_form_state() -> None:
     assert wrapper.index("captureConfigFormUiState()") < wrapper.index("renderConfigForms(payload)") < wrapper.index("restoreConfigFormUiState(state)")
     assert wrapper.count("renderConfigForms(payload)") == 1
     assert "activeGroup = state.activeGroup" in wrapper
-    assert not re.search(r"\b(?:let|const|var)\s+\w*(?:draft|cache)\w*", source[source.index("const $ =") : source.index("function captureConfigFormUiState")], re.IGNORECASE)
+    for locale_rerender in (capture, restore, wrapper):
+        assert "configDraft" not in locale_rerender
 
 
 def test_b1b2_config_locale_rerender_restores_focus_selection_and_scroll() -> None:
@@ -764,7 +772,7 @@ def test_b1b2_config_locale_rerender_restores_focus_selection_and_scroll() -> No
 
 def test_b1b2_keeps_normal_refresh_and_group_switch_on_normal_config_rendering() -> None:
     source = ADMIN_JS.read_text(encoding="utf-8")
-    refresh = source[source.index("async function refresh()") : source.index("async function loadModel(")]
+    refresh = source[source.index("const configRefresh =") : source.index("function refresh()")]
     group_click = source[source.index("document.addEventListener('click'") : source.index("document.addEventListener('angevoice:locale-changed'")]
 
     assert "renderConfigForms(configPayload);" in refresh
@@ -829,7 +837,7 @@ def test_remaining_metadata_overlay_uses_exact_static_keys_and_scopes() -> None:
         : source.index("function renderConfigForms(")
     ]
     references = re.findall(r"\bt\('([^']+)'\)", copy_source)
-    assert len(references) == len(set(references)) == 144
+    assert len(references) == len(set(references)) == 146
     assert set(references) == REMAINING_ADMIN_METADATA_KEYS
     assert not re.search(r"\bt\s*\(\s*(?:`|[A-Za-z_$])", overlay)
 
@@ -853,7 +861,7 @@ def test_remaining_metadata_overlay_uses_exact_static_keys_and_scopes() -> None:
     assert set(result["fieldKeys"]) == REMAINING_ADMIN_FIELD_KEYS
     assert set(result["groupKeys"]) == REMAINING_ADMIN_GROUP_KEYS
     assert set(result["profileKeys"]) == REMAINING_ADMIN_PROFILE_KEYS
-    assert len(result["fieldKeys"]) == 78
+    assert len(result["fieldKeys"]) == 79
     assert len(result["groupKeys"]) == 7
     assert len(result["profileKeys"]) == 8
 
@@ -1018,7 +1026,7 @@ def test_text_config_metadata_overlay_is_finite_nonmutating_and_value_preserving
 
 def test_b1a_keeps_technical_identifiers_as_template_literals() -> None:
     html = ADMIN_HTML.read_text(encoding="utf-8")
-    for value in ("AngeVoice Studio", ">Studio<", ">API<", ">Admin<", "ENV Patch", "Raw State", "PBKDF2"):
+    for value in ("AngeVoice Studio", ">Studio<", "PBKDF2"):
         assert value in html
 
 

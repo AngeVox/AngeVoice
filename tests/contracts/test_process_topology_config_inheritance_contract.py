@@ -564,6 +564,7 @@ class TestWorkerEnvironmentExportInventory:
         }
         assert direct_keys == {
             "KOKORO_CORS_ORIGINS",
+            "KOKORO_BROWSER_ALLOWED_ORIGINS",
             "MOSS_MODEL_DIR",
             "MOSS_AUDIO_TOKENIZER_MODEL_DIR",
             "MOSS_TTS_NANO_PATH",

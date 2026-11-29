@@ -2,6 +2,11 @@
 --index-url https://download.pytorch.org/whl/cpu
 
 torch==2.13.0
+torchaudio==2.11.0
+torchcodec==0.13.0
+# Keep Torch's transitive lock aligned with the patched lightweight lock even
+# when the CPU-only package index has not mirrored the security release.
+filelock @ https://files.pythonhosted.org/packages/28/00/db89d339bc4ecdc8087fa7b8607ba22ffc27bf96286f340c9620bea428b3/filelock-4.2.1-py3-none-any.whl
 # PyTorch CPU 索引的 setuptools 仅到 78.1.0；从 PyPI 固定纯 Python wheel，
 # 避免改变 torch 的专用索引来源；jieba 缺少 pkg_resources 时使用包内文件。
-setuptools @ https://files.pythonhosted.org/packages/5d/40/e1e72872c6354b306daef1703549e8e83b4d43cfea356311bf722a043752/setuptools-83.0.0-py3-none-any.whl
+setuptools @ https://files.pythonhosted.org/packages/18/02/b4bbb90f8f29e334898ff45c6d9b1fffaa6f378017052b3023a06262b5f7/setuptools-84.1.0-py3-none-any.whl

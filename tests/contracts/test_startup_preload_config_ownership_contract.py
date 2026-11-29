@@ -165,8 +165,8 @@ def test_current_startup_preload_flat_facade_is_exact_and_compatible(tmp_path) -
         for name in STARTUP_PRELOAD_FIELDS
     )
 
-    assert len(fields) == 179
-    assert sum(field.init for field in fields) == 177
+    assert len(fields) == 180
+    assert sum(field.init for field in fields) == 178
     assert selected == EXPECTED_FACADE
     assert tuple(name for name in field_names if name.startswith("startup_preload_")) == (
         STARTUP_PRELOAD_FIELDS

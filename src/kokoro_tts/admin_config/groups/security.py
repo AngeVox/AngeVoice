@@ -19,6 +19,15 @@ _MODEL_SOURCE_CHOICE_LABELS = {
 
 FIELDS: tuple[AdminConfigField, ...] = (
     field_def(
+        "browser_allowed_origins",
+        "KOKORO_BROWSER_ALLOWED_ORIGINS",
+        "浏览器允许来源 / 反代外部地址",
+        "security",
+        "str",
+        "",
+        help="填写准确的 http(s)://域名[:端口]，多个地址用英文逗号分隔，不含路径或通配符；单进程保存立即生效；多进程需重启全部进程。请先从内网后台配置外部 HTTPS 地址。留空兼容原精确 CORS 来源。",
+    ),
+    field_def(
         "rate_limit_qps",
         "KOKORO_RATE_LIMIT_QPS",
         "限流 QPS",

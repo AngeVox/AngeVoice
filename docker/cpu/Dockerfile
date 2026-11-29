@@ -1,4 +1,5 @@
-FROM python:3.10-slim
+ARG PYTHON_VERSION=3.12.16
+FROM python:${PYTHON_VERSION}-slim-bookworm
 
 WORKDIR /app
 
@@ -25,7 +26,6 @@ ENV MOSS_TTS_NANO_PATH=/opt/MOSS-TTS-Nano
 ENV ZIPVOICE_REPO_PATH=/opt/ZipVoice
 
 # 依赖约束先复制到镜像中，后续 pip install 全部使用同一份约束，避免 transformers 等间接依赖漂移。
-COPY constraints.txt ./
 
 # CPU 版 PyTorch。官方 CPU index 的安装命令使用不带 +cpu 后缀的版本约束；
 # 这样同一 Dockerfile 可同时解析 linux/amd64 与 linux/arm64 wheel。
@@ -42,6 +42,9 @@ RUN python3 -m pip install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cpu
 
 # constraints 不会主动升级未被请求的包，显式替换基础镜像的打包工具。
+# Keep Torch bootstrap cache independent from security constraints.
+COPY constraints.txt ./
+
 RUN python3 -m pip install --no-cache-dir -c /app/constraints.txt setuptools "wheel==0.48.0"
 
 # MOSS-TTS-Nano CPU ONNX 推理运行时。MOSS-TTS-Nano 官方仓库是推理代码来源，
@@ -100,18 +103,15 @@ RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline
 RUN python3 scripts/check_runtime_audio_io.py
 
 # 同时验证实际工具版本与分词资源读取，避免旧上限或基础镜像工具残留。
-RUN python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '83.0.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
+RUN python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 EXPOSE 8000
 
-# 健康检查：每 30 秒访问 /health；ok/idle 都代表服务可用
+# 容器探活只检查 HTTP 进程；模型状态由 /health 提供。
 HEALTHCHECK --interval=30s --timeout=10s --start-period=300s --retries=3 \
-  CMD python3 -c "import urllib.request, json; \
-    d = json.loads(urllib.request.urlopen('http://localhost:8000/health').read()); \
-    s = d.get('status', 'unknown'); \
-    exit(0 if s in {'ok', 'idle'} else 1)" || exit 1
+  CMD ["python3", "-c", "import urllib.request; response = urllib.request.urlopen('http://localhost:8000/livez'); raise SystemExit(response.status != 200 or response.read(3) != b'ok')"]
 
 ENTRYPOINT ["/entrypoint.sh"]

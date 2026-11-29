@@ -353,8 +353,8 @@ def test_catalogs_are_frozen_side_effect_free_native_esm_modules() -> None:
     payload = json.loads(completed.stdout)
     assert payload["exportsOnlyMessages"] is True
     assert payload["allFrozen"] is True
-    assert payload["zhDomainCounts"][:3] == [15, 189, 345]
-    assert payload["enDomainCounts"][:3] == [15, 189, 345]
+    assert payload["zhDomainCounts"][:3] == [15, 192, 359]
+    assert payload["enDomainCounts"][:3] == [15, 192, 359]
     assert payload["zhDomainCounts"][3] == payload["enDomainCounts"][3]
     assert payload["zhCount"] == payload["enCount"] == sum(payload["zhDomainCounts"])
     assert payload["sameKeys"] is True
@@ -367,6 +367,8 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
         "studio.error.ffmpeg_unavailable",
         "studio.error.ffmpeg_conversion_failed",
         "studio.error.session_save_failed",
+        "studio.error.browser_origin_forbidden",
+        "studio.error.session_remove_failed",
         "studio.error.api_key_invalid",
         "studio.error.session_save_failed_status",
         "studio.error.request_failed",
@@ -404,6 +406,8 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
     )
     result = json.loads(completed.stdout)
     expected_zh = {
+        "studio.error.session_remove_failed": "未能清除已保存的会话，请重试。",
+        "studio.error.browser_origin_forbidden": "浏览器来源被拒绝。请从内网打开管理后台，在「配置 → 运行配置 → 安全访问」添加外部 HTTPS 来源，并检查反代协议和 Host。",
         "studio.error.no_synthesizable_text": "未检测到可合成的中文或英文文本\n当前内容包含代码、数字或符号，暂不适合直接语音合成\n请修改为自然语言后重试",
         "studio.error.ffmpeg_disabled": "当前未启用 FFmpeg 转码。请在管理后台启用后，再请求 mp3、ogg_opus、telegram_voice 或 m4a。",
         "studio.error.ffmpeg_unavailable": "FFmpeg 不可用。请确认服务环境已安装 ffmpeg，或在管理后台配置正确的 ffmpeg 路径。",
@@ -424,6 +428,8 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
         "studio.error.synthesis_safe_fallback": "合成失败，请检查输入内容后重试",
     }
     expected_en = {
+        "studio.error.session_remove_failed": "Could not remove the saved session. Try again.",
+        "studio.error.browser_origin_forbidden": "Browser origin rejected. Open Admin from the local network, add the external HTTPS origin under Configuration → Runtime Settings → Security and access, and check the proxy scheme and Host.",
         "studio.error.no_synthesizable_text": "No synthesizable Chinese or English text was detected.\nThe current content contains code, numbers, or symbols and is not suitable for direct speech synthesis.\nRewrite it as natural language and try again.",
         "studio.error.ffmpeg_disabled": "FFmpeg transcoding is disabled. Enable it in Admin before requesting mp3, ogg_opus, telegram_voice, or m4a.",
         "studio.error.ffmpeg_unavailable": "FFmpeg is unavailable. Confirm that ffmpeg is installed, or configure the correct ffmpeg path in Admin.",
@@ -537,10 +543,10 @@ def test_admin_removes_lite_map_and_rerenders_safe_locale_dependent_regions() ->
         "subnav.api.raw",
     ):
         assert f"labelKey: '{key}'" in source
-    assert "tab.labelKey ? t(tab.labelKey) : tab.label" in source
+    assert "escapeHtml(t(tab.labelKey))" in source
     copy_source = source[source.index("function currentAdminPresentationCopy") : source.index("const $ =")]
     passive_keys = re.findall(r"t\('presentation\.([a-z0-9_]+)'", copy_source)
-    assert len(passive_keys) == len(set(passive_keys)) == 68
+    assert len(passive_keys) == len(set(passive_keys)) == 69
     assert {
         "load": "action.load",
         "switch": "action.switch",
@@ -572,6 +578,8 @@ def test_admin_removes_lite_map_and_rerenders_safe_locale_dependent_regions() ->
     body = listener.group("body")
     calls = re.findall(r"\b(render[A-Za-z]+)\s*\(", body)
     assert calls == [
+        "renderRefreshState",
+        "renderRefreshState",
         "renderAdminSubnav",
         "renderMetrics",
         "renderModels",

@@ -4,13 +4,13 @@ from fastapi import Depends, FastAPI, WebSocket
 from fastapi.testclient import TestClient
 
 
-def _browser_auth_client(tmp_path, mode, *, origins=None, base_url="https://voice.example.test"):
+def _browser_auth_client(tmp_path, mode, *, origins=None, browser_origins="", base_url="https://voice.example.test"):
     """用真实认证依赖验证处理器能否被跨来源浏览器调用。"""
     from kokoro_tts.admin_auth import make_verify_admin
     from kokoro_tts.config import TTSConfig
     from kokoro_tts.security import API_SESSION_COOKIE, create_api_session_cookie, make_verify_api_key
 
-    cfg = TTSConfig(api_key="synthetic-session-key", admin_enabled=True, credentials_dir=tmp_path,
+    cfg = TTSConfig(api_key="synthetic-session-key", admin_enabled=True, credentials_dir=tmp_path, browser_allowed_origins=browser_origins,
                     admin_credentials_file=tmp_path / "admin.json")
     if origins is not None:
         cfg.cors_origins = origins

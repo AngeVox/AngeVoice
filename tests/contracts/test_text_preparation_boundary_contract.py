@@ -1,9 +1,4 @@
-"""Behavior contract for one authoritative request-selected text-normalization pass.
-
-CURRENT GREEN tests preserve direct-call compatibility and unrelated preparation.
-FUTURE RED tests define the narrow ``text_prepared`` implementation boundary.  They
-are intentionally not xfailed: the freeze artifact records their present failures.
-"""
+"""Request-selected text normalization and direct engine compatibility contracts."""
 
 from __future__ import annotations
 
@@ -275,17 +270,48 @@ def test_current_green_zipvoice_prepared_boundary_remains_unchanged():
 
 @pytest.mark.parametrize("model_id", ["kokoro", "moss"])
 def test_future_red_synthesis_service_propagates_prepared_to_generic_tn_engines(model_id):
+    from kokoro_tts.contracts import SynthesisRequest
     from kokoro_tts.services.synthesis_service import SynthesisService
 
     class Engine:
-        def synthesize(self, **_kwargs):
+        def synthesize(self, **kwargs):
+            self.kwargs = kwargs
             return b""
 
-    request = SimpleNamespace(model_id=model_id, engine_params={}, condition=_Condition())
-    service = SynthesisService.__new__(SynthesisService)
+    engine = Engine()
+    state = SimpleNamespace(
+        cfg=SimpleNamespace(),
+        model_manager=SimpleNamespace(borrow=lambda _model: _Borrow(engine)),
+        prompt_audio_cache_id=lambda *_args: "",
+        cache_key=lambda *_args: None,
+        cache_get=lambda _key: None,
+        cache_set=lambda *_args, **_kwargs: None,
+    )
+    request = SynthesisRequest(text="service prepared text", model_id=model_id, voice="voice", speed=1)
+    SynthesisService(state).response_bytes(request)
 
-    kwargs = service._inference_kwargs(Engine(), request, "synthesize")
-    assert kwargs.get("text_prepared") is True, "service-prepared text lost its internal ownership marker"
+    assert engine.kwargs.get("text_prepared") is True, "service-prepared text lost its internal ownership marker"
+
+
+@pytest.mark.parametrize("normalization", ["legacy", "off"])
+def test_http_and_ws_prepare_zipvoice_text_and_reference_equally(normalization):
+    from fastapi.testclient import TestClient
+
+    from kokoro_tts.config import TTSConfig
+    from kokoro_tts.server import create_app
+
+    cfg = TTSConfig(model_source="offline", enabled_models=["kokoro", "zipvoice"])
+    with TestClient(create_app(config=cfg)) as client:
+        state = client.app.state.angevoice
+        common = dict(
+            text=_DATE_AMOUNT, voice="", speed=1.0, model_id="zipvoice",
+            prompt_audio_path="reference.wav", prompt_text="测试录音价格是123.45元。",
+            text_normalization=normalization,
+        )
+        http = state.synthesis.build_request(**common, response_format="wav")
+        stream = state.streaming.build_request(**common, audio_format="pcm_s16le", binary=True)
+        assert (http.text, http.condition, http.generation) == (stream.text, stream.condition, stream.generation)
+        assert ("123.45" in http.condition.prompt_text) is (normalization == "off")
 
 
 @pytest.mark.parametrize("model_id", ["kokoro", "moss"])

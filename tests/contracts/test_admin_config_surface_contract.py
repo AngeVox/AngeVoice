@@ -96,7 +96,12 @@ def _runtime_comparisons(model_dir: Path) -> list[dict[str, Any]]:
 
 
 def test_schema_payload_matches_checked_in_81_field_snapshot(tmp_path) -> None:
-    assert _runtime_schema(tmp_path / "model") == SNAPSHOT["schema"]
+    current = _runtime_schema(tmp_path / "model")
+    assert current["fields"][-1]["key"] == "browser_allowed_origins"
+    assert current["fields"][-1]["env"] == "KOKORO_BROWSER_ALLOWED_ORIGINS"
+    assert current["fields"][-1]["restart"] is False
+    current["fields"] = current["fields"][:-1]
+    assert current == SNAPSHOT["schema"]
     assert SNAPSHOT["field_count"] == 81
     assert SNAPSHOT["group_order"] == [
         group["key"] for group in SNAPSHOT["schema"]["groups"]
@@ -143,7 +148,9 @@ def test_known_default_and_range_divergences_are_frozen_not_repaired(
     tmp_path,
 ) -> None:
     current = _runtime_comparisons(tmp_path / "model")
-    assert current == SNAPSHOT["comparisons"]
+    assert current[-1]["key"] == "browser_allowed_origins"
+    assert current[-1]["config_default"] == current[-1]["admin_default"] == ""
+    assert current[:-1] == SNAPSHOT["comparisons"]
     default_divergences = [
         item for item in current if item["default_equal"] is False
     ]

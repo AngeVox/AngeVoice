@@ -125,6 +125,8 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.websocket_max_connections.help
     config.field.websocket_max_message_bytes.label
     config.field.websocket_max_message_bytes.help
+    config.field.browser_allowed_origins.label
+    config.field.browser_allowed_origins.help
     config.field.trust_proxy_headers.label
     config.field.public_status_endpoints.label
     config.field.model_source.label
@@ -247,6 +249,8 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "studio.auth.required_admin",
                     "studio.auth.required_file",
                     "studio.compose.text_required",
+                    "studio.error.browser_origin_forbidden",
+                    "studio.error.session_remove_failed",
                     "studio.error.api_key_invalid",
                     "studio.error.api_key_rotated",
                     "studio.error.ffmpeg_conversion_failed",
@@ -1044,7 +1048,7 @@ def scan_admin_catalog_references(root: Path = PACKAGE_ROOT) -> I18nScanReport:
 
 
 def test_zh_and_en_catalogs_have_identical_keys_and_placeholders() -> None:
-    expected_counts = {"common": 15, "studio": 189, "admin": 345}
+    expected_counts = {"common": 15, "studio": 192, "admin": 359}
     for domain, expected in expected_counts.items():
         zh_domain = _domain_catalog(domain, "zh-cn")
         en_domain = _domain_catalog(domain, "en")
@@ -1108,12 +1112,13 @@ def test_admin_catalog_keys_are_all_referenced_by_admin_production_sources() -> 
         if key.startswith(("config.field.", "config.group.", "config.profile."))
     }
     assert metadata_keys == text_config_metadata_keys | REMAINING_ADMIN_METADATA_KEYS
-    assert len(REMAINING_ADMIN_METADATA_KEYS) == 144
+    assert len(REMAINING_ADMIN_METADATA_KEYS) == 146
     assert text_config_metadata_keys <= report.referenced
     assert REMAINING_ADMIN_METADATA_KEYS <= report.referenced
     assert not report.errors, "\n".join(report.errors)
-    assert len(admin_keys) == len(report.referenced) == 345
-    assert admin_keys == report.referenced
+    assert len(admin_keys) == 359
+    assert admin_keys <= report.referenced
+    assert report.referenced - admin_keys == {"top.api", "top.language", "language.zh", "language.en"}
 
 
 def test_pages_load_the_explicit_runtime_before_consumers_without_catalog_tags() -> None:

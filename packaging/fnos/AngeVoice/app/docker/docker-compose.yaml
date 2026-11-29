@@ -51,7 +51,7 @@ services:
       - "${TRIM_PKGVAR}/config:/app/config"
       - "${TRIM_PKGVAR}/logs:/app/logs"
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request,json; d=json.loads(urllib.request.urlopen('http://localhost:8000/health').read()); assert d.get('status') in {'ok','idle','loading','restarting'}"]
+      # 探测命令由各版本镜像的 HEALTHCHECK 提供。
       interval: 30s
       timeout: 10s
       retries: 6
@@ -117,7 +117,7 @@ services:
               count: all
               capabilities: ["gpu"]
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request,json; d=json.loads(urllib.request.urlopen('http://localhost:8000/health').read()); assert d.get('status') in {'ok','idle','loading','restarting'}"]
+      # 探测命令由各版本镜像的 HEALTHCHECK 提供。
       interval: 30s
       timeout: 10s
       retries: 6
@@ -182,7 +182,7 @@ services:
               count: all
               capabilities: ["gpu"]
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request,json; d=json.loads(urllib.request.urlopen('http://localhost:8000/health').read()); assert d.get('status') in {'ok','idle','loading','restarting'}"]
+      # 探测命令由各版本镜像的 HEALTHCHECK 提供。
       interval: 30s
       timeout: 10s
       retries: 6

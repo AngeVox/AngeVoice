@@ -5,7 +5,7 @@
 English | [中文](README.md) | [Documentation index](docs/README.md)
 
 [![CI](https://github.com/AngeVox/AngeVoice/actions/workflows/ci.yml/badge.svg)](https://github.com/AngeVox/AngeVoice/actions/workflows/ci.yml)
-[![Python 3.10–3.12](https://img.shields.io/badge/python-3.10--3.12-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11–3.13](https://img.shields.io/badge/python-3.11--3.13-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 
 See the [2.7.1 release notes](docs/RELEASE_NOTES_2.7.1.md) for upgrade requirements and behavior changes. The [dependency security baseline](docs/DEPENDENCY_SECURITY.md) records legacy GPU warnings and hardware validation limits.
@@ -47,6 +47,8 @@ Open Studio at `/` and Admin at `/admin`. Docker bootstrap administrator credent
 
 Docker defaults to `KOKORO_API_KEY=auto`. Obtain the key through Admin or the install directory's `credentials/.angevoice-api-key`, then enter it in Studio. Studio remembers access through a signed HttpOnly Cookie; a valid session survives reloads without storing the raw key in localStorage. Key rotation invalidates previous sessions.
 
+If a reverse proxy rewrites the upstream Host, add the browser-facing HTTPS origin under Admin → Configuration → Runtime Settings → Security and access. For example, use `https://voice.example.com`. You can also set `KOKORO_BROWSER_ALLOWED_ORIGINS`. See [HTTPS reverse proxy troubleshooting](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403).
+
 Preserve **models, prompts, outputs, credentials, config and logs** during upgrades or profile changes. Keep actual credentials out of public ENV files, logs and screenshots. Never load untrusted `.pt` or checkpoint files. Legacy GPU dependencies retain known advisories; see [security notes](docs/SECURITY.md).
 
 ## Models and features
@@ -81,7 +83,7 @@ curl -X POST "$BASE_URL/v1/audio/speech" \
   --output output.wav
 ```
 
-Both `ok` and `idle` health states can serve requests. `idle` includes lazy startup and idle unloading; HTTP 200 does not prove a resident model. Images check `/health` every 30 seconds with a 300-second startup grace period.
+`/health` reports model state. Both `ok` and `idle` can serve requests, and `idle` includes lazy startup and idle unloading. Images built from the current source check HTTP process liveness through `/livez` every 30 seconds, with a 300-second startup grace period. Published `v2.7.1` images still use `/health`.
 
 | Endpoint | Use |
 | --- | --- |
@@ -97,7 +99,7 @@ Temporary ZipVoice cloning requires `prompt_text` matching the recording. MP3, O
 
 The [xiaozhi adapter kit](xiaozhi/README.md) contains adapters, the installer and database console presets. New mounts require recreating the server container. Console-managed deployments must not mix local TTS configuration. ZipVoice requires the recording's actual transcript.
 
-Python 3.10–3.12 is supported. The distribution is `angevoice`; the import package remains `kokoro_tts`, with both `angevoice` and `kokoro-tts` CLI commands. See [testing](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md) and [new model adapters](docs/NEW_MODEL_ADAPTER_GUIDE.md).
+Python 3.11–3.13 is supported. The distribution is `angevoice`; the import package remains `kokoro_tts`, with both `angevoice` and `kokoro-tts` CLI commands. See [testing](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md) and [new model adapters](docs/NEW_MODEL_ADAPTER_GUIDE.md).
 
 ## Limits and licensing
 

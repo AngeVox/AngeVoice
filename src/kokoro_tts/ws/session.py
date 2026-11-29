@@ -129,8 +129,13 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
 
     async def _parse_and_validate_first_message(self, msg: dict) -> StreamingRequest | None:
         token = msg.get("token", "")
-        if not await verify_ws_key(self.cfg, self.websocket, token=token):
-            await self.websocket.send_json({"type": "error", "message": "认证失败，请检查 API Key", "request_id": self.request_id})
+        try:
+            if not await verify_ws_key(self.cfg, self.websocket, token=token, report_origin_error=True):
+                raise HTTPException(status_code=401, detail={
+                    "code": "invalid_api_key", "message": "认证失败，请检查 API Key",
+                })
+        except HTTPException as exc:
+            await self.websocket.send_json(websocket_error_frame_from_http(exc, request_id=self.request_id))
             return None
         self._transition(WsSessionState.AUTHENTICATED)
         if not self.cfg.stream_enabled:
