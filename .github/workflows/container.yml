@@ -1,4 +1,4 @@
-name: Container Images and fnOS Package
+name: Container Images and Source Release
 
 on:
   push:
@@ -132,8 +132,8 @@ jobs:
         if: steps.publish.outputs.enabled != 'true'
         run: echo "Branch push built images without publishing. Tag v* or manual dispatch pushes to Docker Hub + GHCR."
 
-  release-assets:
-    name: Build fnOS package and source archive
+  release-source:
+    name: Build source archive
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build-images
     runs-on: ubuntu-latest
@@ -153,32 +153,25 @@ jobs:
           )
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Build fnOS FPK package and source archive
+      - name: Build source archive
         shell: bash
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           mkdir -p dist
-          bash scripts/build_fnos_release.sh "dist/AngeVoice_v${VERSION}.fpk"
           python3 scripts/build_source_release_zip.py "dist/AngeVoice_Source_v${VERSION}.zip"
           sha256sum "dist/AngeVoice_Source_v${VERSION}.zip" > "dist/AngeVoice_Source_v${VERSION}.zip.sha256"
 
-      - name: Upload release assets
+      - name: Upload source archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           gh release create "${GITHUB_REF_NAME}" \
-            "dist/AngeVoice_v${VERSION}.fpk" \
-            "dist/AngeVoice_v${VERSION}.fpk.sha256" \
-            "dist/AngeVoice_v${VERSION}.fpk.contents.txt" \
             "dist/AngeVoice_Source_v${VERSION}.zip" \
             "dist/AngeVoice_Source_v${VERSION}.zip.sha256" \
             --generate-notes --title "AngeVoice ${GITHUB_REF_NAME}" \
           || gh release upload "${GITHUB_REF_NAME}" \
-            "dist/AngeVoice_v${VERSION}.fpk" \
-            "dist/AngeVoice_v${VERSION}.fpk.sha256" \
-            "dist/AngeVoice_v${VERSION}.fpk.contents.txt" \
             "dist/AngeVoice_Source_v${VERSION}.zip" \
             "dist/AngeVoice_Source_v${VERSION}.zip.sha256" \
             --clobber
