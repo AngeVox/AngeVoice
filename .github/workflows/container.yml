@@ -161,7 +161,6 @@ jobs:
           python3 scripts/build_source_release_zip.py "dist/AngeVoice_Source_v${VERSION}.zip"
           sha256sum "dist/AngeVoice_Source_v${VERSION}.zip" > "dist/AngeVoice_Source_v${VERSION}.zip.sha256"
 
-      # Signed fnOS FPK packages are built locally on .2 and submitted through fnOS Developer Center.
       - name: Upload source archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
