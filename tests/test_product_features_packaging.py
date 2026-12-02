@@ -361,7 +361,7 @@ def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default
     assert compose.count("${TRIM_PKGVAR}/prompts:/app/prompts") == 3
 
 
-def test_fnos_uses_verified_compose_profiles_and_release_workflow_uploads_fpk():
+def test_fnos_uses_verified_compose_profiles_and_release_workflow_publishes_source_only():
     root = Path(__file__).resolve().parents[1]
     compose = (root / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     install = (root / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8")
@@ -374,8 +374,13 @@ def test_fnos_uses_verified_compose_profiles_and_release_workflow_uploads_fpk():
     assert not (root / "packaging/fnos/AngeVoice/cmd/_mode_env.sh").exists()
     assert not (root / "packaging/fnos/AngeVoice/app/docker/.env").exists()
     assert "platforms: linux/amd64,linux/arm64" in workflow
-    assert "Build fnOS FPK package and source archive" in workflow and '"dist/AngeVoice_v${VERSION}.fpk"' in workflow
-    assert "release-assets:" in workflow
-    assert "gh release upload" in workflow
+    assert "Build source archive" in workflow
     assert "scripts/build_source_release_zip.py" in workflow
+    assert '"dist/AngeVoice_Source_v${VERSION}.zip"' in workflow
+    assert '"dist/AngeVoice_Source_v${VERSION}.zip.sha256"' in workflow
+    assert "sha256sum" in workflow
+    assert "gh release create" in workflow and "gh release upload" in workflow
+    assert "build_fnos_release.sh" not in workflow
+    assert ".fpk" not in workflow
+    assert "release-assets:" not in workflow
     assert (root / "scripts/build_source_release_zip.py").exists()
