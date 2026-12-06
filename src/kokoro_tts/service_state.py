@@ -52,6 +52,7 @@ class ServiceState(
         self._cache_bytes = 0
         self.cache_lock = threading.Lock()
         self.active_requests: dict[str, dict] = {}
+        self.active_batch_ids: set[str] = set()
         self.cancelled_requests: set[str] = set()
         self.stats_lock = threading.Lock()
         self.output_lock = threading.Lock()

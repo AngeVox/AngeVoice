@@ -39,7 +39,7 @@ FIELDS: tuple[AdminConfigField, ...] = (
         3.0,
         30.0,
         0.5,
-        help="官方建议单人参考音频短于 3 秒；此项是产品保护上限，超过 3 秒只提示风险。",
+        help="超过此时长的参考录音会被拒绝。想缩短合成等待，可使用少于 3 秒的单人录音。",
     ),
     field_def(
         "zipvoice_remove_long_sil",

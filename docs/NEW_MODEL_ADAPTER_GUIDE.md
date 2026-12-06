@@ -1,10 +1,10 @@
-# 新模型 Adapter 接入指南
+# 添加语音模型
 
-## 接入边界
+## 选择接入方式
 
-新增一个支持预置音色、参考音频或保存 Profile 的模型时，应只新增 adapter/runtime/资产/provider/schema 注册及该模型专属测试；**不得要求修改 `routes/audio.py`、`routes/ws.py` 或为 CPU/CUDA 新建用户可见模型名**。
+要在 AngeVoice 中接入模型，请实现一个适配器，再注册模型 ID、可用设备、资产来源和生成参数。使用同一个模型 ID 支持 CPU 和 CUDA，可复用现有 HTTP、WebSocket 和 Studio 界面。
 
-AngeVoice 已提供的通用入口：
+以下模块可供适配器使用。
 
 ```text
 contracts/SynthesisRequest、VoiceCondition、GenerationParameters、SynthesisResult
@@ -15,9 +15,9 @@ resources/RuntimeResourceStatus
 Studio capability 驱动的录音、上传、Profile 试听/保存/删除 UI
 ```
 
-## 最小 adapter 模板
+## 实现模型适配器
 
-以下只展示合成与能力投影，不是完整可实例化类。完整 Adapter 须实现 `engines/base.py::EngineAdapter` 的 load/unload、is_loaded、is_healthy、metadata、capabilities 和合成方法；service/manager 还消费 sample_rate、channels、default_voice、get_voices，须按实际调用方提供；运行状态必须来自实际 runtime，不能以常量伪造健康状态。
+以下片段展示合成和能力声明。实现 `engines/base.py::EngineAdapter` 时，还需提供加载、卸载、健康状态、采样率、声道和音色列表。请从实际推理组件读取设备和健康状态。
 
 ```python
 from ..base import EngineCapabilities, ProviderStatus
@@ -55,12 +55,12 @@ class ExampleAdapter:
 
 ## 接入步骤
 
-Registry 当前通过 `list_specs()`、`create_engine()` 显式维护产品；`engines/capabilities.py` 提供能力声明，原 `EngineRegistry.capabilities_for()` 保留委托入口。没有动态插件注册 API。新增产品需修改这些正式注册点及 Provider/参数声明。只有使用现有契约的模型能复用路由；新增契约能力先定义行为和调用方，再扩展边界。
+在 `EngineRegistry` 的 `list_specs()` 和 `create_engine()` 注册模型。在 `engines/capabilities.py` 声明能力后，接口与 Studio 会根据模型能力提供合适的操作。
 
-1. 在 `engines/adapters/` 新增 adapter；包装稳定 runtime，不把实现参数泄漏给公共路由。
-2. 在 `EngineRegistry` 注册唯一 canonical ID、稳定产品展示名；在 `engines/capabilities.py` 声明静态 per-product capability 值。adapter 的 `capabilities()` 直接调用该声明模块，不反向导入 Registry，也不得复制另一套静态声明。
-3. 在 `ProviderPolicy` 注册 CPU/GPU/fallback 决策；Provider 变化不得形成多个 Studio 模型名。
-4. 有专属生成参数时，仅在 `EngineParameterSchema` 注册字段；前端将依据 schema 动态渲染，HTTP/WS 会统一发送。
+1. 在 `engines/adapters/` 新增适配器，从这里调用模型的推理组件。
+2. 为模型注册唯一的 ID 和页面名称。适配器的 `capabilities()` 从 `engines/capabilities.py` 读取已声明的能力。
+3. 在 `ProviderPolicy` 定义模型支持的设备，以及 GPU 不可用时的回退策略。
+4. 在 `EngineParameterSchema` 注册模型专用参数。Studio 使用这份定义显示控件，HTTP 和 WebSocket 采用相同的参数格式。
 5. 支持保存参考音色时，向 `VoiceProfileService.register_store(engine_id, store, requires_reference=...)` 注册 store；需要参考录音推荐文本时，再调用 `register_recommended_prompts(engine_id, prompts)`；随后自动复用：
 
 ```text
@@ -70,27 +70,13 @@ POST /v1/reference-audio/{engine}/preview
 GET /v1/voice-profiles/{engine}/{voice_id}/reference.wav
 ```
 
-6. 在 `engines/capabilities.py` 声明 `supports_saved_voice_profiles`、`requires_prompt_audio`、`requires_prompt_text` 等 capability 后，adapter、runtime metadata、status/API 与 Studio 可以投影或消费这些值，但都不是新的 canonical owner。Studio 的网页录音、上传、保存/试听/删除流程随后直接复用该模型，无需新增前端模型分支。
-7. 实现资产状态/修复 provider，并将运行状态接入统一资源/诊断 envelope。
-8. 添加 contract、provider/fallback、Profile、HTTP/WS、取消与资源测试。
+6. 声明 `supports_saved_voice_profiles`、`requires_prompt_audio` 和 `requires_prompt_text` 后，Studio 可复用录音、上传、保存、试听和删除操作。
+7. 提供模型文件的状态检查及修复方法，将实际运行设备和资源状态接入诊断。
+8. 测试设备切换、音色保存、HTTP 和 WebSocket、取消及资源释放。
 
-## 兼容边界
+## 在独立进程中运行模型
 
-旧版本的 `/v1/zipvoice/*` 及若干 `zipvoice-*` DOM/CSS 名称暂保留作兼容外壳；当前公共业务链路已经按 capability 和通用 API 执行，后续新增模型不得依赖这些兼容路径。
-
-## 禁止的接入方式
-
-```text
-在 routes/audio.py 或 routes/ws.py 新增新模型判断作为主路径
-在 ServiceState 新增某引擎私有条件解析作为主路径
-为了 CPU/CUDA/provider 变化新增公开模型 ID 或改变产品名
-为接入新模型重写已稳定的 Kokoro/MOSS/ZipVoice runtime
-在 Studio 中按 model id 复制一套录音/Profile UI
-```
-
-## 可销毁 Worker 接入：第四、第五模型保持低侵入
-
-需要完整释放 RAM/VRAM 的模型应将实际推理 runtime 放入可销毁子进程，而 API 主进程只持有请求、状态、Profile 元数据和 Worker 客户端。通用生命周期已收敛在：
+如果需要在卸载后释放模型占用的内存和显存，请把推理组件放在独立进程中。API 进程负责处理请求、记录状态和访问音色资料。
 
 ```text
 workers/process_worker.py    EngineProcessClient：启动、请求串行、流式事件、取消、退出与异常状态
@@ -100,12 +86,12 @@ engines/adapters/*           稳定产品 adapter 与 capabilities/provider/stat
 
 新增可隔离模型的最小步骤：
 
-1. 在具体引擎 owner 中声明一个顶层、可 pickle 的 runtime factory；不得把 concrete engine import 放回 `workers/**`。
-2. 新增 adapter，在隔离路径构造 `EngineWorkerSpec(engine_id=<canonical_id>, factory=<trusted top-level factory>, requested_provider=...)`，并通过 `EngineProcessClient(config=cfg, spec=spec)` 转发加载、生成、流式和释放；线程内运行可作为明确可选的调试/兼容路径。factory 签名为 `(config, requested_provider)`，不接收完整 spec。
+1. 在模型模块中定义可以序列化的顶层构造函数，签名为 `(config, requested_provider)`。
+2. 构造 `EngineWorkerSpec(engine_id=..., factory=..., requested_provider=...)`，通过 `EngineProcessClient(config=cfg, spec=spec)` 转发加载、生成、流式和释放请求。如需调试，也可以让适配器直接在当前进程调用模型。
 3. 产品注册层只在 `create_engine()` 真正实例化该模型时延迟导入 native runtime；不得在 `engines/__init__.py`、`engines/adapters/__init__.py` 或 registry 模块顶层提前导入会反向依赖 `engines.base` 的模型实现，以免形成循环导入。
 4. 在 `engines/capabilities.py`、`ProviderPolicy` 和动态参数 schema 分别声明静态产品能力、provider 与参数；Registry 只消费这些声明，adapter 不得再维护第二套静态 capability literal。
 5. 有参考音频/Profile 能力时接入 `VoiceProfileService`，不复制路由或 Studio 表单。
-6. 在资源状态中透出 `worker_pid`、`worker_alive`、`worker_healthy`、`worker_last_exit_reason` 和 provider 数据。
+6. 在资源状态中提供运行设备和适用的进程诊断字段，例如 `worker_pid`、`worker_healthy` 和 `worker_last_exit_reason`。
 7. 添加单模型唤醒/释放、流式取消、异常退出重启、三模型或多模型轮换后的 RSS/VRAM 回落测试。
 
 Worker 设计约束：
@@ -115,15 +101,13 @@ Worker 设计约束：
 每次重新启动必须新建命令和结果队列，不能复用被强杀进程的队列；
 正常空闲退出属于 healthy，已加载 Worker 意外退出才记录为 unhealthy；
 强制取消和释放必须能终止卡死 Worker，不被普通请求锁阻塞。
-WorkerSpec factory 必须是产品 owner 提供的可信顶层 callable，禁止由请求输入指定 module path；
+WorkerSpec 的构造函数必须由模型模块注册，来自用户请求的模块路径不能用于加载；
 worker 基础设施只消费 spec protocol，不允许 import 或判断具体 engine 类型。
 ```
 
-因此，后续模型扩展不需要在公共 HTTP/WebSocket 路由里新增按模型分支，也不需要修改 Kokoro、MOSS 或 ZipVoice 的稳定推理实现。
-
-## 文本、错误与验收边界
+## 验证文本处理、错误与取消
 
 - service 的 `build_request()` 已执行请求选择的通用 TN；adapter/runtime 接受内部 `text_prepared` keyword 并沿隔离 payload 传递，不能把它注册为用户可覆盖的生成参数。默认 false 保留直接 raw 调用；prepared 路径只保留明确的模型专属处理，不再执行通用 TN。
 - 复用 `contracts/errors.py` 的错误码与 `WorkerFailureEnvelope`，保留超时类型兼容。stream 必须给出语义终止事件；拥有迭代器的层负责 close，取消不能泄漏下一请求状态。
-- 使用 `test_engine_adapter_conformance_contract.py`、`test_engine_worker_spec_contract.py`、`test_engine_error_worker_failure_envelope_contract.py` 及文本边界合同作为现有验收入口，不再按阶段创建同义合同。真实 spawn 可以用轻量 factory 验证序列化/调度；模型效果仍须独立 smoke。
+- 可参考 `test_engine_adapter_conformance_contract.py`、`test_engine_worker_spec_contract.py` 和 `test_engine_error_worker_failure_envelope_contract.py`。先用轻量构造函数检查子进程启动与调度，再加载真实模型验证输出音频。
 - 兼容窗口见 [兼容与迁移](COMPATIBILITY_LEDGER.md)，职责与限制见 [架构说明](ARCHITECTURE.md)。

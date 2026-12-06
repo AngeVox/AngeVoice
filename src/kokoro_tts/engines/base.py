@@ -89,6 +89,11 @@ class ModelResolution:
     provider_hint: str | None = None
     deprecated_alias: bool = False
 
+    @property
+    def runtime_id(self) -> str:
+        """Pin the selected model while retaining an explicit provider alias."""
+        return self.original_id if self.provider_hint else self.canonical_id
+
 
 @runtime_checkable
 class EngineAdapter(Protocol):

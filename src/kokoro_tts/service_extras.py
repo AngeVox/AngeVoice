@@ -13,7 +13,9 @@ import subprocess
 import tempfile
 import threading
 import zipfile
+from contextlib import nullcontext
 from io import BytesIO
+from itertools import groupby
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -73,7 +75,7 @@ class BatchItem(BaseModel):
 
 class BatchTTSRequest(BaseModel):
     items: list[BatchItem]
-    voice: str = "zm_010"
+    voice: str = ""
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
     response_format: str = "wav"
     model: Optional[str] = None
@@ -88,6 +90,21 @@ def _safe_zip_filename(name: Optional[str], index: int, ext: str) -> str:
     if not raw.lower().endswith(f".{ext}"):
         raw = f"{raw}.{ext}"
     return raw
+
+
+def _batch_zip_filenames(items: list[BatchItem], ext: str) -> list[str]:
+    used: set[str] = set()
+    filenames = []
+    for index, item in enumerate(items):
+        name = _safe_zip_filename(item.filename, index, ext)
+        stem, _, extension = name.rpartition(".")
+        number = 2
+        while name.casefold() in used:
+            name = f"{stem}-{number}.{extension}"
+            number += 1
+        used.add(name.casefold())
+        filenames.append(name)
+    return filenames
 
 
 def _normalize_mp3_bitrate(bitrate: str = "192k") -> str:
@@ -143,15 +160,16 @@ def register_extra_routes(
         tts_cache.clear()
         return size
 
-    def normalize_legacy_model(model):
+    async def synthesize_legacy_item(text, voice, speed, fmt, request_id, model, *, parent_request_id):
         resolved = getattr(getattr(app, "state", object()), "angevoice", None)
-        return resolved.model_manager.normalize_model_id(model) if resolved is not None else model
+        model = resolved.model_manager.normalize_model_id(model) if resolved is not None else model
+        return await synthesize_threaded(text, voice, validate_model_speed(model, speed), fmt, request_id, model)
 
     _register_batch_routes(
         app=app, cfg=cfg, verify_api_key=verify_api_key,
-        synthesize_threaded=synthesize_threaded, new_request_id=new_request_id,
+        synthesize_threaded=synthesize_legacy_item, resolve_request_id=lambda _value: new_request_id(),
         mark_request=mark_request, finish_request=finish_request,
-        inc_stat=inc_stat, normalize_model_id=normalize_legacy_model,
+        is_cancelled=lambda _request_id: False, inc_stat=inc_stat, omitted_voice="zm_010",
     )
     _register_admin_resource_routes(app=app, cfg=cfg, cache_clear=clear_legacy_cache)
     _register_format_routes(app=app, cfg=cfg)
@@ -162,32 +180,22 @@ def register_service_routes(*, app, state, verify_api_key):
     _register_batch_routes(
         app=app, cfg=state.cfg, verify_api_key=verify_api_key,
         synthesize_threaded=state.synthesize_response_threaded,
-        new_request_id=state.new_request_id, mark_request=state.mark_request,
-        finish_request=state.finish_request, inc_stat=state.inc_stat,
-        normalize_model_id=state.model_manager.normalize_model_id,
+        resolve_request_id=state.request_id_from_client, mark_request=state.mark_request,
+        finish_request=state.finish_request, is_cancelled=state.is_cancelled, inc_stat=state.inc_stat,
+        resolve_model_ids=state.model_manager.resolve_batch_model_ids,
+        reserve_batch_id=state.reserve_batch_id,
     )
     _register_admin_resource_routes(app=app, cfg=state.cfg, cache_clear=state.cache_clear)
     _register_format_routes(app=app, cfg=state.cfg)
 
 
 def _register_batch_routes(
-    *, app, cfg, verify_api_key, synthesize_threaded, new_request_id,
-    mark_request, finish_request, inc_stat, normalize_model_id,
+    *, app, cfg, verify_api_key, synthesize_threaded, resolve_request_id,
+    mark_request, finish_request, is_cancelled, inc_stat, resolve_model_ids=list, omitted_voice="", reserve_batch_id=nullcontext,
 ):
     """Register batch synthesis without cache, engine or request-table access."""
-    def normalize_extra_format(fmt: str) -> str:
-        return normalize_public_audio_format(fmt, cfg)
-
-    async def synthesize_optional_mp3(text: str, voice: str, speed: float, fmt: str, request_id: str, model: str | None = None):
-        fmt = normalize_extra_format(fmt)
-        text = validate_tts_text(text, cfg)
-        model = model or None
-        model = normalize_model_id(model)
-        speed = validate_model_speed(model, speed)
-        return await synthesize_threaded(text, voice, speed, fmt, request_id, model)
-
     @app.post("/v1/audio/batch")
-    async def batch_tts(req: BatchTTSRequest, _=Depends(verify_api_key)):
+    async def batch_tts(req: BatchTTSRequest, request: Request, _=Depends(verify_api_key)):
         """批量合成多条文本并返回 ZIP 文件。"""
         if not cfg.batch_enabled:
             raise HTTPException(status_code=404, detail="Batch API disabled")
@@ -196,50 +204,59 @@ def _register_batch_routes(
         if len(req.items) > cfg.batch_max_items:
             raise HTTPException(status_code=400, detail=f"too many items, max {cfg.batch_max_items}")
 
-        fmt = normalize_extra_format(req.response_format)
+        fmt = normalize_public_audio_format(req.response_format, cfg)
         ext = {"pcm": "pcm", "ogg_opus": "ogg", "m4a": "m4a", "mp3": "mp3", "wav": "wav"}.get(fmt, fmt)
-        batch_id = new_request_id()
+        filenames = _batch_zip_filenames(req.items, ext)
+        item_models = resolve_model_ids(item.model or req.model or None for item in req.items)
+        batch_id = resolve_request_id(request.headers.get("X-Client-Request-ID"))
+        with reserve_batch_id(batch_id):
+            try:
+                return await execute_batch(req, batch_id, fmt, filenames, item_models)
+            except asyncio.CancelledError:
+                finish_request(batch_id, "cancelled")
+                raise
+            except Exception:
+                finish_request(batch_id, "error")
+                raise
+
+    async def execute_batch(req, batch_id, fmt, filenames, item_models):
         inc_stat("batch_requests_total")
         inc_stat("batch_items_total", len(req.items))
-        mark_request(batch_id, "queued", batch=True, items=len(req.items), format=fmt)
+        mark_request(batch_id, "running", batch=True, items=len(req.items), format=fmt)
 
         batch_sem = asyncio.Semaphore(max(1, int(getattr(cfg, "batch_concurrency", 1))))
+        batch_voice = req.voice if "voice" in req.model_fields_set else omitted_voice
 
-        async def run_item(index: int, item: BatchItem):
+        async def run_item(index: int, model: str | None):
+            item = req.items[index]
             item_id = f"{batch_id}-{index + 1:03d}"
-            voice = item.voice or req.voice
+            voice = item.voice or batch_voice
             speed = item.speed if item.speed is not None else req.speed
-            model = item.model or req.model
-            filename = _safe_zip_filename(item.filename, index, ext)
+            filename = filenames[index]
             try:
-                text = validate_tts_text(item.text, cfg)
+                async with batch_sem:
+                    if is_cancelled(batch_id) or is_cancelled(item_id):
+                        finish_request(item_id, "cancelled", batch_id=batch_id, status_code=499)
+                        raise HTTPException(status_code=499, detail="请求已取消")
+                    text = validate_tts_text(item.text, cfg)
+                    audio_bytes, _media_type = await synthesize_threaded(
+                        text, voice, speed, fmt, item_id, model, parent_request_id=batch_id,
+                    )
+                return (filename, audio_bytes), {"index": index, "status": "ok", "filename": filename, "bytes": len(audio_bytes)}
             except HTTPException as exc:
-                return index, None, {"index": index, "status": "error", "error": exc.detail}
-            async with batch_sem:
-                try:
-                    audio_bytes, _media_type = await synthesize_optional_mp3(text, voice, speed, fmt, item_id, model)
-                    return index, (filename, audio_bytes), {"index": index, "status": "ok", "filename": filename, "bytes": len(audio_bytes)}
-                except HTTPException as exc:
-                    return index, None, {"index": index, "status": "error", "error": exc.detail}
-                except Exception:
-                    logger.exception("Batch synthesis item failed")
-                    return index, None, {"index": index, "status": "error", "error": "synthesis failed"}
+                status = "cancelled" if exc.status_code == 499 else "error"
+                return None, {"index": index, "status": status, "error": exc.detail}
+            except Exception:
+                logger.exception("Batch synthesis item failed")
+                return None, {"index": index, "status": "error", "error": "synthesis failed"}
 
-        results = await asyncio.gather(*(run_item(index, item) for index, item in enumerate(req.items)))
-        results.sort(key=lambda row: row[0])
+        results = []
+        # Keep compatible neighboring items concurrent without competing for the loaded model.
+        for model, indexes in groupby(range(len(item_models)), key=item_models.__getitem__):
+            results.extend(await asyncio.gather(*(run_item(index, model) for index in indexes)))
 
-        manifest = []
-        zip_buffer = BytesIO()
-        with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for _index, payload, entry in results:
-                if payload is not None:
-                    filename, audio_bytes = payload
-                    zf.writestr(filename, audio_bytes)
-                manifest.append(entry)
-            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-
-        finish_request(batch_id, "done", items=len(req.items))
-        zip_buffer.seek(0)
+        zip_buffer = await asyncio.to_thread(_build_batch_zip, results)
+        finish_request(batch_id, "cancelled" if is_cancelled(batch_id) else "done", items=len(req.items))
         return StreamingResponse(
             zip_buffer,
             media_type="application/zip",
@@ -248,6 +265,19 @@ def _register_batch_routes(
                 "Content-Disposition": f'attachment; filename="angevoice_batch_{batch_id}.zip"',
             },
         )
+
+
+def _build_batch_zip(results) -> BytesIO:
+    zip_buffer = BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for payload, _entry in results:
+            if payload is not None:
+                filename, audio_bytes = payload
+                archive.writestr(filename, audio_bytes)
+        manifest = [entry for _payload, entry in results]
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    zip_buffer.seek(0)
+    return zip_buffer
 
 
 def _register_admin_resource_routes(*, app, cfg, cache_clear):

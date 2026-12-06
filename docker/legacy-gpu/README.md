@@ -1,8 +1,8 @@
-# legacy-gpu fallback / 老显卡兼容模式画像
+# Older NVIDIA GPUs / 旧版 NVIDIA 显卡兼容模式
 
 `legacy-gpu` is a CUDA 11.8 compatibility fallback. Try the standard `docker/gpu` profile first on NVIDIA hosts. Use this profile only when the standard GPU image cannot start, CUDA/cuDNN is incompatible, or the host driver stack is too old.
 
-`legacy-gpu` 是 CUDA 11.8 兼容模式画像。有 NVIDIA GPU 时建议先试 `docker/gpu`；只有通用 GPU 镜像无法启动、CUDA/cuDNN 不兼容、或宿主机驱动环境较旧时，再切换到本画像。
+`legacy-gpu` 使用 CUDA 11.8。有 NVIDIA 显卡时请先用 `docker/gpu`。若标准镜像因旧驱动或 CUDA、cuDNN 不兼容而无法运行，可以改用此模式。
 
 ## Quick start / 快速启动
 
@@ -44,14 +44,14 @@ Meaning / 含义：
 
 - Kokoro uses GPU.
 - MOSS uses CPU by default for stability.
-- ZipVoice remains available as a product entry; actual provider is shown in status/diagnostics.
+- ZipVoice uses CPU by default. The model status shows the device in use.
 - MOSS CUDA is not exposed by default because older cards may hit `CUBLAS_STATUS_ALLOC_FAILED`, fallback CPU, low GPU utilization, stutter, or artifacts.
 - MOSS uses a stability-first segment length (`MOSS_SEGMENT_LENGTH=120`) to reduce mixed-language drift, stutter and artifacts.
 
 - Kokoro 默认使用 GPU。
 - MOSS 默认走 CPU，优先稳定。
-- ZipVoice 仍以统一产品入口可用；实际 provider 请查看状态/诊断。
-- 默认不开放 MOSS CUDA，因为旧卡上可能出现 `CUBLAS_STATUS_ALLOC_FAILED`、fallback CPU、GPU 利用率低、卡顿或失真。
+- ZipVoice 默认使用 CPU，可在模型状态查看实际设备。
+- 在部分旧显卡上启用 MOSS CUDA 时，可能遇到 `CUBLAS_STATUS_ALLOC_FAILED`、回退 CPU、音频卡顿或失真。
 - MOSS 使用稳定优先短分段（`MOSS_SEGMENT_LENGTH=120`），减少中英文混合尾部漂移、卡顿和失真。
 
 ## Optional MOSS CUDA / 可选 MOSS CUDA
@@ -69,7 +69,7 @@ Use it only for testing. If you see CUDA allocation errors, fallback to CPU, or 
 
 该配置只建议测试使用。如果出现 CUDA 分配失败、fallback CPU、音频异常或卡死，请切回默认 `docker-compose.yml`。
 
-## Profile guidance / 画像选择建议
+## Choosing a mode / 选择运行模式
 
 - `docker/gpu`: recommended NVIDIA profile. Also try this first on Tesla P4/P40/V100 if the host driver is recent.
 - `docker/legacy-gpu`: compatibility fallback, not necessarily faster.

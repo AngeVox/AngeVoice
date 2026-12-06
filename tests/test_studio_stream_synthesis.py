@@ -561,7 +561,8 @@ def test_app_has_single_controller_truth_and_copy_debt_ratchet() -> None:
     ):
         assert removed not in app
     assert "streamSynthesisController.active" in app
-    assert "streamSynthesisController.player?.buildWavBlob()" in app
+    assert "const stream = streamSynthesisController;" in app
+    assert "stream.player?.buildWavBlob()" in app
     assert "streamSynthesisController.retirePlayer()" in app
     assert "streamSynthesisController?.dispose()" in app
     assert "if (httpSynthesisController?.active) return;" not in app

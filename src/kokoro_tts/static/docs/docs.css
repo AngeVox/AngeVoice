@@ -93,11 +93,15 @@ td {
 
 .docs-content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 14px;
 }
 
 .doc-card {
+  min-width: 0;
   padding: 18px;
+  overflow-wrap: anywhere;
 }
 
 .doc-card h2 {
@@ -172,7 +176,7 @@ tr:last-child td {
 
 .code-block pre {
   margin: 0;
-  padding: 16px;
+  padding: 44px 16px 16px;
   overflow-x: auto;
   color: #e8eef8;
   font-size: 13px;
@@ -217,11 +221,14 @@ tr:last-child td {
 @media (max-width: 900px) {
   .docs-hero,
   .docs-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .docs-nav {
     position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
   .docs-actions {

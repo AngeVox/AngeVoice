@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import suppress
 
 from .state import WsSessionState
 
@@ -53,6 +54,8 @@ class CancelLifecycleMixin:
             self.cancel_event.set()
         if self.control_task:
             self.control_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.control_task
         if self.producer_task:
             try:
                 await asyncio.wait_for(self.producer_task, timeout=5.0)

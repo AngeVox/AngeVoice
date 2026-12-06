@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+PINYIN_TAG_RE = re.compile(r"<[a-zü]{1,6}[1-5]>")
+
 _PROTECTED_SPAN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:AngeVoice|Live2D|CPU|GPU|RTF|API|TTS|ZipVoice|MOSS|Kokoro)\b", re.IGNORECASE),
     re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE),
@@ -37,7 +39,7 @@ def _span_token(index: int) -> str:
     return "ANGEPROTECTED" + "".join(chars)
 
 
-def protect_spans(text: str) -> tuple[str, dict[str, str]]:
+def protect_spans(text: str, *, preserve_pinyin: bool = False) -> tuple[str, dict[str, str]]:
     spans: dict[str, str] = {}
 
     def repl(match: re.Match[str]) -> str:
@@ -46,7 +48,8 @@ def protect_spans(text: str) -> tuple[str, dict[str, str]]:
         return token
 
     protected = str(text)
-    for pattern in _PROTECTED_SPAN_PATTERNS:
+    patterns = (*_PROTECTED_SPAN_PATTERNS, PINYIN_TAG_RE) if preserve_pinyin else _PROTECTED_SPAN_PATTERNS
+    for pattern in patterns:
         protected = pattern.sub(repl, protected)
     return protected, spans
 

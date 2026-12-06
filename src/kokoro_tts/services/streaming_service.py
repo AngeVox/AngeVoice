@@ -7,7 +7,7 @@ from typing import Any, Callable, Iterator, TYPE_CHECKING
 
 from ..contracts import CancellationContext, StreamingRequest, StreamingResult
 from ..validation import validate_model_speed
-from .request_preparation import RequestPreparation, adapter_kwargs
+from .request_preparation import PreparedStreamingRequest, RequestPreparation, adapter_kwargs
 
 if TYPE_CHECKING:
     from ..service_state import ServiceState
@@ -60,21 +60,23 @@ class StreamingService:
         )
         clean_text = preparation.text(text)
         condition = preparation.prepare_condition(condition)
-        return StreamingRequest(
+        return PreparedStreamingRequest(
             text=clean_text,
             model_id=preparation.model_id,
-            voice=str(voice or ""),
+            voice=condition.voice_id,
             speed=validate_model_speed(preparation.model_id, speed),
             audio_format=str(audio_format or self.cfg.stream_format),
             binary=bool(binary),
             condition=condition,
             generation=preparation.generation(parameter_source, engine_params),
             request_id=request_id,
+            runtime_model_id=preparation.runtime_model_id,
         )
 
     def iter_frames(self, request: StreamingRequest, *, cancel_check: Callable[[], bool] | None = None) -> Iterator[dict[str, Any]]:
         cancellation = CancellationContext(request.request_id, cancel_check)
-        with self.state.model_manager.borrow(request.model_id) as engine:
+        runtime_model_id = getattr(request, "runtime_model_id", "") or request.model_id
+        with self.state.model_manager.borrow(runtime_model_id) as engine:
             kwargs = adapter_kwargs(
                 engine.synthesize_stream, request, cancel_check=cancellation.cancelled if cancel_check is not None else None
             )

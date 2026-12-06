@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
+from kokoro_tts import __version__
 from kokoro_tts.admin_config_schema import load_runtime_config
 from kokoro_tts.config import TTSConfig
 from kokoro_tts.engines.parameters import EngineParameter, EngineParameterSchema
@@ -98,7 +99,7 @@ def test_fnos_keeps_verified_profiles_and_versioned_image_contract():
     assert compose.count("profiles:") == 3
     for name in ("cpu", "gpu", "legacy-gpu"):
         assert f'profiles: ["{name}"]' in compose
-        assert f"angevoice-{name}:v2.7.1" in compose
+        assert f"angevoice-{name}:v{__version__}" in compose
     assert "COMPOSE_PROFILES" in wizard
     assert "wizard_run_mode" not in wizard
 

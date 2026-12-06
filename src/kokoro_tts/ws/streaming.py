@@ -13,7 +13,7 @@ from contextlib import suppress
 from fastapi import HTTPException
 from starlette.websockets import WebSocketDisconnect
 
-from ..validation import websocket_error_frame_from_http
+from ..validation import model_load_failure_detail, websocket_error_frame_from_http
 from .errors import WebSocketPayloadInvalid, WebSocketPayloadTooLarge
 from .state import WsSessionState
 
@@ -116,11 +116,12 @@ class StreamingLoopMixin:
             if not self.cancel_event.is_set():
                 with suppress(Exception):
                     self._thread_put(websocket_error_frame_from_http(exc, request_id=self.request_id))
-        except Exception:
+        except Exception as exc:
             logger.exception("WebSocket 音频生产任务失败", extra={"request_id": self.request_id})
             if not self.cancel_event.is_set():
                 with suppress(Exception):
-                    self._thread_put({"type": "error", "message": "流式合成失败", "request_id": self.request_id})
+                    detail = model_load_failure_detail(exc) or {"message": "流式合成失败"}
+                    self._thread_put({"type": "error", **detail, "request_id": self.request_id})
         finally:
             self._close_producer_frames(frames)
             self._finish_producer(produced_terminal, produced_count, last_chunk_type)
@@ -168,9 +169,8 @@ class StreamingLoopMixin:
 
     def _stream_idle_timeout(self) -> float:
         """返回等待下一帧流式事件的空闲超时。"""
-        request_timeout = float(getattr(self.cfg, "request_timeout_seconds", 300.0) or 300.0)
         stream_timeout = float(getattr(self.cfg, "websocket_stream_idle_timeout_seconds", 120.0) or 120.0)
-        return max(5.0, request_timeout, stream_timeout)
+        return max(5.0, stream_timeout)
 
     async def _send_waiting_notice(self, *, elapsed: float) -> bool:
         """模型暂时没有输出时发送轻量进度帧，避免连接被误判空闲。"""
@@ -193,6 +193,7 @@ class StreamingLoopMixin:
 
     async def _send_loop(self, *, binary: bool) -> None:
         idle_timeout = self._stream_idle_timeout()
+        wait_timeout = max(idle_timeout, float(getattr(self.cfg, "request_timeout_seconds", 300.0) or 300.0))
         last_model_event = time.monotonic()
         last_notice = 0.0
         poll_interval = 1.0
@@ -203,8 +204,8 @@ class StreamingLoopMixin:
             except asyncio.TimeoutError:
                 now = time.monotonic()
                 idle_for = now - last_model_event
-                if idle_for >= idle_timeout:
-                    message = f"流式合成等待音频超时（{idle_timeout:.0f}s）"
+                if idle_for >= wait_timeout:
+                    message = f"流式合成等待音频超时（{wait_timeout:.0f}s）"
                     self._record_stream_error(message)
                     with suppress(Exception):
                         await self.websocket.send_json({"type": "error", "message": message, "request_id": self.request_id})
@@ -215,6 +216,7 @@ class StreamingLoopMixin:
                         break
                 continue
             last_model_event = time.monotonic()
+            wait_timeout = idle_timeout
             if chunk is self.done_marker:
                 if (
                     not self.saw_stream_terminal

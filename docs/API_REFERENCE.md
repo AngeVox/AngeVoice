@@ -17,14 +17,14 @@ BASE_URL=http://localhost:8000
 WS_URL=ws://localhost:8000/ws/v1/tts
 ```
 
-Docker 部署时只需替换端口号。远程 NAS 部署时把 `localhost` 换成 NAS 主机名或 IP，例如 `http://nas.example:8101`。
+外部设备应使用 NAS 主机名或 IP 和实际映射端口，例如 `http://nas.example:8101`。通过 HTTPS 反代时，HTTP 请求使用 `https://`，WebSocket 使用 `wss://`。打开 `/api-docs` 可直接复制使用当前访问地址的示例。
 
 ## 文档页面
 
 | 路径 | 用途 |
 |---|---|
 | `/` | Studio Web UI |
-| `/api-docs` | 普通用户可复制示例页面，重点说明 MOSS 克隆 |
+| `/api-docs` | 首次 WAV 合成、流式播放与音色克隆示例 |
 | `/docs` | FastAPI Swagger UI |
 | `/redoc` | FastAPI ReDoc |
 
@@ -122,15 +122,17 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 
 Docker 健康检查将 `ok` 和 `idle` 都视为可用状态。Docker 镜像的响应还包含 `deployment_profile`，用于区分 `cpu`、`gpu` 与 `legacy-gpu` 的实际测试路径；源码直跑默认显示 `source`。
 
-## 产品模型 ID 与运行 Provider
+## 模型 ID 与运行设备
 
-| canonical ID | 用户可见名称 | 产品定位 | 克隆支持 |
-|---|---|---|---|
-| `kokoro` | Kokoro v1.1 Chinese | 快速预置音色 / 实时交互默认推荐 | 不支持；使用 Kokoro `.pt` 音色 |
-| `moss` | MOSS-TTS-Nano | 兼容保留的克隆后端 | 支持 |
-| `zipvoice` | ZipVoice | 推荐高质量克隆与长文本后端 | 支持临时参考与保存 Voice Profile |
+| 模型 ID | Studio 名称 | 可用音色 |
+|---|---|---|
+| `kokoro` | Kokoro v1.1 Chinese | Kokoro 预置音色 |
+| `moss` | MOSS-TTS-Nano | 预置音色或上传参考录音 |
+| `zipvoice` | ZipVoice | 上传参考录音和原文，或选择已保存的音色 |
 
-运行 Provider 与产品名称分离。旧输入 `moss-nano-cpu` / `moss-nano-cuda` / `moss-cpu` / `moss-gpu` 继续解析到 canonical `moss` 并作为 provider hint，但不作为 Studio 展示名称；不提供公开 `zipvoice-cpu` / `zipvoice-cuda` ID。CPU/legacy-gpu 的 ZipVoice 使用 `cpu_onnx_int8`，标准 gpu 默认请求 `cuda_pytorch` 并在不可用时回退 `cpu_onnx_int8`。实际表现请以目标主机上的状态与诊断数据为准。
+请求中的 `model` 填表里的模型 ID。CPU 和 GPU 由服务器配置决定，实际设备可通过 `/v1/models` 查询。CPU 和旧版 GPU 兼容模式中的 ZipVoice 使用 `cpu_onnx_int8`。标准 GPU 模式优先使用 `cuda_pytorch`，CUDA 不可用时可按配置回退 CPU。[模型选择与使用](MODEL_RUNTIME.md#查看正在使用-cpu-还是-gpu)
+
+已有客户端仍可使用 `moss-nano-cpu`、`moss-nano-cuda`、`moss-cpu` 或 `moss-gpu` 为 MOSS 指定设备。单条 HTTP、批量和 WebSocket 请求都支持这些旧名称。指定的设备被服务器禁用时会返回错误。临时克隆会使用接收参考音频时选定的模型。
 
 ## 状态查询与发现
 
@@ -192,7 +194,7 @@ Content-Type: application/json
 | `model` | string | `kokoro` | `kokoro`、`moss`、`zipvoice`；旧 MOSS ID 仍作为兼容输入 |
 | `input` | string | 必填 | 待合成文本，`text` 也可作为别名 |
 | `text_normalization` | string | `default` | 本次请求选择 `wetext`、`legacy`、`off` 或服务器默认；不保存到后台配置 |
-| `voice` | string | `zm_010` | JSON schema 默认值；MOSS 应显式选预设音色，ZipVoice 应选保存 Profile 或提供参考条件 |
+| `voice` | string | 模型配置的默认音色 | Kokoro 和 MOSS 可省略，ZipVoice 需要指定已保存音色 ID |
 | `speed` | number | `1.0` | 范围 `0.5` 到 `2.0`；MOSS 暂不支持语速调节，使用 MOSS 时必须为 `1.0`，否则返回 400 |
 | `response_format` | string | `wav` | 可选 `wav`、`pcm`；启用 FFmpeg 后支持 `mp3`、`ogg_opus`/`telegram_voice`、`m4a` |
 | `response_encoding` | string | `binary` | `binary` 返回音频字节流；`base64` 返回 JSON（含 `audio` 裸 base64、`audio_base64` data URL、`sample_rate`、`channels` 等） |
@@ -203,6 +205,10 @@ Content-Type: application/json
 Kokoro 示例：
 
 WeText 自动选择文本语言，纯数字可能读作英文；需要固定使用保守中文数字规则时选择 `legacy`，例如 `{"input":"3.5","text_normalization":"legacy"}` 得到“三点五”。日期和技术字符串保护仍由文本准备入口处理；`off` 只保留基础清理。
+
+Kokoro 和 ZipVoice 支持在 `input` 中用带声调的拼音替换正文中的汉字，例如 `{"model":"kokoro","voice":"zm_010","input":"录音的时<chang2>约三秒。"}`。使用 ZipVoice 时填入已保存的音色 ID，或通过 multipart 提供参考录音和原文。multipart 的 `text` 和 WebSocket 的 `text` 用同一写法。Kokoro 无法转换带调拼音标记时会返回 `INVALID_PINYIN_TAG`。[写法和声调示例](MODEL_RUNTIME.md#手动指定读音)
+
+管理后台「设置 → 文本读法」的段内换行设置同时适用于 HTTP 和 WebSocket。智能合并适合从网页复制的文本，保留停顿适合按行编排的稿件，选择当作空格时段内换行按空格处理。三种设置都保留空行分段。
 
 ```bash
 curl -X POST "$BASE_URL/v1/audio/speech" \
@@ -292,12 +298,14 @@ MOSS 参考音频**不是** Kokoro 音色文件，不要放到 `models/models--h
 
 参考音频建议：
 
-- 时长 3-10 秒
+- 时长 3–8 秒。Docker 默认用前 8 秒，可通过 `MOSS_PROMPT_AUDIO_MAX_SECONDS` 调整。
 - 单人说话
 - 语音清晰，背景噪音低
 - 避免过长的音乐或嘈杂片段
 
 上传同时受 `KOKORO_TTS_REQUEST_MAX_BYTES` 总请求体上限（默认 2 MiB）和参考音频单文件上限约束；需要更大文件时合理调整服务及代理两处限制。
+
+MOSS 克隆只用参考录音。通用客户端附带 `prompt_text` 时，MOSS 会忽略它。ZipVoice 临时克隆需要录音中的实际朗读文字。
 
 相关环境变量：
 
@@ -328,6 +336,8 @@ curl -X POST "$BASE_URL/api/tts" \
 | `response_format` | `format` | 输出格式：`wav`、`pcm`；启用 FFmpeg 后支持 `mp3`、`ogg_opus`/`telegram_voice`、`m4a` |
 | `text` | `input`、`prompt` | `/api/tts` 的文本字段 |
 | `voice` | `speaker` | `/api/tts` 的音色字段 |
+
+`/api/tts` 省略音色时，Kokoro 和 MOSS 使用所选模型配置的默认音色。ZipVoice 的临时克隆可直接上传参考音频和参考文本。
 
 将 `prompt_audio` 上传到 `kokoro` 或其他不支持克隆的模型时，返回 `400 当前模型不支持参考音频克隆`。
 
@@ -429,7 +439,7 @@ ws://localhost:8000/ws/v1/tts
 | `model` | string | 当前默认模型 | 可选，指定模型 ID |
 | `text` | string | 必填 | 待合成文本 |
 | `text_normalization` | string | `default` | 与 HTTP 相同的单请求文本处理选择 |
-| `voice` | string | 模型默认音色 | Kokoro 音色、MOSS 预设或 ZipVoice Profile；临时 ZipVoice 克隆同时提交参考录音与 `prompt_text` |
+| `voice` | string | 模型默认音色 | Kokoro 音色、MOSS 预设或 ZipVoice Profile。ZipVoice 可省略音色并提交参考录音与 `prompt_text` 进行临时克隆 |
 | `speed` | number | 配置默认值 | 范围 `0.5` 到 `2.0`；MOSS 暂不支持语速调节，使用 MOSS 时必须为 `1.0`，否则返回 400 |
 | `format` | string | `pcm_s16le` | 可选 `pcm_s16le` 或 `wav` |
 | `binary` | boolean | `false` | 启用后发送二进制音频帧（需满足条件） |
@@ -625,7 +635,11 @@ curl -X POST "$BASE_URL/v1/audio/batch" \
 - 每个成功项生成一个音频文件
 - `manifest.json` 记录每项的状态、文件名、字节数或错误信息
 
-批量项可单独覆盖 `model`、`voice`、`speed` 和 `filename`。批量接口不支持克隆上传，MOSS 参考音频克隆请使用 `/api/tts` multipart 方式。
+批量项可单独覆盖 `model`、`voice`、`speed` 和 `filename`。批量请求和子项均未指定音色时，各条使用自己的模型默认值。ZipVoice 条目须指定已保存的音色 ID。文件名重复时按输入顺序追加数字后缀，使用 `manifest.json` 中的最终名称读取音频。MOSS 临时参考音频克隆请使用 `/api/tts` multipart 方式。
+
+批次开始时会记录当前模型。子项和批次均省略 `model` 时，或实际使用的 `model` 为 `current`、`default` 时，条目沿用记录的模型。相邻的同模型同设备条目可按批量并发配置执行，切换模型或设备会等待前一组合成结束。
+
+启用保存输出时，写入失败仍会返回已合成的音频。请求记录中会标记 `output_save_failed`，此时没有 `output_path`。
 
 ## 取消请求
 
@@ -648,7 +662,9 @@ WebSocket 客户端也可发送：
 {"type":"cancel"}
 ```
 
-取消操作会阻止后续分段的推送。如果当前分段已进入同步推理阶段，通常会在该分段完成后停止。
+如果记录中请求已结束，取消接口保留并返回原来的终态。WebSocket 在排队时收到 `cancel` 或 `stop`，会撤销排队并返回 `cancelled` 帧，断开连接也会撤销排队。合成中的取消会阻止后续分段的推送。如果当前分段已进入同步推理阶段，通常会在该分段完成后停止。
+
+调用批量合成时，可在 `X-Client-Request-ID` 请求头提供本次批次的唯一 ID。重复提交仍在运行的批次 ID 会返回 409。用该 ID 调用取消接口可取消整批。ZIP 保留已经完成的音频，未完成的条目在 `manifest.json` 中显示为 `cancelled`。已经进入同步推理的条目会等本次推理返回，再丢弃其输出。批次清单仍按输入顺序返回。
 
 ## 管理后台与 Docker 管理接口
 
@@ -799,7 +815,9 @@ ANGEVOICE_IDLE_CHECK_INTERVAL=30
 
 ## 统一请求契约与动态参数
 
-统一接口启用后，HTTP 与 WebSocket 请求在服务内部统一转换为 `SynthesisRequest` 或 `StreamingRequest`，参考条件统一为 `VoiceCondition`。当选择已保存 Voice Profile 时，服务端只采用该 profile 中固化的参考音频和参考文本，不使用页面残留的临时参考条件。Studio 的网页录音、上传、试听、改名和删除均使用通用 Profile/参考音频 API；旧 ZipVoice 路由只作为旧版兼容路径。对于 ZipVoice，参考录音界面会提示官方建议少于 3 秒；服务端允许最长 15 秒且不自动截取，超过建议长度会返回提示信息，超过上限才拒绝。浏览器录音要求 HTTPS 或 localhost 安全来源。
+选择已保存的音色时，HTTP 和 WebSocket 都使用该音色保存的参考录音和原文。管理音色时使用 `/v1/voice-profiles/{engine}`，试听参考录音时使用 `/v1/reference-audio/{engine}/preview`。已有客户端可继续使用旧的 ZipVoice 专用路由。
+
+ZipVoice 建议用少于 3 秒的单人录音加快合成。超过 3 秒时，音色保存与试听会给出时长提示。AngeVoice 默认接受最长 15 秒的录音并保留完整时长。浏览器录音需要 HTTPS 或本机 localhost。[ZipVoice 参考录音说明](https://github.com/k2-fsa/ZipVoice#31-prompt-length)
 
 动态引擎参数可通过模型元数据中的 `parameter_schema` 或下列接口发现：
 

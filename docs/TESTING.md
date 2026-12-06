@@ -1,6 +1,6 @@
-# 测试与质量门禁
+# 运行 AngeVoice 测试
 
-测试保护公开行为、资源生命周期和依赖方向。无权重替身通过不代表真实模型、GPU 或音质通过。
+可以先在没有模型权重的环境运行代码测试。需要检查显卡、输出音频或音质时，请使用实际安装的模型。
 
 ## 可复现环境
 
@@ -31,15 +31,13 @@ uv pip compile requirements/test-torch-cpu.in --universal --python-version 3.11 
 
 | 层 | 位置 / marker | 用途 |
 | --- | --- | --- |
-| Quality | `tests/quality/` / `quality` | 复杂度、依赖方向、i18n、锁文件和治理；CI 前置 job |
-| Contract | `tests/contracts/` / `contract` | 配置优先级、公开载荷、Adapter、错误与生命周期 |
+| Quality | `tests/quality/` / `quality` | 代码复杂度、模块依赖、翻译和依赖锁 |
+| Contract | `tests/contracts/` / `contract` | 配置优先级、公共接口、适配器、错误和模型状态 |
 | Unit | 其他离线测试 | 纯逻辑与单模块行为 |
 | Integration | `integration` | FastAPI、线程、真实 spawn 和包构建；可使用轻量 runtime 替身 |
 | Model smoke | `model_smoke`、`scripts/e2e_loop_test.sh` | 真实权重、Provider、输出音频与部署硬件；按环境运行 |
 
-新增测试按领域和行为命名，优先扩展已有合同。已有文件中的版本后缀保留历史来源，不代表断言只适用于旧版本。
-
-合同分三类：长期行为合同验证输入/输出、错误、优先级、取消和清理；历史记录说明兼容行为或已知缺陷，修复时演进为目标断言；依赖/安全检查只约束明确的 owner、禁止 import 和敏感输出。不能用 helper 名称或唯一 AST 形状锁死合法实现。
+添加测试时，优先在下表对应的文件中补充用例。可从请求与响应、配置优先级、错误、取消和资源清理等可观察行为编写断言。部分文件名含有最初添加测试时的版本号。
 
 | 领域 | 主要测试（路径均相对仓库根） |
 | --- | --- |
@@ -56,8 +54,8 @@ uv pip compile requirements/test-torch-cpu.in --universal --python-version 3.11 
 
 ## 棘轮与变更验证
 
-- CI 全量覆盖率下限为 **70%**；同时核对同环境基线与变更路径，关键行为不能靠全局百分比抵消。
-- `tests/quality/test_architecture_ratchets.py` 使用 AST 近似计数，通用函数门槛 **15**；登记热点只降不升，下降后立即收紧或移除其基线。局部函数独立计分，同名定义取最高分，不能用移动定义隐藏热点。
+- CI 的全量代码覆盖率要求为 **70%**。新增或修复的行为仍需有相应测试。
+- `tests/quality/test_architecture_ratchets.py` 通过 AST 检查函数复杂度，一般上限为 **15**。已有例外记录各自的上限。局部函数独立计算，同名函数取最高值。
 - 模块加载不得形成循环；worker 基础设施不得导入具体模型。扫描不证明运行时所有动态调用都无循环。
 - `tests/quality/studio_copy_debt.json` 当前为空；i18n 扫描拒绝新的未登记固定文案和动态 key，不能扩大 allowlist 消除失败。
 - 先执行变更相关合同、security、quality；生产改动完成后执行完整覆盖率与必要的 Python 3.11/3.12/3.13 验证。纯文档更新不重复模型推理或全量产品测试。
@@ -88,10 +86,12 @@ ZIPVOICE_SMOKE_VOICE=voice_001 bash scripts/e2e_loop_test.sh http://127.0.0.1:81
 
 运行前准备真实模型资产和 ZipVoice Profile。缺少模型或音色的 SKIP 不能算通过。硬件变更核对实际 Provider、无意 CPU fallback、HTTP/WS、取消保留与恢复；音质还需人工试听。
 
+在独立的测试环境运行要发布的版本。模型文件可以从已下载的副本复制，测试凭据、音色、配置和输出请使用独立目录。依次检查三个模型的首次生成和实际运行设备，再检查 MOSS 录音克隆、ZipVoice 临时克隆、保存音色后再次生成，以及流式停止后立即重新生成。如果使用会改写 Host 的 HTTPS 反向代理，请分别测试浏览器登录、网页合成、后台保存和 WebSocket。
+
 资源稳定性使用固定和变化输入，预热后观察 RSS、线程、FD、worker PID 和活动数。关闭响应缓存并确认实际推理命令；HTTP 200、同 PID 或短循环均不能单独证明长期无泄漏。部署与依赖风险见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
 
 ## Python 3.11–3.13 推理依赖
 
-CPU 测试锁同步固定 Torch、TorchAudio、CPU TorchCodec 和打包工具；按前述顺序先安装轻量锁，再安装 Torch CPU 锁，避免把 PyTorch 索引用于所有 Web 依赖。现代 MOSS/ZipVoice extras 声明配套音频依赖；legacy Docker 继续使用自身冻结的 TorchAudio 2.6 链路。
+按文首顺序安装通用测试依赖，再安装 CPU 版 Torch 相关依赖。这样 Web 依赖仍从默认索引下载。旧版 GPU 镜像使用 TorchAudio 2.6；测试旧版兼容模式时请使用对应镜像。
 
 完整推理验收还需 FFmpeg 动态库、模型资产、MOSS 上游固定源码和 ZipVoice vendor，不能以轻量测试通过推导全部推理可用。CPU Docker 可用 `--build-arg PYTHON_VERSION=3.11.18` 或 `3.13.18` 验证边界版本，默认保持 3.12.16。Windows 本地的 FFmpeg DLL 配置与 Linux 发行镜像需分别验收。

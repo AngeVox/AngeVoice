@@ -1,20 +1,14 @@
 # AngeVoice 接入小智 ESP32 后端
 
-这个目录只放 **AngeVoice 对小智后端的无侵入适配文件**：适配器、配置示例、一键安装脚本和教程。它不会修改小智项目的前端源码，也不会把小智项目作为子模块引入。
+安装 AngeVoice 语音适配器后，小智可以使用内置音色，也可以用参考录音生成相似的声音。第一次接入建议从 [小智快速指南](QUICKSTART.md) 开始。已有部署可在下文查找安装参数、智控台预设和克隆配置。
 
-目标是让小智后端可以把 AngeVoice 当成本地中文 TTS 后端使用：
-
-- Kokoro 非流式：最快跑通，最稳。
-- Kokoro WebSocket 流式：日常对话推荐。
-- MOSS 预设音色流式：体验 MOSS-TTS-Nano。
-- MOSS 参考音频克隆：固定一段参考音频，让小智使用克隆音色说话。
-- 智控台预设：可通过安装脚本导入数据库，不改小智前端。
+- **日常对话**可选择 Kokoro 流式播放。
+- **排查连接**时可用 Kokoro 非流式，先确认能生成完整音频。
+- **克隆声音**可选择 MOSS 或 ZipVoice。ZipVoice 还需提供参考录音里实际念的文字。
 
 ## 前置条件
 
-你需要先准备好：
-
-1. 已部署小智 Docker 全模块，目录类似：
+1. 已通过 Docker 部署小智后端。找到保存 Compose 文件和本地配置的目录，例如下面的结构。
 
 ```text
 xiaozhi-server/
@@ -27,6 +21,8 @@ xiaozhi-server/
 ```
 
 > 安装脚本会自动识别 `docker-compose_all.yml` / `docker-compose.yml` / `compose.yml`。飞牛等 NAS 面板把 compose 文件改名为 `docker-compose.yml` 的情况也可以直接使用。
+
+下列安装步骤适用于小智 v0.9.8 的单服务和全模块 Compose 配置。使用其他版本时，请按快速指南先确认小智能播放预置音色。[小智 v0.9.8](https://github.com/xinnan-tech/xiaozhi-esp32-server/releases/tag/v0.9.8)
 
 2. 已启动 AngeVoice，例如：
 
@@ -41,11 +37,11 @@ http://host.docker.internal:8101
 ws://host.docker.internal:8101/ws/v1/tts
 ```
 
-如果小智和 AngeVoice 不在同一台机器，请改成你的实际局域网 IP，例如：
+如果分开部署，请把下面的地址换成运行 AngeVoice 的局域网地址。
 
 ```text
-http://192.168.1.3:8101
-ws://192.168.1.3:8101/ws/v1/tts
+http://192.168.1.10:8101
+ws://192.168.1.10:8101/ws/v1/tts
 ```
 
 ## 方式一：一键安装，推荐
@@ -81,8 +77,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/angevox/AngeVoice/main/xiaoz
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/angevox/AngeVoice/main/xiaozhi/scripts/install-xiaozhi-adapter.sh) \
   --xiaozhi-dir /root/xiaozhi-server \
-  --angevoice-url http://192.168.1.3:8101 \
-  --angevoice-ws ws://192.168.1.3:8101/ws/v1/tts \
+  --angevoice-url http://192.168.1.10:8101 \
+  --angevoice-ws ws://192.168.1.10:8101/ws/v1/tts \
   --mode kokoro-stream
 ```
 
@@ -273,7 +269,7 @@ xiaozhi-server/data/angevoice_prompts/reference.wav
 - 替换后无需重新安装适配器，下一次 TTS 请求会使用新音频。
 - ZipVoice 还要同步修改 `prompt_text`，让它和参考音频实际朗读文本一致。
 
-如果你要准备多个音色，可以这样放：
+可以把多段参考录音按音色分别命名。
 
 ```text
 data/angevoice_prompts/

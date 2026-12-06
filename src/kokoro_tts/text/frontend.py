@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from ..text_segmenter import normalize_reading_layout
 from ..zh_rules import normalize_chinese_rules
 from .legacy import normalize_calendar_dates, normalize_text_for_tts as normalize_with_legacy
 from .protection import protect_spans, restore_spans
@@ -72,10 +73,6 @@ def cfg_with_tn_engine(cfg: object, value: object) -> object:
     return _TextFrontendConfigOverride(cfg, angevoice_tn_engine=engine)
 
 
-def _legacy_normalize(text: str, *, model: str) -> str:
-    return normalize_with_legacy(text, model=model)
-
-
 def _warn_tn_fallback(engine: str, exc: Exception) -> None:
     if engine in _WARNED_TN_FALLBACKS:
         return
@@ -89,20 +86,32 @@ def normalize_for_model(text: str, cfg: object, *, model: str = "kokoro", field_
     if not text:
         return text
     family = _model_family(model)
-    protected, spans = protect_spans(str(text))
     engine = _tn_engine(cfg)
+    value = str(text)
+    if "\n" in value or "\r" in value:
+        return normalize_reading_layout(
+            value,
+            lambda line, previous_line: _normalize_model_text(
+                line, family=family, engine=engine, previous_line=previous_line,
+            ),
+            single_newline_policy=getattr(cfg, "text_single_newline_policy", "auto"),
+        )
+    return _normalize_model_text(value, family=family, engine=engine)
 
+
+def _normalize_model_text(text: str, *, family: str, engine: str, previous_line: str = "") -> str:
+    protected, spans = protect_spans(text, preserve_pinyin=family in {"kokoro", "zipvoice"})
     if engine == "off":
         normalized = normalize_chinese_rules(protected, model=family)
     elif engine == "legacy":
-        normalized = _legacy_normalize(protected, model=family)
+        normalized = normalize_with_legacy(protected, model=family, previous_line=previous_line)
     else:
         try:
-            normalized = normalize_with_wetext(normalize_calendar_dates(protected))
+            normalized = normalize_with_wetext(normalize_calendar_dates(protected, previous_line=previous_line))
             normalized = normalize_chinese_rules(normalized, model=family)
         except TextNormalizerUnavailable as exc:
             _warn_tn_fallback(engine, exc)
-            normalized = _legacy_normalize(protected, model=family)
+            normalized = normalize_with_legacy(protected, model=family, previous_line=previous_line)
 
     return restore_spans(normalized, spans)
 

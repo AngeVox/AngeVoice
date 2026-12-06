@@ -8,11 +8,13 @@ English | [中文](README.md) | [Documentation index](docs/README.md)
 [![Python 3.11–3.13](https://img.shields.io/badge/python-3.11--3.13-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 
-See the [2.7.1 release notes](docs/RELEASE_NOTES_2.7.1.md) for upgrade requirements and behavior changes. The [dependency security baseline](docs/DEPENDENCY_SECURITY.md) records legacy GPU warnings and hardware validation limits.
+**Get started** · [Install with Docker](#install-and-start) · [Install on fnOS](docs/FNOS_FPK.md) · [Connect Xiaozhi](xiaozhi/QUICKSTART.md) · [Call the API](#api-quick-start)
+
+See the [2.7.2 release notes](docs/RELEASE_NOTES_2.7.2.md) for upgrade requirements and behavior changes. The [dependency security baseline](docs/DEPENDENCY_SECURITY.md) records legacy GPU warnings and hardware validation limits.
 
 ## Install and start
 
-Docker and Docker Compose V2 are required. The interactive installer detects the environment and selects a profile:
+Run the installer on your NAS or server with Docker and Docker Compose V2. The installer helps you choose CPU or NVIDIA GPU mode.
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/AngeVox/AngeVoice/main/scripts/install.sh)
@@ -28,26 +30,30 @@ bash scripts/install.sh
 
 The installer provides the `AngeVoice` menu and `scripts/install.sh --status/--restart/--stop/--uninstall`. Remote installs default to `/opt/angevoice`; source installs work in place. Uninstalling containers preserves persistent data.
 
-| Profile | Compose directory | Default URL | Use |
+Checking status, stopping or restarting leaves your files intact. Upgrades preserve your settings and data. If a mode change fails, the installer attempts to bring the previous containers back. [Update and recovery details](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
+
+| Mode | Compose directory | Default port | Use |
 | --- | --- | --- | --- |
-| CPU | `docker/cpu` | `http://localhost:8100` | All three models use CPU paths |
-| GPU | `docker/gpu` | `http://localhost:8101` | NVIDIA primary path with model-specific CPU fallback |
-| Legacy GPU | `docker/legacy-gpu` | `http://localhost:8102` | CUDA 11.8 compatibility option when the standard profile cannot run reliably |
+| CPU | `docker/cpu` | `8100` | No NVIDIA GPU |
+| GPU | `docker/gpu` | `8101` | Start here if you have an NVIDIA GPU |
+| Legacy GPU | `docker/legacy-gpu` | `8102` | Use when standard GPU mode fails |
 
 ```bash
 cd docker/gpu
 docker compose up -d
 ```
 
-Templates use `maxblack777/angevoice-*:v2.7.1`. Try the standard GPU profile first on NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
+Templates use `maxblack777/angevoice-*:v2.7.2`. Try the standard GPU profile first on NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
 
 ## First access and security
 
-Open Studio at `/` and Admin at `/admin`. Docker bootstrap administrator credentials are **`admin / admin123`**. Change them before public exposure and configure an API key, TLS and a trusted reverse proxy. Changed credentials are stored as PBKDF2 hashes in `credentials/`; Chinese administrator names are supported.
+1. From your computer, open your NAS address and port in a browser, for example `http://192.168.1.10:8101` for GPU mode. Use `localhost` when browsing from the machine running AngeVoice.
+2. If Studio asks for a key, go to **Admin → Access and Security → Sign-in and Keys**, reveal the key, and return to Studio to enter it. Docker's initial admin login is **`admin / admin123`**. On a self-managed installation, you can also read `credentials/.angevoice-api-key` in the installation directory.
+3. Keep the example text and Kokoro's default voice, then click **Generate**. The first attempt can take time to download and load model files. When the audio is ready, click **Download** next to the player to save a WAV.
 
-Docker defaults to `KOKORO_API_KEY=auto`. Obtain the key through Admin or the install directory's `credentials/.angevoice-api-key`, then enter it in Studio. Studio remembers access through a signed HttpOnly Cookie; a valid session survives reloads without storing the raw key in localStorage. Key rotation invalidates previous sessions.
+The browser remembers access until the key changes or the session ends. Before opening the service to the public, change the default password and follow the [security guide](docs/SECURITY.md) to configure the key, HTTPS, and your trusted proxy.
 
-If a reverse proxy rewrites the upstream Host, add the browser-facing HTTPS origin under Admin → Configuration → Runtime Settings → Security and access. For example, use `https://voice.example.com`. You can also set `KOKORO_BROWSER_ALLOWED_ORIGINS`. See [HTTPS reverse proxy troubleshooting](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403).
+If a reverse proxy rewrites the upstream Host, add the browser-facing HTTPS origin under Admin → Access & Security → Web Access. For example, use `https://voice.example.com`. You can also set `KOKORO_BROWSER_ALLOWED_ORIGINS`. See [HTTPS reverse proxy troubleshooting](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403).
 
 Preserve **models, prompts, outputs, credentials, config and logs** during upgrades or profile changes. Keep actual credentials out of public ENV files, logs and screenshots. Never load untrusted `.pt` or checkpoint files. Legacy GPU dependencies retain known advisories; see [security notes](docs/SECURITY.md).
 
@@ -63,27 +69,29 @@ Kokoro/MOSS default to `ANGEVOICE_MODEL_SOURCE=auto`: probe Hugging Face and Mod
 
 ZipVoice uses a separate Hugging Face asset manifest and download switch, independent of this automatic selection. For offline preparation, set both `ANGEVOICE_MODEL_SOURCE=offline` and `ZIPVOICE_DOWNLOAD_ENABLED=false`, and preinstall complete, verifiable assets. These switches do not provide process-wide network isolation. See [troubleshooting](docs/TROUBLESHOOTING.md) for paths and source diagnostics.
 
-Studio supports browser recording, upload, Profile save/preview/delete, streaming and stop. Recording requires HTTPS or localhost. APIs provide OpenAI-style synthesis, batch ZIP, base64 responses, request status, caching and resource diagnostics.
+In Studio, you can record or upload reference audio, save a voice for later, and listen as audio is generated. Browser recording requires HTTPS or localhost. The API supports OpenAI-style synthesis, batch downloads, and request status. [Choose a model and use saved voices](docs/MODEL_RUNTIME.md)
 
-Docker/fnOS isolate all models and load them on demand. **Normal cancellation keeps the loaded model**; switching, idle unloading, forced release and failure timeouts have separate policies. Native inference may take time to return. Each Uvicorn worker owns its own models and state; keep one worker on GPU/NAS hosts.
+Docker and fnOS load the model when you first generate speech. After you click Stop, the model stays loaded for the next request. Use one server worker on a GPU host or NAS to avoid loading a separate copy of the model for each worker. [Docker settings](docs/DEPLOYMENT_PROFILES.md)
 
-![Studio model switch](docs/assets/studio-model-switch.png)
+![Selecting Kokoro and a preset voice in Studio](docs/assets/studio-model-switch.png)
 
-![Studio reference-audio clone](docs/assets/studio-voice-clone.png)
+![Uploading a reference recording and entering its transcript for ZipVoice](docs/assets/studio-voice-clone.png)
 
 ## API quick start
 
+Open **API Docs** in Studio for examples filled with your server address. To run the command below directly, replace the address and access key.
+
 ```bash
-BASE_URL=http://localhost:8101
-curl "$BASE_URL/health"
-curl -X POST "$BASE_URL/v1/audio/speech" \
+BASE_URL=http://192.168.1.10:8101
+curl --fail --silent --show-error "$BASE_URL/v1/audio/speech" \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"model":"kokoro","input":"Hello world","voice":"zm_010","response_format":"wav"}' \
-  --output output.wav
+  --data-binary @- --output output.wav <<'JSON'
+{"model":"kokoro","input":"Hello world","voice":"zm_010","response_format":"wav"}
+JSON
 ```
 
-`/health` reports model state. Both `ok` and `idle` can serve requests, and `idle` includes lazy startup and idle unloading. Images built from the current source check HTTP process liveness through `/livez` every 30 seconds, with a 300-second startup grace period. Published `v2.7.1` images still use `/health`.
+`/health` reports model state. Both `ok` and `idle` can serve requests, and `idle` includes lazy startup and idle unloading. Images tagged `v2.7.2` check HTTP process liveness through `/livez` every 30 seconds, with a 300-second startup grace period. Images tagged `v2.7.1` use `/health`.
 
 | Endpoint | Use |
 | --- | --- |
@@ -95,11 +103,13 @@ curl -X POST "$BASE_URL/v1/audio/speech" \
 
 Temporary ZipVoice cloning requires `prompt_text` matching the recording. MP3, OGG Opus and M4A require enabled FFmpeg conversion; WebSockets use PCM/WAV chunks. See [API reference](docs/API_REFERENCE.md) and [reader integration](docs/ANGE_READER_BACKEND_ADAPTER.md).
 
+To correct a Mandarin reading in Kokoro or ZipVoice, replace the character with a lowercase pinyin syllable and its tone number, such as `<chang2>` for cháng or `<zhang3>` for zhǎng. Put each syllable in its own pair of angle brackets. [Examples](docs/MODEL_RUNTIME.md#手动指定读音)
+
 ## Xiaozhi and development
 
-The [xiaozhi adapter kit](xiaozhi/README.md) contains adapters, the installer and database console presets. New mounts require recreating the server container. Console-managed deployments must not mix local TTS configuration. ZipVoice requires the recording's actual transcript.
+Use the [Xiaozhi quick start](xiaozhi/QUICKSTART.md) for a first connection. See the [adapter reference](xiaozhi/README.md) for installer options and console presets.
 
-Python 3.11–3.13 is supported. The distribution is `angevoice`; the import package remains `kokoro_tts`, with both `angevoice` and `kokoro-tts` CLI commands. See [testing](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md) and [new model adapters](docs/NEW_MODEL_ADAPTER_GUIDE.md).
+Use Python 3.11–3.13 to work from source. Import `kokoro_tts` in Python or run `angevoice` or `kokoro-tts` on the command line. For contributions, see [running tests](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md), and [adding a model](docs/NEW_MODEL_ADAPTER_GUIDE.md).
 
 ## Limits and licensing
 

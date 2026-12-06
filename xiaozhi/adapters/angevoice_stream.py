@@ -24,6 +24,7 @@ import queue
 import threading
 import traceback
 import wave
+from contextlib import aclosing
 from io import BytesIO
 
 import aiohttp
@@ -53,8 +54,8 @@ class _BackgroundLoop:
         self._loop.run_forever()
 
     def run_coro(self, coro, timeout: float = 180):
-        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return future.result(timeout=timeout)
+        future = asyncio.run_coroutine_threadsafe(asyncio.wait_for(coro, timeout), self._loop)
+        return future.result()
 
     def close(self):
         self._loop.call_soon_threadsafe(self._loop.stop)
@@ -148,8 +149,7 @@ class TTSProvider(TTSProviderBase):
                     self._reset_pcm_converter()
                 elif ContentType.TEXT == message.content_type:
                     self.tts_text_buff.append(message.content_detail)
-                    segment_text = self._get_segment_text()
-                    if segment_text:
+                    while (segment_text := self._get_segment_text()):
                         self.to_tts_single_stream(segment_text, message.sentence_id)
                 elif ContentType.FILE == message.content_type:
                     self._process_remaining_text_stream(opus_handler=self.handle_opus)
@@ -194,17 +194,20 @@ class TTSProvider(TTSProviderBase):
 
     async def _stream_text(self, text: str, sentence_id: str | None = None) -> None:
         self._reset_pcm_converter()
-        async for typ, payload in self._iter_stream_events(text):
-            if self.conn.stop_event.is_set() or self.conn.client_abort:
-                break
-            if typ == "meta":
-                self._apply_stream_meta(payload)
-            elif typ == "audio" and payload:
-                self._push_audio_bytes(payload, sentence_id)
-            elif typ == "done":
-                break
-            elif typ == "error":
-                raise Exception(payload.decode("utf-8", errors="ignore") if isinstance(payload, bytes) else str(payload))
+        async with aclosing(self._iter_stream_events(text)) as events:
+            async for typ, payload in events:
+                if self.conn.stop_event.is_set() or self.conn.client_abort:
+                    return
+                if sentence_id is not None and sentence_id != self.conn.sentence_id:
+                    return
+                if typ == "meta":
+                    self._apply_stream_meta(payload)
+                elif typ == "audio" and payload:
+                    self._push_audio_bytes(payload, sentence_id)
+                elif typ == "done":
+                    break
+                elif typ == "error":
+                    raise Exception(payload.decode("utf-8", errors="ignore") if isinstance(payload, bytes) else str(payload))
         self._flush_source_pcm_buffer()
         self._flush_pcm_buffer(end_of_stream=False)
 

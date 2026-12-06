@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import HTTPException
@@ -16,12 +16,25 @@ if TYPE_CHECKING:
     from ..service_state import ServiceState
 
 
+@dataclass(frozen=True)
+class PreparedSynthesisRequest(SynthesisRequest):
+    runtime_model_id: str = ""
+    parent_request_id: str = ""
+
+
+@dataclass(frozen=True)
+class PreparedStreamingRequest(StreamingRequest):
+    runtime_model_id: str = ""
+
+
 class RequestPreparation:
     """Keep model resolution and request-scoped text policy together."""
 
     def __init__(self, state: ServiceState, model_id: str | None, text_normalization: str | None, request_id: str):
         self.state = state
-        self.model_id = state.model_manager.normalize_model_id(model_id)
+        resolution = state.model_manager.resolve_enabled_model(model_id)
+        self.model_id = resolution.canonical_id
+        self.runtime_model_id = resolution.runtime_id
         self.request_id = request_id
         try:
             self.text_config = cfg_with_tn_engine(state.cfg, text_normalization)
@@ -36,8 +49,11 @@ class RequestPreparation:
     def resolve_condition(
         self, voice: str, *, prompt_audio_path: str | None, prompt_audio_id: str, prompt_text: str
     ) -> VoiceCondition:
+        requested_voice = str(voice or "").strip()
+        if not requested_voice:
+            requested_voice = self.state.model_manager.default_voice_for(self.model_id)
         return self.state.voice_profiles.resolve_condition(
-            self.model_id, voice, prompt_audio_path=prompt_audio_path,
+            self.model_id, requested_voice, prompt_audio_path=prompt_audio_path,
             prompt_audio_id=prompt_audio_id, prompt_text=prompt_text,
         )
 

@@ -24,8 +24,8 @@ extra_hosts:
 如果还是失败，改成局域网 IP：
 
 ```yaml
-api_url: ws://192.168.1.3:8101/ws/v1/tts
-http_url: http://192.168.1.3:8101
+api_url: ws://192.168.1.10:8101/ws/v1/tts
+http_url: http://192.168.1.10:8101
 ```
 
 ## 2. 适配器导入失败
@@ -47,7 +47,7 @@ docker exec -it xiaozhi-esp32-server ls -lah /opt/xiaozhi-esp32-server/core/prov
 
 ## 3. 智控台改了配置但没生效
 
-带智控台的小智版本可能以数据库配置为准，`data/.config.yaml` 只是兜底。请到智控台：
+使用智控台时，设备可能读取智控台中保存的语音配置。请检查以下位置。
 
 ```text
 语音合成 → 新增 / 创建副本

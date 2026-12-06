@@ -371,7 +371,7 @@ class MossNanoEngine(MossStreamingMixin):
         """
         self._validate_request(text=text, voice=voice, speed=speed)
         prepared_text = self._clean_text(text, text_prepared=text_prepared)
-        segments = self._segment_text(prepared_text)
+        segments = self._segment_text(prepared_text, text_prepared=text_prepared)
         prompt_audio = prompt_audio_path or (
             str(self.config.moss_prompt_audio_path) if self.config.moss_prompt_audio_path else None
         )
@@ -795,12 +795,14 @@ class MossNanoEngine(MossStreamingMixin):
             text_prepared=text_prepared,
         )
 
-    def _segment_text(self, text: str) -> list[str]:
+    def _segment_text(self, text: str, *, text_prepared: bool = False) -> list[str]:
+        # Prepared line breaks already carry punctuation. Keep short lines in
+        # the same inference context so MOSS can render the pause naturally.
         return moss_segment_text(
             text,
             max_text_length=int(self.config.max_text_length),
             segment_length=int(self._effective_segment_length()),
-            single_newline_policy=str(getattr(self.config, "text_single_newline_policy", "auto")),
+            single_newline_policy="space" if text_prepared else self.config.text_single_newline_policy,
         )
 
     def _vram_status(self, *, refresh: bool = False) -> dict:

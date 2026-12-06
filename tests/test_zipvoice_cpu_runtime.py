@@ -108,6 +108,10 @@ def loading_runtime(request, tmp_path, monkeypatch):
             checkpoint(self.kind + "_eval")
             return self
 
+    class Tokenizer(Component):
+        def __init__(self, *, token_file):
+            super().__init__("tokenizer")
+
     fake_torch = types.SimpleNamespace(
         set_num_threads=lambda n: checkpoint("threads"),
         set_num_interop_threads=lambda n: checkpoint("interop"),
@@ -124,7 +128,7 @@ def loading_runtime(request, tmp_path, monkeypatch):
         "zipvoice.models.zipvoice_distill": types.SimpleNamespace(
             ZipVoiceDistill=lambda **kw: Component("model")),
         "zipvoice.tokenizer.tokenizer": types.SimpleNamespace(
-            EmiliaTokenizer=lambda **kw: Component("tokenizer")),
+            EmiliaTokenizer=Tokenizer),
         "zipvoice.utils.checkpoint": types.SimpleNamespace(
             load_checkpoint=lambda **kw: checkpoint("checkpoint")),
         "zipvoice.utils.feature": types.SimpleNamespace(VocosFbank=lambda: Component("features")),
@@ -132,6 +136,60 @@ def loading_runtime(request, tmp_path, monkeypatch):
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     return runtime, state, request.param
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens", "expected"),
+    [
+        ("长达二千年。", ["长", "达", "二千年", "。"], "<chang2><da2>二千年."),
+        ("孩子长大了。", ["孩子", "长大", "了", "。"], "孩子长大了."),
+        ("https://example.test/长达", [], "https://example.test/长达"),
+        ("身长达两米。", ["身长", "达", "两米", "。"], "身长达两米."),
+        ("[长达]长达两米。", ["[", "长", "达", "]", "长", "达", "两米", "。"], "[长达]<chang2><da2>两米."),
+    ],
+)
+def test_phrase_reading_uses_native_pinyin_tags_at_word_boundaries(monkeypatch, text, tokens, expected):
+    from kokoro_tts.zipvoice.pronunciation import create_tokenizer
+
+    class Tokenizer:
+        def __init__(self, *, token_file):
+            assert token_file == "tokens.txt"
+
+        def preprocess_text(self, value):
+            return value.replace("。", ".")
+
+    def tokenize(value):
+        start = 0
+        for word in tokens:
+            stop = start + len(word)
+            yield word, start, stop
+            start = stop
+        assert start == len(value)
+
+    monkeypatch.setitem(sys.modules, "jieba", types.SimpleNamespace(tokenize=tokenize))
+    tokenizer = create_tokenizer(Tokenizer, token_file="tokens.txt")
+    assert tokenizer.preprocess_text(text) == expected
+    assert Tokenizer(token_file="tokens.txt").preprocess_text(text) == text.replace("。", ".")
+
+
+@pytest.mark.parametrize(
+    ("text", "kokoro", "zipvoice"),
+    [
+        ("较长录音仍可使用，最长允许十五秒。", "较常录音仍可使用，最常允许十五秒。",
+         "<jiao4><chang2>录音仍可使用，<zui4><chang2>允许十五秒。"),
+        ("限制录音时长", "限制录音时常", "限制录音<shi2><chang2>"),
+        ("时长", "时常", "<shi2><chang2>"),
+        ("部长达成协议，孩子长大了。", "部长达成协议，孩子长大了。", "部长达成协议，孩子长大了。"),
+        ("他小时长得像父亲。", "他小时长得像父亲。", "他小时长得像父亲。"),
+        ("直播时长时间停电了。", "直播时长时间停电了。", "直播时长时间停电了。"),
+        ("[时长] https://example.test/最长", "[时长] https://example.test/最长", "[时长] https://example.test/最长"),
+    ],
+)
+def test_contextual_readings_with_jieba(text, kokoro, zipvoice):
+    from kokoro_tts.text.polyphone import apply_contextual_readings
+
+    assert apply_contextual_readings(text, model="kokoro") == kokoro
+    assert apply_contextual_readings(text, model="zipvoice") == zipvoice
 
 
 @pytest.mark.parametrize("stage", ["tokenizer", "model", "vocoder", "vocoder_eval", "features"])
@@ -620,6 +678,39 @@ def test_zipvoice_temporary_reference_route_accepts_omitted_or_empty_voice(tmp_p
         manager.stop_idle_timer()
 
 
+def test_multipart_reference_keeps_the_model_selected_before_upload(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from kokoro_tts.routes import audio as audio_routes
+    from kokoro_tts.server import create_app
+
+    cfg = _cfg(tmp_path)
+    cfg.default_model = "zipvoice"
+    app = create_app(config=cfg)
+    state = app.state.angevoice
+    save_upload = audio_routes._save_prompt_audio_upload
+
+    async def save_then_switch(*args):
+        upload = await save_upload(*args)
+        state.model_manager.switch_model("kokoro", load=False)
+        return upload
+
+    async def respond(request):
+        assert request.model_id == "zipvoice"
+        assert state.model_manager.current_model_id == "kokoro"
+        assert request.condition.prompt_text == "参考文本。"
+        assert Path(request.condition.prompt_audio_path).is_file()
+        return _float_wav_bytes(), "audio/wav"
+
+    monkeypatch.setattr(audio_routes, "_save_prompt_audio_upload", save_then_switch)
+    monkeypatch.setattr(state.synthesis, "response_threaded", respond)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/tts", data={"text": "你好世界。", "prompt_text": "参考文本。"},
+            files={"prompt_audio": ("reference.wav", _float_wav_bytes(), "audio/wav")},
+        )
+    assert response.status_code == 200, response.text
+
+
 def test_zipvoice_saved_profile_route_persists_and_serves_pcm16_reference(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -653,7 +744,8 @@ def test_zipvoice_saved_profile_route_persists_and_serves_pcm16_reference(tmp_pa
 
 
 
-def test_zipvoice_websocket_segmented_stream_uses_saved_profile_context(tmp_path):
+@pytest.mark.parametrize("reference_source", ["selected", "legacy_default", "upload"])
+def test_zipvoice_websocket_resolves_reference_context(tmp_path, reference_source):
     import base64
 
     from fastapi.testclient import TestClient
@@ -688,7 +780,7 @@ def test_zipvoice_websocket_segmented_stream_uses_saved_profile_context(tmp_path
             return {"id": "zipvoice", "loaded": True, "voice_clone_supported": True}
 
         def synthesize_stream(self, text, voice="", speed=1.0, fmt="pcm_s16le", *, prompt_audio_path=None, prompt_text="", cancel_check=None):
-            self.kwargs = {"prompt_audio_path": prompt_audio_path, "prompt_text": prompt_text}
+            self.kwargs = {"voice": voice, "prompt_audio_path": prompt_audio_path, "prompt_text": prompt_text}
             yield {"type": "started", "segments": 1, "sample_rate": 24000, "channels": 1, "format": "pcm_s16le", "stream_mode": "segmented"}
             yield {"type": "audio", "index": 0, "data": base64.b64encode(b"\\x00\\x00").decode("ascii"), "sample_rate": 24000, "channels": 1, "format": "pcm_s16le"}
             yield {"type": "done", "total_segments": 1, "total_audio_chunks": 1}
@@ -696,13 +788,26 @@ def test_zipvoice_websocket_segmented_stream_uses_saved_profile_context(tmp_path
     stream_engine = FakeZipVoiceStreamEngine()
     state.model_manager._engines["zipvoice"] = stream_engine
 
+    payload = {"text": "流式测试。", "model": "zipvoice", "format": "pcm_s16le"}
+    if reference_source == "selected":
+        payload["voice"] = "voice_ws"
+    if reference_source == "upload":
+        payload["prompt_text"] = "临时录音对应的文字。"
+        payload["prompt_audio"] = {"filename": "reference.wav", "data": base64.b64encode(_float_wav_bytes()).decode("ascii")}
     with TestClient(app) as client:
         with client.websocket_connect("/ws/v1/tts") as ws:
-            ws.send_json({"text": "流式测试。", "model": "zipvoice", "voice": "voice_ws", "format": "pcm_s16le"})
+            ws.send_json(payload)
             frames = [ws.receive_json(), ws.receive_json(), ws.receive_json()]
     assert [frame["type"] for frame in frames] == ["started", "audio", "done"]
-    assert stream_engine.kwargs["prompt_text"] == "这是对应的参考文本。"
-    assert Path(stream_engine.kwargs["prompt_audio_path"]).as_posix().endswith("/voice_ws/reference.wav")
+    reference_path = Path(stream_engine.kwargs["prompt_audio_path"])
+    if reference_source == "upload":
+        assert stream_engine.kwargs["voice"] == ""
+        assert stream_engine.kwargs["prompt_text"] == payload["prompt_text"]
+        assert not reference_path.exists()
+    else:
+        assert stream_engine.kwargs["voice"] == "voice_ws"
+        assert stream_engine.kwargs["prompt_text"] == "这是对应的参考文本。"
+        assert reference_path.as_posix().endswith("/voice_ws/reference.wav")
 
 
 
@@ -854,12 +959,13 @@ def test_zipvoice_frontend_preview_is_not_reloaded_by_status_poll_and_saved_voic
     assert "payload.prompt_text = els.promptText.value.trim()" not in js
     assert "isZipVoice" not in js
     assert "t('studio.preview.generate')" in js
-    assert _catalog("zh-cn")["studio.preview.generate"] == "生成示例音频"
-    assert _catalog("en")["studio.preview.generate"] == "Generate sample audio"
+    assert _catalog("zh-cn")["studio.preview.generate"] == "用所选音色试听"
+    assert _catalog("en")["studio.preview.generate"] == "Preview selected voice"
 
 
 def test_zipvoice_ui_explains_reference_text_is_not_target_text():
     """界面必须明确区分参考文本和合成正文，降低误操作风险。"""
     html = (Path(__file__).resolve().parents[1] / "src" / "kokoro_tts" / "templates" / "index.html").read_text(encoding="utf-8")
-    assert "参考文本仅用于描述参考录音和克隆音色" in html
-    assert "正文请填写在上方“合成文本”区域" in html
+    assert "录音里念的文字（必填）" in html
+    assert "要生成的内容请写在上方" in html
+    assert html.index('id="prompt-text"') < html.index('id="zipvoice-details"')

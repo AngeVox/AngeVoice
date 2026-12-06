@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
+
+from .protection import protect_spans, restore_spans
 
 try:
     from pypinyin import pinyin as _py_pinyin, Style as _py_Style
@@ -280,6 +283,52 @@ _POLYPHONE_PHRASES_KOKORO = (
 # MOSS：默认留空，它的 G2P 原生处理多音字。
 # 后续如有确认有效的修正再添加到这里。
 _POLYPHONE_PHRASES_MOSS: tuple = ()
+
+class _PhraseReading(NamedTuple):
+    kokoro_text: str
+    zipvoice_pinyin: tuple[str, ...]
+
+
+_CONTEXTUAL_READINGS = {
+    "时长": _PhraseReading("时常", ("shi2", "chang2")),
+    "较长": _PhraseReading("较常", ("jiao4", "chang2")),
+    "最长": _PhraseReading("最常", ("zui4", "chang2")),
+    "长达": _PhraseReading("常达", ("chang2", "da2")),
+}
+_CONTEXTUAL_PHRASES = "|".join(re.escape(phrase) for phrase in sorted(_CONTEXTUAL_READINGS, key=len, reverse=True))
+_MARKUP_OR_PHRASE = re.compile(rf"<[^<>]*>|\[[^\[\]]*\]|(?P<phrase>{_CONTEXTUAL_PHRASES})")
+
+
+def apply_contextual_readings(text: str, *, model: str) -> str:
+    """Apply fixed readings at word boundaries, preserving URLs and explicit pronunciation tags."""
+    if not any(phrase in text for phrase in _CONTEXTUAL_READINGS):
+        return text
+
+    protected, spans = protect_spans(text)
+    matches = tuple(match for match in _MARKUP_OR_PHRASE.finditer(protected) if match.group("phrase"))
+    if not matches:
+        return text
+
+    import jieba
+
+    # A short phrase may span tokens, but it must not overlap another word.
+    boundaries = {start for _, start, _ in jieba.tokenize(protected)}
+    boundaries.add(len(protected))
+    parts: list[str] = []
+    previous_end = 0
+    for match in matches:
+        start, end = match.span()
+        if start not in boundaries or end not in boundaries:
+            continue
+        reading = _CONTEXTUAL_READINGS[match.group("phrase")]
+        parts.append(protected[previous_end:start])
+        if model == "zipvoice":
+            parts.extend(f"<{syllable}>" for syllable in reading.zipvoice_pinyin)
+        else:
+            parts.append(reading.kokoro_text)
+        previous_end = end
+    parts.append(protected[previous_end:])
+    return restore_spans("".join(parts), spans)
 
 # 正则覆盖属于语法类修正（只→支、地→的），对所有模型生效。
 _REGEX_OVERRIDES = (

@@ -55,6 +55,8 @@ class ModelRegistryMixin:
         prompt_audio_id: str = "",
         prompt_text: str = "",
         generation_params: dict | None = None,
+        *,
+        parent_request_id: str = "",
     ):
         request = self.synthesis.build_request(
             text=text,
@@ -67,6 +69,7 @@ class ModelRegistryMixin:
             prompt_text=prompt_text,
             engine_params=generation_params,
             request_id=request_id,
+            parent_request_id=parent_request_id,
         )
         return await self.synthesis.response_threaded(request)
 

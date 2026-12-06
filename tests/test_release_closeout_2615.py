@@ -1,4 +1,4 @@
-"""Release closeout contracts for AngeVoice 2.7.1."""
+"""Release closeout contracts for the current AngeVoice version."""
 
 from __future__ import annotations
 
@@ -6,14 +6,11 @@ import ast
 import re
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
+import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "2.7.1"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 IMAGE_TAG = f"v{VERSION}"
 
 
@@ -28,9 +25,7 @@ def _module_version() -> str:
     raise AssertionError("__version__ not found")
 
 
-def test_project_and_package_versions_are_aligned_to_2615():
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == VERSION
+def test_package_and_manifest_versions_match_pyproject():
     assert _module_version() == VERSION
 
     manifest = (ROOT / "packaging/fnos/AngeVoice/manifest").read_text(encoding="utf-8")
@@ -38,7 +33,7 @@ def test_project_and_package_versions_are_aligned_to_2615():
     assert f"v{VERSION}" in manifest
 
 
-def test_release_docker_and_fnos_templates_use_v_prefixed_2615_tags():
+def test_release_docker_and_fnos_templates_use_v_prefixed_version_tags():
     compose_files = [
         ROOT / "docker/cpu/docker-compose.yml",
         ROOT / "docker/gpu/docker-compose.yml",
@@ -61,7 +56,7 @@ def test_public_release_docs_do_not_contain_internal_coordination_terms():
         ROOT / "README_EN.md",
         ROOT / "CHANGELOG.md",
         ROOT / "docs/README.md",
-        ROOT / "docs/RELEASE_NOTES_2.7.1.md",
+        ROOT / f"docs/RELEASE_NOTES_{VERSION}.md",
         ROOT / "packaging/fnos/AngeVoice/manifest",
     ]
     disallowed = re.compile(

@@ -77,15 +77,13 @@ def _runtime_result(*, saved: str = "", language: str = "unknown", ready_state: 
       const textNode = new FakeNode({{ i18n: 'top.title' }});
       const placeholderNode = new FakeNode({{ i18nPlaceholder: 'compose.placeholder' }});
       const titleNode = new FakeNode({{ i18nTitle: 'top.theme' }});
-      const ariaNode = new FakeNode({{ i18nAriaLabel: 'text_tools.eyebrow' }});
-      const autoSlot = new FakeNode({{ i18nSlot: 'auto' }});
-      autoSlot.textContent = 'KOKORO_API_KEY=auto';
+      const ariaNode = new FakeNode({{ i18nAriaLabel: 'compose.placeholder' }});
       const adminSlot = new FakeNode({{ i18nSlot: 'admin', i18n: 'settings.admin_link' }});
       adminSlot.textContent = '管理后台';
       const sessionSlot = new FakeNode({{ i18nSlot: 'session', i18n: 'settings.session_notice' }});
       sessionSlot.textContent = '保存会话';
       const templateNode = new FakeNode({{ i18nTemplate: 'settings.hint' }});
-      templateNode.append(autoSlot, adminSlot, sessionSlot);
+      templateNode.append(adminSlot, sessionSlot);
       const currentNode = new FakeNode();
       const zhChoice = new FakeNode({{ localeChoice: 'zh-CN' }});
       const enChoice = new FakeNode({{ localeChoice: 'en' }});
@@ -136,7 +134,7 @@ def _runtime_result(*, saved: str = "", language: str = "unknown", ready_state: 
       const fixture = {{
         runtime, storage, storageWrites, dispatched, document, documentListeners,
         FakeNode,
-        nodes: {{ textNode, templateNode, autoSlot, adminSlot, sessionSlot, placeholderNode, titleNode, ariaNode, currentNode, zhChoice, enChoice, firstMenu, secondMenu }}
+        nodes: {{ textNode, templateNode, adminSlot, sessionSlot, placeholderNode, titleNode, ariaNode, currentNode, zhChoice, enChoice, firstMenu, secondMenu }}
       }};
       {actions}
     """
@@ -260,15 +258,14 @@ def test_translate_and_apply_locale_contracts() -> None:
     assert result["stored"] == result["lang"] == result["datasetLocale"] == "en"
     assert result["text"] == "Chinese TTS Studio"
     assert result["richText"] == (
-        "Production templates can use KOKORO_API_KEY=auto to generate a key on first start. "
-        "If Admin is enabled, view or rotate it in Admin. After saving, Studio remembers this browser "
-        "with a secure HttpOnly session cookie; clear access here or rotate the API Key to revoke it."
+        "Find the key in Admin → Access and Security → Sign-in and Keys. "
+        "This browser remembers access after you save."
     )
-    assert result["richSlots"] == ["auto", "admin", "session"]
+    assert result["richSlots"] == ["admin", "session"]
     assert result["richInnerHTML"] == ""
     assert result["placeholder"] == "Enter text to synthesize"
     assert result["title"] == result["ariaLabel"] == "Toggle theme"
-    assert result["ariaOnlyLabel"] == "Text Preprocessing"
+    assert result["ariaOnlyLabel"] == "Enter text to synthesize"
     assert result["ariaOnlyTitle"] is None
     assert result["activeZh"] is False
     assert result["activeEn"] is True
@@ -299,7 +296,7 @@ def test_rich_translation_templates_fail_closed_for_missing_or_unused_slots() ->
           let missing = '';
           let unused = '';
           try {
-            fixture.runtime.renderTranslationTemplate(host, 'settings.hint', { auto: slot }, 'en');
+            fixture.runtime.renderTranslationTemplate(host, 'settings.hint', { session: slot }, 'en');
           } catch (error) {
             missing = String(error.message || error);
           }
@@ -353,8 +350,8 @@ def test_catalogs_are_frozen_side_effect_free_native_esm_modules() -> None:
     payload = json.loads(completed.stdout)
     assert payload["exportsOnlyMessages"] is True
     assert payload["allFrozen"] is True
-    assert payload["zhDomainCounts"][:3] == [15, 192, 359]
-    assert payload["enDomainCounts"][:3] == [15, 192, 359]
+    assert payload["zhDomainCounts"][:3] == [15, 192, 375]
+    assert payload["enDomainCounts"][:3] == [15, 192, 375]
     assert payload["zhDomainCounts"][3] == payload["enDomainCounts"][3]
     assert payload["zhCount"] == payload["enCount"] == sum(payload["zhDomainCounts"])
     assert payload["sameKeys"] is True
@@ -373,14 +370,14 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
         "studio.error.session_save_failed_status",
         "studio.error.request_failed",
         "studio.error.api_key_rotated",
-        "studio.error.model_switch_failed",
+        "studio.error.model_load_failed",
+        "studio.error.invalid_pinyin_tag",
         "studio.error.generation_failed",
         "studio.error.session_expired",
         "studio.error.websocket_failed",
         "studio.error.reference_audio_read_failed",
         "studio.error.stream_synthesis_failed",
         "studio.error.stream_playback_failed",
-        "studio.error.model_wake_failed",
         "studio.error.synthesis_safe_fallback",
     ]
     paths = {
@@ -407,7 +404,7 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
     result = json.loads(completed.stdout)
     expected_zh = {
         "studio.error.session_remove_failed": "未能清除已保存的会话，请重试。",
-        "studio.error.browser_origin_forbidden": "浏览器来源被拒绝。请从内网打开管理后台，在「配置 → 运行配置 → 安全访问」添加外部 HTTPS 来源，并检查反代协议和 Host。",
+        "studio.error.browser_origin_forbidden": "浏览器来源被拒绝。请从内网打开管理后台，在「访问与安全 → 网页访问」添加浏览器里使用的 HTTPS 地址。",
         "studio.error.no_synthesizable_text": "未检测到可合成的中文或英文文本\n当前内容包含代码、数字或符号，暂不适合直接语音合成\n请修改为自然语言后重试",
         "studio.error.ffmpeg_disabled": "当前未启用 FFmpeg 转码。请在管理后台启用后，再请求 mp3、ogg_opus、telegram_voice 或 m4a。",
         "studio.error.ffmpeg_unavailable": "FFmpeg 不可用。请确认服务环境已安装 ffmpeg，或在管理后台配置正确的 ffmpeg 路径。",
@@ -417,19 +414,19 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
         "studio.error.session_save_failed_status": "会话保存失败 ({status})",
         "studio.error.request_failed": "请求失败",
         "studio.error.api_key_rotated": "API Key 无效或已轮换，请在设置中重新填写后再操作音色与试听。",
-        "studio.error.model_switch_failed": "模型切换失败",
-        "studio.error.generation_failed": "生成失败",
+        "studio.error.model_load_failed": "模型未能启动，请联系管理员在「模型管理」中检查模型文件和运行状态。",
+        "studio.error.invalid_pinyin_tag": "请检查拼音标记。每对尖括号内写一个带声调数字的音节，例如 chang2。",
+        "studio.error.generation_failed": "暂时没能生成语音。请重试，或请管理员查看诊断。",
         "studio.error.session_expired": "访问会话已失效，请在设置中重新输入 API Key。",
         "studio.error.websocket_failed": "WebSocket 连接失败",
         "studio.error.reference_audio_read_failed": "参考音频读取失败",
         "studio.error.stream_synthesis_failed": "流式合成失败",
         "studio.error.stream_playback_failed": "流式播放处理失败，已停止本次合成",
-        "studio.error.model_wake_failed": "模型唤醒失败",
         "studio.error.synthesis_safe_fallback": "合成失败，请检查输入内容后重试",
     }
     expected_en = {
         "studio.error.session_remove_failed": "Could not remove the saved session. Try again.",
-        "studio.error.browser_origin_forbidden": "Browser origin rejected. Open Admin from the local network, add the external HTTPS origin under Configuration → Runtime Settings → Security and access, and check the proxy scheme and Host.",
+        "studio.error.browser_origin_forbidden": "Browser origin rejected. Open Admin from the local network, then add the HTTPS address you use in the browser under Access & Security → Web Access.",
         "studio.error.no_synthesizable_text": "No synthesizable Chinese or English text was detected.\nThe current content contains code, numbers, or symbols and is not suitable for direct speech synthesis.\nRewrite it as natural language and try again.",
         "studio.error.ffmpeg_disabled": "FFmpeg transcoding is disabled. Enable it in Admin before requesting mp3, ogg_opus, telegram_voice, or m4a.",
         "studio.error.ffmpeg_unavailable": "FFmpeg is unavailable. Confirm that ffmpeg is installed, or configure the correct ffmpeg path in Admin.",
@@ -439,14 +436,14 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
         "studio.error.session_save_failed_status": "Could not save the session ({status}).",
         "studio.error.request_failed": "Request failed",
         "studio.error.api_key_rotated": "The API key is invalid or has been rotated. Enter it again in Settings before managing voices or previews.",
-        "studio.error.model_switch_failed": "Model switch failed",
-        "studio.error.generation_failed": "Generation failed",
+        "studio.error.model_load_failed": "The model could not start. Ask the administrator to check its files and status in Model Management.",
+        "studio.error.invalid_pinyin_tag": "Check the pinyin tag. Put one syllable and its tone number, such as chang2, in each pair of angle brackets.",
+        "studio.error.generation_failed": "Speech could not be generated. Try again or ask the administrator to check diagnostics.",
         "studio.error.session_expired": "The access session has expired. Enter the API key again in Settings.",
         "studio.error.websocket_failed": "WebSocket connection failed",
         "studio.error.reference_audio_read_failed": "Could not read the reference audio",
         "studio.error.stream_synthesis_failed": "Streaming synthesis failed",
         "studio.error.stream_playback_failed": "Streaming playback failed and this synthesis was stopped",
-        "studio.error.model_wake_failed": "Model wake failed",
         "studio.error.synthesis_safe_fallback": "Synthesis failed. Check the input and try again.",
     }
     assert result["zh"] == expected_zh
@@ -546,7 +543,7 @@ def test_admin_removes_lite_map_and_rerenders_safe_locale_dependent_regions() ->
     assert "escapeHtml(t(tab.labelKey))" in source
     copy_source = source[source.index("function currentAdminPresentationCopy") : source.index("const $ =")]
     passive_keys = re.findall(r"t\('presentation\.([a-z0-9_]+)'", copy_source)
-    assert len(passive_keys) == len(set(passive_keys)) == 69
+    assert len(passive_keys) == len(set(passive_keys)) == 79
     assert {
         "load": "action.load",
         "switch": "action.switch",
@@ -563,9 +560,8 @@ def test_admin_removes_lite_map_and_rerenders_safe_locale_dependent_regions() ->
     assert "apiKeyStatus: (state, source, preview) => t('presentation.api_key_status', { state, source, preview })" in copy_source
     assert "function renderRuntimeConfigNote(payload)" in source
     runtime_note = source[source.index("function renderRuntimeConfigNote") : source.index("function renderConfigForms")]
-    assert "renderTranslationTemplate(note, 'config.runtime.has_overrides', { count: countNode, path: pathNode })" in runtime_note
+    assert "renderTranslationTemplate(note, 'config.runtime.has_overrides', { count: countNode })" in runtime_note
     assert "document.createElement('b')" in runtime_note
-    assert "document.createElement('code')" in runtime_note
     assert "innerHTML" not in runtime_note
     render_config = source[source.index("function renderConfigForms") : source.index("function renderProfiles")]
     assert "renderRuntimeConfigNote(payload)" in render_config
@@ -578,6 +574,7 @@ def test_admin_removes_lite_map_and_rerenders_safe_locale_dependent_regions() ->
     body = listener.group("body")
     calls = re.findall(r"\b(render[A-Za-z]+)\s*\(", body)
     assert calls == [
+        "renderConfigFeedback",
         "renderRefreshState",
         "renderRefreshState",
         "renderAdminSubnav",

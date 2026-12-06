@@ -8,11 +8,13 @@
 [![Python 3.11–3.13](https://img.shields.io/badge/python-3.11--3.13-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 
-2.7.1 的升级条件和行为变化见 [发布说明](docs/RELEASE_NOTES_2.7.1.md)。[依赖安全基线](docs/DEPENDENCY_SECURITY.md)说明旧 GPU 告警和硬件验证范围。
+**第一次使用** · [Docker 安装](#安装与启动) · [飞牛 fnOS 安装](docs/FNOS_FPK.md) · [连接小智](xiaozhi/QUICKSTART.md) · [调用 API](#api-快速接入)
+
+升级到 2.7.2 前，请查看 [发布说明](docs/RELEASE_NOTES_2.7.2.md)。使用 NVIDIA 显卡时可查阅 [依赖版本与硬件兼容性](docs/DEPENDENCY_SECURITY.md)。
 
 ## 安装与启动
 
-需要 Docker 与 Docker Compose V2。交互式安装脚本检测运行环境并选择画像：
+在安装 AngeVoice 的 NAS 或服务器上运行下方命令，需要 Docker 和 Docker Compose V2。安装菜单会帮助你选择 CPU 或 NVIDIA GPU 模式。
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/AngeVox/AngeVoice/main/scripts/install.sh)
@@ -28,28 +30,32 @@ bash scripts/install.sh
 
 安装脚本提供 `AngeVoice` 菜单及 `scripts/install.sh --status/--restart/--stop/--uninstall`。远程安装默认目录为 `/opt/angevoice`；就地安装使用当前源码目录。卸载容器不删除持久化数据。
 
-也可直接使用 Compose：
+查看状态、停止或重启时不会更新源码。升级会保留本地配置和持久化数据。切换运行模式失败时，安装器会尝试恢复旧容器。[升级和恢复细节](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
 
-| 画像 | 启动位置 | 默认访问地址 | 选择依据 |
+也可进入下表对应目录，直接用 Compose 启动。
+
+| 运行模式 | 启动位置 | 默认端口 | 适用场景 |
 | --- | --- | --- | --- |
-| CPU | `docker/cpu` | `http://localhost:8100` | 无 NVIDIA GPU；三模型 CPU 路径 |
-| GPU | `docker/gpu` | `http://localhost:8101` | NVIDIA 主路径，CUDA 不可用时按模型策略回退 |
-| Legacy GPU | `docker/legacy-gpu` | `http://localhost:8102` | 标准 GPU 无法可靠运行时的 CUDA 11.8 兼容选择 |
+| CPU | `docker/cpu` | `8100` | 没有 NVIDIA 显卡 |
+| GPU | `docker/gpu` | `8101` | 有 NVIDIA 显卡时优先选 |
+| 旧显卡兼容模式 | `docker/legacy-gpu` | `8102` | 标准 GPU 模式无法正常运行 |
 
 ```bash
 cd docker/gpu
 docker compose up -d
 ```
 
-模板使用 `maxblack777/angevoice-*:v2.7.1`。NVIDIA 主机先尝试标准 GPU；Tesla P4 的实测不代表所有驱动/旧卡兼容。网络较慢时配置可信 Docker registry mirror，核对版本标签或 digest。部署覆盖、持久化及 fnOS 安装见 [Docker 指南](docs/DEPLOYMENT_PROFILES.md)、[fnOS / FPK](docs/FNOS_FPK.md)。
+模板使用 `maxblack777/angevoice-*:v2.7.2`。NVIDIA 主机先尝试标准 GPU；Tesla P4 的实测不代表所有驱动/旧卡兼容。网络较慢时配置可信 Docker registry mirror，核对版本标签或 digest。部署覆盖、持久化及 fnOS 安装见 [Docker 指南](docs/DEPLOYMENT_PROFILES.md)、[fnOS / FPK](docs/FNOS_FPK.md)。
 
 ## 首次访问与安全
 
-打开 Studio `/` 和管理后台 `/admin`。Docker 首次管理员凭据是 **`admin / admin123`**，公网开放前必须改密、配置 API key、TLS 和受信反向代理。修改后凭据以 PBKDF2 哈希保存在 `credentials/`；管理员用户名支持中文。
+1. 用电脑浏览器打开 `http://NAS的IP:端口`。例如 GPU 模式可打开 `http://192.168.1.10:8101`。只有在安装 AngeVoice 的机器上才用 `localhost`。
+2. 如果页面要求密钥，打开「管理后台 → 访问与安全 → 登录与密钥」，点击「显示密钥」，再回工作台点「输入访问密钥」。Docker 默认首次登录为 **`admin / admin123`**。自管部署也可在安装目录读取 `credentials/.angevoice-api-key`。
+3. 保留示例文字和 Kokoro 默认音色，点「立即生成」。第一次可能需要下载并加载模型。听到声音后，在播放器旁点「下载」保存 WAV。
 
-Docker 默认 `KOKORO_API_KEY=auto`。从管理后台获取 key，或读取安装目录的 `credentials/.angevoice-api-key`，在 Studio 设置中输入。Studio 使用 HttpOnly 签名 Cookie 记住访问，刷新或重新打开无需重新填写有效 key；原始 key 不存入 localStorage。轮换 key 后旧会话失效。
+浏览器会记住访问权限，管理员更换访问密钥后需要重新输入。公网开放前先改默认密码，再按[安全说明](docs/SECURITY.md)配置访问密钥、HTTPS 和受信反向代理。
 
-反代会重写后端 Host 时，在后台「配置 → 运行配置 → 安全访问」添加浏览器看到的外部 HTTPS 来源，例如 `https://voice.example.com`。也可通过 `KOKORO_BROWSER_ALLOWED_ORIGINS` 设置。具体步骤见 [HTTPS 反代排查](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403)。
+反代会重写后端 Host 时，在后台「访问与安全 → 网页访问」添加浏览器看到的外部 HTTPS 来源，例如 `https://voice.example.com`。也可通过 `KOKORO_BROWSER_ALLOWED_ORIGINS` 设置。具体步骤见 [HTTPS 反代排查](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403)。
 
 升级或切换画像保留 **models、prompts、outputs、credentials、config、logs**。不要把真实凭据写入公开 ENV、日志或截图；不要加载不可信 `.pt`/checkpoint。旧 GPU 依赖仍有已知告警，详见 [安全说明](docs/SECURITY.md)。
 
@@ -65,27 +71,29 @@ Kokoro/MOSS 的下载源默认是 `ANGEVOICE_MODEL_SOURCE=auto`：先探测 Hugg
 
 ZipVoice 使用独立的 Hugging Face 资产清单和下载开关，不随上述自动选源切换。离线准备应分别设置 `ANGEVOICE_MODEL_SOURCE=offline` 和 `ZIPVOICE_DOWNLOAD_ENABLED=false`，并预置完整、可校验的资产；这些开关不是整个进程的网络隔离保证。路径与来源排查见 [排障手册](docs/TROUBLESHOOTING.md)。
 
-Studio 支持浏览器录音、上传、Profile 保存/试听/删除、流式播放和停止。浏览器录音需要 HTTPS 或 localhost。API 提供 OpenAI 风格合成、批量 ZIP、base64 音频响应、请求状态、缓存与资源诊断。
+Studio 支持上传或录制参考音频、保存音色以及边生成边播放。网页录音需要 HTTPS 或本机 localhost。API 支持 OpenAI 风格合成、批量下载和请求状态查询。[选择模型与使用音色](docs/MODEL_RUNTIME.md)
 
-三模型在 Docker/fnOS 默认隔离运行、按需加载。**普通停止保留已加载模型**，不会每次停止后重新加载；模型切换、空闲卸载、强制释放和故障超时分别处理。正在运行的原生任务可能需要时间返回。多 Uvicorn worker 各自加载模型，GPU/NAS 建议保持 1。
+Docker 和 fnOS 会在第一次生成时加载模型。点击「停止」后可以修改文字重新生成，已加载的模型会保留。GPU 或 NAS 上建议保持一个服务进程，以免多次加载模型。[Docker 设置](docs/DEPLOYMENT_PROFILES.md)
 
-![Studio 模型切换](docs/assets/studio-model-switch.png)
+![在 Studio 选择 Kokoro 模型和内置音色](docs/assets/studio-model-switch.png)
 
-![Studio 参考音频克隆](docs/assets/studio-voice-clone.png)
+![在 Studio 上传 ZipVoice 参考录音并填写对应原文](docs/assets/studio-voice-clone.png)
 
 ## API 快速接入
 
+在工作台点「API 文档」即可复制已填好访问地址的示例。下面也可手动运行，把地址和访问密钥换成自己的。
+
 ```bash
-BASE_URL=http://localhost:8101
-curl "$BASE_URL/health"
-curl -X POST "$BASE_URL/v1/audio/speech" \
+BASE_URL=http://192.168.1.10:8101
+curl --fail --silent --show-error "$BASE_URL/v1/audio/speech" \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"model":"kokoro","input":"你好世界","voice":"zm_010","response_format":"wav"}' \
-  --output output.wav
+  --data-binary @- --output output.wav <<'JSON'
+{"model":"kokoro","input":"你好世界","voice":"zm_010","response_format":"wav"}
+JSON
 ```
 
-`/health` 报告模型状态，`ok` 和 `idle` 均可服务，`idle` 包括未预载和空闲卸载。从当前源码构建的镜像每 30 秒通过 `/livez` 检查 HTTP 进程，启动宽限为 300 秒。已发布的 `v2.7.1` 镜像仍使用 `/health`。
+`/health` 报告模型状态，`ok` 和 `idle` 均可服务，`idle` 包括未预载和空闲卸载。`v2.7.2` 镜像每 30 秒通过 `/livez` 检查 HTTP 进程，启动宽限为 300 秒。`v2.7.1` 镜像使用 `/health`。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -97,11 +105,13 @@ curl -X POST "$BASE_URL/v1/audio/speech" \
 
 ZipVoice 临时克隆须提供与录音对应的 `prompt_text`。MP3、OGG Opus、M4A 需要 FFmpeg 转码开关；WS 使用 PCM/WAV 分包。完整字段、认证和错误见 [API 参考](docs/API_REFERENCE.md)，阅读器集成见 [接入指南](docs/ANGE_READER_BACKEND_ADAPTER.md)。
 
+遇到多音字误读，可在 Kokoro 或 ZipVoice 的合成正文中把汉字换成拼音标记，例如 `录音的时<chang2>约三秒。`。[手动指定读音](docs/MODEL_RUNTIME.md#手动指定读音)
+
 ## 小智与开发
 
-小智适配器、安装脚本和智控台数据库预设位于 [xiaozhi](xiaozhi/README.md)。新增挂载需重建 server 容器；带智控台时不要混写本地 TTS 配置。ZipVoice 参考录音需同时配置实际朗读文本。
+第一次连接请走[小智快速指南](xiaozhi/QUICKSTART.md)。已有部署可查看[适配器参数和智控台预设](xiaozhi/README.md)。
 
-开发环境支持 Python 3.11–3.13。发行包名为 `angevoice`，Python import 包名仍为 `kokoro_tts`，CLI 同时支持 `angevoice` 和 `kokoro-tts`。安装、测试锁与质量门禁见 [测试指南](docs/TESTING.md)；职责和新模型接入分别见 [架构说明](docs/ARCHITECTURE.md)、[Adapter 指南](docs/NEW_MODEL_ADAPTER_GUIDE.md)。
+从源码开发可使用 Python 3.11–3.13。Python 模块名为 `kokoro_tts`，命令行入口为 `angevoice` 或 `kokoro-tts`。贡献代码时可参考 [运行测试](docs/TESTING.md)、[架构说明](docs/ARCHITECTURE.md)和 [新增模型](docs/NEW_MODEL_ADAPTER_GUIDE.md)。
 
 ## 限制与许可
 

@@ -60,4 +60,4 @@ JSON 模式解码每个 audio 事件的 base64 `data`；binary 模式先收 audi
 
 发送 `{"type":"cancel"}` 或 `{"type":"stop"}` 取消本次请求。普通取消保留模型，底层原生任务仍可能短暂忙碌。监听 `done`、`cancelled`、`error`，并处理 `segment_error`；连接关闭或队列耗尽不等于成功完成。
 
-401 时核对 key；有声音但无法播放时先检查 PCM/WAV、采样率和声道；克隆相似度需试听，清晰单人参考比延长录音更重要。ZipVoice 建议短参考，服务上限和 MOSS 裁剪规则见 [模型运行时](MODEL_RUNTIME.md)。
+401 时核对 key；有声音但无法播放时先检查 PCM/WAV、采样率和声道；克隆相似度需试听，清晰单人参考比延长录音更重要。参考录音的要求见 [用参考录音克隆声音](MODEL_RUNTIME.md#用参考录音克隆声音)。

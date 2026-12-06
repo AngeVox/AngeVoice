@@ -362,6 +362,10 @@ button {
   flex: 0 1 260px;
 }
 
+.topbar-actions > [hidden] {
+  display: none;
+}
+
 .topbar-link {
   display: inline-flex;
   align-items: center;
@@ -678,10 +682,6 @@ input:focus {
 .text-tools-card {
   position: relative;
   z-index: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(190px, 260px);
-  gap: 12px;
-  align-items: end;
   margin-top: 12px;
   padding: 12px;
   border: 1px solid var(--field-line);
@@ -689,21 +689,21 @@ input:focus {
   background: var(--control-soft);
 }
 
-.text-tools-card h3 {
-  margin: 0 0 4px;
+.text-tools-card summary {
   font-size: 15px;
-  line-height: 1.25;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .text-tools-card p:not(.eyebrow) {
-  margin: 0;
+  margin: 8px 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
 }
 
 .text-normalization-field {
-  min-width: 0;
+  max-width: 360px;
 }
 
 .controls-grid {
@@ -720,7 +720,7 @@ input:focus {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   align-items: end;
   margin: -2px 0 14px;
@@ -734,16 +734,14 @@ input:focus {
   display: none;
 }
 
-.reference-audio-native-input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
+.reference-inputs:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+
+.reference-transcript .prompt-text {
+  display: block;
+  width: 100%;
 }
 
 .reference-audio-file-control {

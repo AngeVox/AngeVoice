@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 
+from kokoro_tts import __version__
 from kokoro_tts.admin_config_schema import load_runtime_config, profile_values
 from kokoro_tts.admin_credentials import AdminCredentialStore
 from kokoro_tts.config import TTSConfig
@@ -135,12 +136,12 @@ def test_fnos_package_uses_verified_compose_profile_template_for_v26601():
     manifest = (root / "packaging/fnos/AngeVoice/manifest").read_text(encoding="utf-8")
     compose = (root / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     install_callback = (root / "packaging/fnos/AngeVoice/cmd/install_callback").read_text(encoding="utf-8")
-    assert "单一 Compose 文件 + 三个互斥 profile service" in guide
+    assert "app/docker/docker-compose.yaml" in guide
     assert "COMPOSE_PROFILES" in guide
-    assert "version               = 2.7.1" in manifest
+    assert f"version               = {__version__}" in manifest
     assert compose.count("profiles:") == 3
     assert "angevoice-cpu:" in compose and "angevoice-gpu:" in compose and "angevoice-legacy-gpu:" in compose
-    assert "maxblack777/angevoice-gpu:v2.7.1" in compose
+    assert f"maxblack777/angevoice-gpu:v{__version__}" in compose
     assert "${wizard_admin_password:-admin123}" in compose
     assert "ZIPVOICE_PROCESS_ISOLATION_ENABLED" in compose
     assert "ANGEVOICE_STARTUP_PRELOAD_ENABLED" in compose

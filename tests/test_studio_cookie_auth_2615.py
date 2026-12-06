@@ -275,6 +275,7 @@ def test_studio_clears_local_session_only_after_server_confirmation():
     const showErrorPresentation = value => events.push(value);
     const setTranslatedProgress = key => events.push(key);
     const refreshServiceState = () => events.push('refresh');
+    const updateAccessButton = () => {{}};
     {clear}
     const click = {handler};
     await click();

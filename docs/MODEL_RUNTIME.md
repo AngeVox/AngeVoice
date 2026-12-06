@@ -1,77 +1,52 @@
-# AngeVoice 模型与运行 Provider
+# 模型选择与使用
 
-## 稳定产品入口
+打开 Studio，先选模型，再选音色或上传参考录音。第一次使用可以选 **Kokoro** 和一个内置音色，输入一句话试听。
 
-用户在 Studio 中选择的是产品模型，而不是当前运行实现：
+## 选哪个模型
 
-| canonical ID | 用户可见名称 | 定位 |
-|---|---|---|
-| `kokoro` | Kokoro v1.1 Chinese | 轻量快速、预置音色、实时交互默认推荐 |
-| `moss` | MOSS-TTS-Nano | 兼容保留的参考音频克隆后端 |
-| `zipvoice` | ZipVoice | 高质量克隆与长文本生成后端 |
+| 模型 | 适合什么场景 | 需要准备什么 |
+| --- | --- | --- |
+| Kokoro v1.1 Chinese | 日常朗读、短句试听和语音交互 | 选择一个内置音色 |
+| MOSS-TTS-Nano | 使用内置音色，或根据一段录音生成相似的声音 | 选择内置音色，或上传参考录音 |
+| ZipVoice | 用同一个声音朗读多段文字，或给长文配音 | 上传参考录音和对应原文，或选择已保存的音色 |
 
-Provider 独立展示于 `/health`、`/v1/models`、后台诊断和 Studio 状态区：
+通过 API 调用时，三个模型的 ID 分别为 `kokoro`、`moss` 和 `zipvoice`。[API 参考](API_REFERENCE.md)
 
-```text
-requested_provider / actual_provider / fallback / fallback_reason
-```
+## 用参考录音克隆声音
 
-旧 MOSS 输入 alias（如 `moss-nano-cpu`、`moss-nano-cuda`）继续兼容解析为 `moss`；不新增公开 `zipvoice-cpu` 或 `zipvoice-cuda` 模型 ID。
+尽量选一段清晰的单人录音，避开背景音乐、杂音和开头的长静音。可以上传 WAV 文件，也可以用 Studio 的麦克风录音。网页录音需要通过 HTTPS 或本机 `localhost` 打开 Studio。
 
-## 部署画像矩阵
+- **MOSS-TTS-Nano**：上传录音后即可生成，参考录音的默认裁剪上限为 8 秒。[MOSS 音频调优](MOSS_AUDIO_QUALITY.md)
+- **ZipVoice**：上传录音后，在「录音里念的文字」填写完全对应的原文。想在下次直接使用这组录音和原文，可以将它们保存为音色。
 
-| 画像 | Kokoro | MOSS-TTS-Nano | ZipVoice |
-|---|---|---|---|
-| CPU | CPU | CPU | CPU ONNX INT8 |
-| 标准 GPU（NVIDIA 主路径） | CUDA | CUDA 优先 / CPU 回退 | CUDA 优先 / CPU ONNX INT8 回退 |
-| Legacy GPU | CUDA | CPU 默认 | CPU ONNX INT8 默认 |
+想缩短 ZipVoice 的合成等待，可用少于 3 秒的单人录音。AngeVoice 默认接受最长 15 秒的参考录音，并保留上传录音的完整时长。管理员可在后台调整上传上限。[ZipVoice 参考录音建议](https://github.com/k2-fsa/ZipVoice#31-prompt-length)
 
-标准 GPU 下的 ZipVoice 可使用 `cuda_pytorch`；实际性能受硬件与驱动环境影响，可通过诊断接口查看 Provider、RTF、显存/RSS 与回退状态。
+## 手动指定读音
 
-## 克隆与 Voice Profile
+在 Studio 选择 **Kokoro** 或 **ZipVoice**。在合成正文里，把要纠正的字换成小写拼音和声调数字，再用半角尖括号包住。每个音节写一对括号，`1` 到 `4` 对应一声到四声，`5` 表示轻声。未标注的文字按模型的普通读法处理。
 
-支持参考条件的模型通过通用能力声明与通用服务接入：
+| 想读的内容 | 粘贴到合成正文 |
+| --- | --- |
+| 时长，读 shí cháng | `录音的时<chang2>约三秒。` |
+| 校长，读 xiào zhǎng | `校<zhang3>走进教室。` |
+| 重新，读 chóng xīn | `我们<chong2><xin1>录一遍。` |
 
-```text
-VoiceCondition
-VoiceProfileService
-/v1/voice-profiles/{engine}
-/v1/reference-audio/{engine}/preview
-```
+注意声母和声调。`<chang2>` 读 cháng，`<zhang3>` 读 zhǎng，`<chang3>` 读 chǎng。可使用默认的文本处理设置。克隆音色时，参考录音原文照实际录音填写。使用 MOSS-TTS-Nano 时，请在正文中输入普通汉字。[ZipVoice 手动标音说明](https://github.com/k2-fsa/ZipVoice#36-correcting-mispronounced-chinese-polyphone-characters)
 
-Studio 的浏览器录音会生成标准 WAV，并与文件上传走同一参考条件链路。保存的 Profile 固化参考 WAV 与对应文本；选择有效 Profile 后，不使用页面残留的临时参考条件。ZipVoice 单人参考音频在界面中提示官方建议少于 3 秒；AngeVoice 允许最多 15 秒且不会自动裁剪，较长录音可能影响速度或质量。网页录音需要 HTTPS 或 localhost 安全来源。
+## 流式播放与首次等待
 
-## 流式与实时定位
+开启流式播放后，Studio 会在收到可播放的音频时开始播放。Kokoro 和 ZipVoice 通常先生成一段再播，较长的第一句可能需要多等一会儿。生成过程中可以点「停止」，然后修改文字或开始下一次生成。
 
-流式能力只表示分段可以逐步播放，不等价于实时对话。实时应用应测量：首段音频延迟、热 RTF、长文本稳定性、取消释放和多轮资源数据。按目标设备的延迟预算选择模型；Kokoro 是默认交互路径，ZipVoice 不承诺 token 级实时生成。
+默认 Docker 和 fnOS 安装会在第一次生成时加载模型。长时间闲置或切换模型后，下次生成也可能需要重新加载。需要缩短首次等待时，可在管理后台启用「启动时加载模型」。这会提前占用内存或显存。[Docker 部署设置](DEPLOYMENT_PROFILES.md)
 
-## 进程隔离、按需唤醒与启动预载
+## 查看正在使用 CPU 还是 GPU
 
-正式 Docker 与 fnOS 模板默认对三个模型开启进程隔离：
+在管理后台的模型状态查看实际运行设备。服务配置为 CUDA 时，如果模型回退到了 CPU，状态中会显示原因。以下是 Docker 安装的默认设置。
 
-```env
-KOKORO_PROCESS_ISOLATION_ENABLED=true
-MOSS_PROCESS_ISOLATION_ENABLED=true
-MOSS_PROCESS_ISOLATION_PROVIDERS=cpu,cuda
-ZIPVOICE_PROCESS_ISOLATION_ENABLED=true
-ANGEVOICE_STARTUP_PRELOAD_ENABLED=false
-ANGEVOICE_STARTUP_PRELOAD_MODEL=kokoro
-```
+| Docker 模式 | Kokoro | MOSS-TTS-Nano | ZipVoice |
+| --- | --- | --- | --- |
+| CPU | CPU | CPU | CPU |
+| 标准 GPU | CUDA | CUDA 优先，可回退 CPU | CUDA 优先，可回退 CPU |
+| 旧版 GPU 兼容模式 | CUDA | CPU | CPU |
 
-服务启动时默认只在 Studio 中选中 Kokoro，不把模型权重加载进 API 主进程；首次合成会显示正在唤醒/加载模型。用户可在管理后台按模型关闭隔离，或开启启动预载，但关闭隔离后属于线程内运行，主机 RAM 仅尽力释放，不能承诺回到冷启动基线。开启预载时也通过对应 Worker 加载模型，空闲释放或切换模型时结束 Worker，以便操作系统回收 RAM/VRAM。若启用“空闲后彻底清理”，系统只在空闲卸载成功且服务完全空闲后退出进程，依赖 Docker/服务管理器自动拉起，避免单纯空闲时循环重启。
-
-默认仅保留一个已加载模型运行时：从 Kokoro 切换到 ZipVoice 或 MOSS 时会先释放旧模型 Worker，避免内存和显存叠加占用。MOSS 长文本流式使用独立空闲等待窗口与进度帧保活，避免首帧或分段之间短暂无音频时 WebSocket 被提前关闭。
-
-## 资产、缓存与释放
-
-模型资产通过后台状态/修复能力管理；Voice Profile、模型资产、配置、凭据与输出均为持久化数据。诊断应同时展示 provider、缓存、RSS/GPU 显存、active task、最近 RTF 与资源释放状态。
-
-## Worker 生命周期与诊断字段
-
-隔离运行的模型通过统一状态字段展示实际资源生命周期：
-
-```text
-worker_pid / worker_alive / worker_healthy / worker_last_exit_reason
-```
-
-`休眠 · Worker 已退出` 表示正常按需释放，不属于故障；模型曾经加载成功后 Worker 非预期退出时，诊断会记录异常原因，并允许下一次请求重新创建干净 Worker。为防止取消或强杀留下的旧消息污染下一次合成，每一代 Worker 均使用新的命令队列和结果队列；同一 Worker 的普通请求与流式请求串行读取结果队列，强制取消仍可直接中止卡住的 Worker。
+通过 API 排查时，用 `/v1/models` 查看 `requested_provider` 和 `actual_provider`，再用 `fallback` 和 `fallback_reason` 确认是否回退及原因。如果后台显示模型处于休眠，可以发起一次合成再查看设备状态。[故障排查](TROUBLESHOOTING.md)

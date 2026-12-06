@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import soundfile as sf
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from kokoro_tts import __version__
 from kokoro_tts.admin_credentials import AdminCredentialStore
 from kokoro_tts.config import TTSConfig
 from kokoro_tts.engine_manager import EngineManager
@@ -119,7 +121,6 @@ def test_fnos_fpk_preserves_release_licenses_and_app_checksum(tmp_path):
         fields = dict(line.split("=", 1) for line in manifest.splitlines() if "=" in line)
         fields = {key.strip(): value.strip() for key, value in fields.items()}
         assert fields["checksum"] == hashlib.md5(payload).hexdigest()
-        from kokoro_tts import __version__
         assert fields["version"] == __version__
         with tarfile.open(fileobj=BytesIO(payload)) as app:
             compose = app.extractfile("./docker/docker-compose.yaml").read().decode("utf-8")
@@ -227,7 +228,8 @@ def test_zipvoice_allows_longer_reference_with_warning_but_rejects_over_product_
                 files={"reference_audio": ("reference.wav", _wav(4.0), "audio/wav")},
             )
             assert accepted.status_code == 200
-            assert "官方建议" in accepted.json()["duration_warning"]
+            assert accepted.json()["duration_seconds"] == 4.0
+            assert "加快合成" in accepted.json()["duration_warning"]
             preview = client.post(
                 "/v1/reference-audio/zipvoice/preview",
                 files={"reference_audio": ("reference.wav", _wav(4.0), "audio/wav")},
@@ -241,6 +243,7 @@ def test_zipvoice_allows_longer_reference_with_warning_but_rejects_over_product_
             )
             assert rejected.status_code == 400
             assert "最长支持 15 秒" in rejected.json()["detail"]
+            assert "3 秒" not in rejected.json()["detail"]
             recommended = client.get("/v1/reference-audio/zipvoice/recommended-prompts")
             assert recommended.json()["recommended_duration_seconds"] == "<3"
             assert recommended.json()["maximum_duration_seconds"] == 15.0
@@ -277,15 +280,15 @@ def test_reference_audio_file_chooser_keeps_the_native_input_as_the_file_owner()
     app = (root / "static/app.js").read_text(encoding="utf-8")
     preview = (root / "static/studio/reference-audio-preview.js").read_text(encoding="utf-8")
     assert 'id="prompt-audio"' in html
-    assert 'class="reference-audio-native-input"' in html
-    assert 'for="prompt-audio"' in html
+    assert re.search(r'<input type="file" id="prompt-audio"[^>]+ hidden', html)
+    assert re.search(r'<button type="button"[^>]+id="prompt-audio-picker"', html)
     assert 'id="prompt-audio-picker"' in html
     assert 'id="prompt-audio-file-name"' in html
     assert 'aria-describedby="prompt-audio-file-name"' in html
     assert 'aria-live="polite"' in html
     assert 'data-i18n="studio.reference_audio.choose_file"' in html
     assert 'data-i18n="studio.reference_audio.no_file_selected"' in html
-    assert "promptAudioPicker?.addEventListener('keydown'" in app
+    assert "promptAudioPicker?.addEventListener('click'" in app
     assert "referenceAudioFileChooserController?.render(state.promptAudioFile)" in app
     assert "input.files" not in preview
 
@@ -344,8 +347,6 @@ def test_update_checker_reports_new_release_without_auto_update():
 
 
 def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default_warning():
-    from kokoro_tts import __version__
-    assert __version__ == "2.7.1"
     root = Path(__file__).resolve().parents[1]
     install = json.loads((root / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8"))
     text = json.dumps(install, ensure_ascii=False)
@@ -355,7 +356,8 @@ def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default
     compose = (root / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     assert 'profiles: ["cpu"]' in compose and 'profiles: ["gpu"]' in compose and 'profiles: ["legacy-gpu"]' in compose
-    assert "angevoice-cpu:v2.7.1" in compose and "angevoice-gpu:v2.7.1" in compose and "angevoice-legacy-gpu:v2.7.1" in compose
+    for profile in ("cpu", "gpu", "legacy-gpu"):
+        assert f"angevoice-{profile}:v{__version__}" in compose
     assert "${wizard_admin_password:-admin123}" in compose
     assert compose.count("${TRIM_PKGVAR}/credentials:/app/credentials") == 3
     assert compose.count("${TRIM_PKGVAR}/prompts:/app/prompts") == 3
@@ -368,7 +370,8 @@ def test_fnos_uses_verified_compose_profiles_and_release_workflow_publishes_sour
     callback = (root / "packaging/fnos/AngeVoice/cmd/install_callback").read_text(encoding="utf-8")
     workflow = (root / ".github/workflows/container.yml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
-    assert "angevoice-cpu:v2.7.1" in compose and "angevoice-gpu:v2.7.1" in compose and "angevoice-legacy-gpu:v2.7.1" in compose
+    for profile in ("cpu", "gpu", "legacy-gpu"):
+        assert f"angevoice-{profile}:v{__version__}" in compose
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert "COMPOSE_PROFILES" in callback and "wizard_run_mode" not in callback
     assert not (root / "packaging/fnos/AngeVoice/cmd/_mode_env.sh").exists()

@@ -98,6 +98,75 @@ def test_load_builds_only_chinese_pipeline(lazy_engine):
     assert engine._zh_pipeline is not None
 
 
+def test_kokoro_pipeline_receives_contextual_readings(lazy_engine, monkeypatch):
+    engine, _ = lazy_engine
+    received = []
+
+    def pipeline(text, *, voice, speed):
+        received.append(text)
+        yield SimpleNamespace(audio=None)
+
+    monkeypatch.setattr(engine, "_resolve_voice_for_pipeline", lambda voice: voice)
+    engine._synthesize_segment(pipeline, "录音时长，孩子长大了。", "zm_010", 1.0)
+
+    assert received == ["录音时常，孩子长大了。"]
+
+
+@pytest.fixture
+def mandarin_phone_map(monkeypatch):
+    module = ModuleType("misaki.zh_frontend")
+    module.ZH_MAP = {
+        "ch": "ㄔ", "zh": "ㄓ", "z": "ㄗ", "n": "ㄋ", "j": "ㄐ",
+        "ang": "ㄤ", "ii": "ㄭ", "iii": "十", "v": "ㄩ", "ueng": "瓮",
+        **{tone: tone for tone in "12345"},
+    }
+    monkeypatch.setitem(sys.modules, "misaki.zh_frontend", module)
+
+
+@pytest.mark.parametrize(
+    ("syllable", "phones"),
+    [("chang2", "ㄔㄤ2"), ("zhang3", "ㄓㄤ3"), ("zhi4", "ㄓ十4"),
+     ("zi3", "ㄗㄭ3"), ("nv3", "ㄋㄩ3"), ("ju2", "ㄐㄩ2"), ("weng1", "瓮1")],
+)
+def test_manual_pinyin_matches_kokoro_phone_symbols(mandarin_phone_map, syllable, phones):
+    from kokoro_tts.text.kokoro_pinyin import pinyin_to_kokoro_phones
+
+    assert pinyin_to_kokoro_phones(syllable) == phones
+
+
+def test_request_rejects_unreadable_kokoro_pinyin(mandarin_phone_map):
+    from fastapi import HTTPException
+    from kokoro_tts.validation import prepare_text_for_synthesis
+
+    with pytest.raises(HTTPException) as error:
+        prepare_text_for_synthesis("请把<foo2>读出来。", TTSConfig(), model_id="kokoro")
+    assert error.value.status_code == 400
+    assert error.value.detail["code"] == "INVALID_PINYIN_TAG"
+
+
+def test_kokoro_synthesizes_every_chunk_of_annotated_text(lazy_engine, mandarin_phone_map, monkeypatch):
+    import numpy as np
+
+    engine, _ = lazy_engine
+    monkeypatch.setattr(engine, "_resolve_voice_for_pipeline", lambda voice: voice)
+    monkeypatch.setattr(sys.modules["torch"], "Tensor", type("Tensor", (), {}), raising=False)
+    received = []
+
+    class Pipeline:
+        def g2p(self, text):
+            return {"录音": "ㄌㄨ4阴1", "结束。": "ㄐㄝ2ㄕㄨ4."}[text], None
+
+        def generate_from_tokens(self, phones, *, voice, speed):
+            received.append(phones)
+            yield SimpleNamespace(audio=np.ones(2, dtype=np.float32))
+
+    audio = engine._synthesize_segment(Pipeline(), "录音 <chang2>" + "<zhang3>" * 170 + " 结束。", "zm_010", 1.0)
+    assert len(received) == 2
+    assert all(len(phones) <= 510 for phones in received)
+    assert "".join(received) == "ㄌㄨ4阴1 ㄔㄤ2" + "ㄓㄤ3" * 170 + " ㄐㄝ2ㄕㄨ4."
+    assert len(audio) == 4
+
+
 @pytest.mark.parametrize("stage", ["model", "device", "eval", "pipeline"])
 @pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
 def test_failed_load_clears_owned_runtime_and_allows_retry(lazy_engine, stage, error_type):

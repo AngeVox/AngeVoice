@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
+from uuid import uuid4
 
 from ...audio_formats import normalize_response_format as normalize_public_audio_format
 
@@ -152,8 +154,19 @@ class ResourceStateMixin:
         target = output_dir / f"{filename}.{ext}"
         with self.output_lock:
             output_dir.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(audio_bytes)
-            self._prune_outputs_locked()
+            temporary = output_dir / f".angevoice-output-{uuid4().hex}.tmp"
+            handle = temporary.open("xb")
+            try:
+                with handle:
+                    handle.write(audio_bytes)
+                temporary.replace(target)
+            finally:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+            try:
+                self._prune_outputs_locked()
+            except OSError as exc:
+                logger.warning("清理过期输出文件失败：%s", type(exc).__name__)
         self.inc_stat("outputs_saved_total")
         return target
 

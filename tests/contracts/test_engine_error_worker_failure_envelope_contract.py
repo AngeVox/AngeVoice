@@ -1,9 +1,7 @@
 """Freeze the minimal P3 engine/worker failure boundary.
 
-Current-state characterization preserves RuntimeError, timeout, cancellation,
-and HTTP/WebSocket compatibility.  The future gates intentionally remain red
-until a narrow implementation adds a spawn-safe data envelope and maps it to a
-minimal in-process EngineError without changing transport response shapes.
+The worker uses a spawn-safe data envelope. Public routes preserve the generic
+fallback for unknown errors and expose a safe message for model load failures.
 """
 
 from __future__ import annotations
@@ -241,13 +239,20 @@ def test_current_worker_boundary_never_deserializes_arbitrary_exception_objects(
     assert "importlib.import_module" not in calls
 
 
-def test_current_http_and_websocket_failure_shapes_remain_phase6_owned() -> None:
+def test_public_transports_keep_generic_fallback_and_share_safe_model_load_detail() -> None:
+    from kokoro_tts.validation import model_load_failure_detail
+
     http_source = _source(HTTP_ROUTE_PATH)
     ws_source = _source(WS_STREAMING_PATH)
-    assert 'detail=f"合成失败，请检查参数（请求 ID: {request_id}）"' in http_source
-    assert '{"type": "error", "message": "流式合成失败", "request_id": self.request_id}' in ws_source
+    assert 'model_load_failure_detail(exc) or f"合成失败，请检查参数（请求 ID: {request_id}）"' in http_source
+    assert 'model_load_failure_detail(exc) or {"message": "流式合成失败"}' in ws_source
     assert "error_code" not in http_source
     assert "error_code" not in ws_source
+    owner = _future_owner()
+    detail = model_load_failure_detail(owner.EngineError(code=ENGINE_LOAD_FAILED, message="private engine path"))
+    assert detail == {"code": "engine_load_failed", "message": "无法启动模型，请检查模型文件和运行状态"}
+    assert model_load_failure_detail(owner.EngineError(code=ENGINE_RUNTIME_FAILED, message="private runtime error")) is None
+    assert model_load_failure_detail(FileNotFoundError("missing user file")) is None
 
 
 def test_future_gate_a_minimal_error_owner_is_frozen_and_spawn_safe() -> None:

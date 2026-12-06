@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 
+from kokoro_tts import __version__
 from kokoro_tts.config import TTSConfig
 from kokoro_tts.server import create_app
 
@@ -20,7 +21,7 @@ def test_all_compose_profiles_share_persistent_state_contract_and_zipvoice_provi
     expected_mounts = ["/app/models", "/app/prompts", "/app/outputs", "/app/credentials", "/app/config", "/app/logs"]
     for profile in ("cpu", "gpu", "legacy-gpu"):
         compose = (root / f"docker/{profile}/docker-compose.yml").read_text(encoding="utf-8")
-        assert f"angevoice-{profile}:v2.7.1" in compose
+        assert f"angevoice-{profile}:v{__version__}" in compose
         assert f"ANGEVOICE_DEPLOYMENT_PROFILE: {profile}" in compose
         assert "zipvoice" in compose
         for mount in expected_mounts:

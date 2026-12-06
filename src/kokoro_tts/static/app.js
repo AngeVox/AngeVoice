@@ -26,6 +26,7 @@ import { createStreamSynthesisController } from './studio/stream-synthesis.js';
 
 const bootstrapEl = document.getElementById('angevoice-bootstrap');
 const bootstrap = bootstrapEl ? JSON.parse(bootstrapEl.textContent || '{}') : {};
+const draftKey = 'angevoice.composeDraft.v1';
 const defaultModels = Array.isArray(bootstrap.models) && bootstrap.models.length ? bootstrap.models : [{
   id: 'kokoro',
   name: 'Kokoro v1.1 Chinese',
@@ -40,12 +41,13 @@ const defaultModels = Array.isArray(bootstrap.models) && bootstrap.models.length
 const state = {
   models: defaultModels,
   selectedModel: bootstrap.currentModel || bootstrap.defaultModel || defaultModels[0]?.id || 'kokoro',
+  catalogLoaded: Boolean(bootstrap.models?.length),
   voices: Array.isArray(bootstrap.voices) ? bootstrap.voices : [],
   selectedVoice: bootstrap.defaultVoice || '',
   activeFilter: 'all',
   token: '',
   theme: document.documentElement.dataset.theme || 'light',
-  metricsCollapsed: localStorage.getItem('angevoice.metricsCollapsed.v1') === 'true',
+  metricsCollapsed: localStorage.getItem('angevoice.metricsCollapsed.v1') !== 'false',
   favorites: readList('angevoice.favoriteVoices.v2'),
   recent: readList('angevoice.recentVoices.v2'),
   busy: false,
@@ -85,6 +87,8 @@ const els = {
   engineParameters: document.getElementById('engine-parameters'),
   engineParameterFields: document.getElementById('engine-parameter-fields'),
   clonePanel: document.getElementById('clone-panel'),
+  referenceInputs: document.getElementById('reference-inputs'),
+  referenceTranscript: document.getElementById('reference-transcript'),
   cloneStatus: document.getElementById('clone-status'),
   promptAudio: document.getElementById('prompt-audio'),
   promptAudioPicker: document.getElementById('prompt-audio-picker'),
@@ -121,6 +125,7 @@ const els = {
   statsDrawer: document.getElementById('stats-drawer'),
   metricsToggle: document.getElementById('metrics-toggle'),
   settingsBtn: document.getElementById('settings-btn'),
+  accessBtn: document.getElementById('access-btn'),
   settingsDialog: document.getElementById('settings-dialog'),
   tokenInput: document.getElementById('api-token'),
   saveTokenBtn: document.getElementById('save-token-btn'),
@@ -303,6 +308,8 @@ const USER_ERROR_MESSAGES = {
   browser_origin_forbidden: descriptor('studio.error.browser_origin_forbidden'),
   invalid_api_key: descriptor('studio.error.api_key_invalid'),
   NO_SYNTHESIZABLE_TEXT: descriptor('studio.error.no_synthesizable_text'),
+  INVALID_PINYIN_TAG: descriptor('studio.error.invalid_pinyin_tag'),
+  engine_load_failed: descriptor('studio.error.model_load_failed'),
   FFMPEG_DISABLED: descriptor('studio.error.ffmpeg_disabled'),
   FFMPEG_UNAVAILABLE: descriptor('studio.error.ffmpeg_unavailable'),
   FFMPEG_CONVERSION_FAILED: descriptor('studio.error.ffmpeg_conversion_failed')
@@ -444,6 +451,20 @@ function ensureAuthToken() {
   return false;
 }
 
+function updateAccessButton() {
+  els.accessBtn.hidden = !bootstrap.authRequired || Boolean(state.token || state.hasCookieSession);
+}
+
+function updateDraft(text) {
+  state.composeTextEdited = true;
+  try {
+    if (text) sessionStorage.setItem(draftKey, text);
+    else sessionStorage.removeItem(draftKey);
+  } catch (_) {
+    // Restricted storage must not prevent editing or synthesis.
+  }
+}
+
 function setBusy(value) {
   state.busy = value;
   updateButtons();
@@ -465,10 +486,11 @@ function updateButtons() {
   const replaceableHttpOperation = Boolean(httpSynthesisController?.active);
   const controlsBusy = state.busy && !replaceableHttpOperation;
   els.generateBtn.disabled = controlsBusy;
-  els.generateBtn.textContent = state.busy ? t('action.processing') : (modelNeedsWake(currentModel()) ? t('action.wake') : t('action.generate'));
+  els.generateBtn.textContent = state.busy ? t('action.processing') : t('action.generate');
   els.previewBtn.disabled = controlsBusy;
+  updateAccessButton();
   if (els.model) {
-    els.model.disabled = state.busy || bootstrap.modelSwitchEnabled === false;
+    els.model.disabled = state.busy || !state.catalogLoaded;
   }
   els.stopBtn.disabled = !(
     state.busy
@@ -736,6 +758,7 @@ function initializeVoiceProfileController() {
         if (!selectedVoice && state.selectedVoice) state.selectedVoice = '';
         renderVoiceSelect();
         renderVoices();
+        renderReferenceInputs();
         if (selectedVoice && (
           forcePreview
           || referenceAudioPreviewController?.sourceKey !== zipVoiceProfileKey(selectedVoice)
@@ -744,10 +767,11 @@ function initializeVoiceProfileController() {
         }
       },
       onSelection: (voiceId, { deleted = false } = {}) => {
-        setZipVoiceExpanded(true);
+        if (voiceId && referenceRecorderController?.active) void referenceRecorderController.discard();
         if (els.voice) els.voice.value = voiceId;
         renderVoices();
         renderFavorite();
+        renderReferenceInputs();
         if (voiceId) {
           void loadSavedZipVoicePreview(voiceId, { force: true });
         } else if (state.promptAudioFile) {
@@ -775,7 +799,6 @@ function selectZipVoiceTemporaryReference() {
 }
 
 function setPromptAudioFile(file, { loadPreview = true } = {}) {
-  if (file && modelSupportsProfiles()) setZipVoiceExpanded(true);
   const changed = state.promptAudioFile !== (file || null);
   state.promptAudioFile = file || null;
   referenceAudioFileChooserController?.render(state.promptAudioFile);
@@ -830,7 +853,6 @@ function initializeReferenceRecorder() {
       onLongRecording: warnReferenceDuration,
       supportsVoiceClone: () => modelSupportsVoiceClone(currentModel()),
       supportsProfiles: modelSupportsProfiles,
-      expandProfiles: () => setZipVoiceExpanded(true),
     },
   });
 }
@@ -872,6 +894,9 @@ function applyModelUi() {
     const idleLabel = model.idle_unloaded ? t('studio.model.sleeping') : t('studio.model.not_loaded');
     els.modelStatus.textContent = idleLabel;
     els.modelStatus.className = 'warn-text';
+  }
+  if (model.available === false) {
+    els.modelStatus.textContent = t('studio.model.unavailable');
   }
   const cloneSupported = modelSupportsVoiceClone(model);
   if (els.clonePanel) {
@@ -919,92 +944,88 @@ function applyModelUi() {
     els.previewBtn.textContent = modelSupportsProfiles(model) ? t('studio.preview.generate') : t('action.preview');
     els.previewBtn.title = modelSupportsProfiles(model) ? t('studio.preview.generate_title') : '';
   }
+  renderReferenceInputs();
   renderEngineParameters(model);
   applyStreamToggleState();
 }
 
+function renderReferenceInputs() {
+  els.referenceInputs.hidden = modelSupportsProfiles() && Boolean(state.selectedVoice);
+  els.referenceTranscript.hidden = !modelRequiresPromptText(currentModel());
+}
+
 function renderModelSelect() {
   if (!els.model) return;
-  els.model.innerHTML = '';
-  state.models.forEach(model => {
-    const option = document.createElement('option');
-    option.value = model.id;
-    option.textContent = modelLabel(model, t);
-    option.disabled = model.available === false;
-    els.model.appendChild(option);
+  const unchanged = els.model.options.length === state.models.length && state.models.every((model, index) => {
+    const option = els.model.options[index];
+    return option.value === model.id && option.textContent === modelLabel(model, t)
+      && option.disabled === (model.available === false);
   });
+  if (!unchanged) {
+    els.model.replaceChildren(...state.models.map(model => {
+      const option = document.createElement('option');
+      option.value = model.id;
+      option.textContent = modelLabel(model, t);
+      option.disabled = model.available === false;
+      return option;
+    }));
+  }
   if (!state.models.some(model => model.id === state.selectedModel)) {
     state.selectedModel = state.models.find(model => model.current)?.id || state.models[0]?.id || 'kokoro';
   }
-  els.model.value = state.selectedModel;
+  if (els.model.value !== state.selectedModel) els.model.value = state.selectedModel;
   applyModelUi();
 }
 
 function updateModelData(models = [], current = '') {
-  if (Array.isArray(models) && models.length) {
-    state.models = models;
+  if (!Array.isArray(models) || !models.length) return;
+  const previous = state.selectedModel;
+  if (!state.catalogLoaded || !models.some(model => model.id === previous)) {
+    state.selectedModel = models.find(model => model.id === current)?.id || models[0].id;
   }
-  if (current) {
-    state.selectedModel = current;
-  }
+  if (previous !== state.selectedModel) state.selectedVoice = '';
+  state.catalogLoaded = true;
+  state.models = models;
   renderModelSelect();
-}
-
-async function wakeCurrentModel() {
   const model = currentModel();
-  if (!model || !modelNeedsWake(model)) {
-    return false;
-  }
-  setBusy(true);
-  setTranslatedProgress('studio.model.waking', { model_id: model.id }, false, { kind: 'loading' });
-  try {
-    const response = await apiFetch(`/v1/models/${encodeURIComponent(model.id)}/load`, { method: 'POST' });
-    if (!response.ok) {
-      throw presentationError(await readError(response));
-    }
-    const result = await response.json().catch(() => ({}));
-    if (result.message) {
-      setProgress(result.message);
-    } else {
-      setTranslatedProgress('studio.model.wake_success', { model_id: model.id });
-    }
-    await refreshServiceState();
-    return true;
-  } catch (error) {
-    showPresentationError(error, descriptor('studio.error.model_wake_failed'));
-    return false;
-  } finally {
-    setBusy(false);
-  }
+  updatePresetVoices(model?.voices, model?.default_voice);
+  updateButtons();
 }
 
-async function switchModel(modelId) {
+function selectModel(modelId) {
   if (!modelId || modelId === state.selectedModel) return;
-  if (!ensureAuthToken()) {
-    renderModelSelect();
-    return;
+  if (referenceRecorderController?.active) void referenceRecorderController.discard();
+  state.selectedModel = modelId;
+  state.selectedVoice = '';
+  const model = currentModel();
+  applyModelUi();
+  updatePresetVoices(model?.voices, model?.default_voice);
+}
+
+function ensureSynthesisReady() {
+  if (!ensureAuthToken()) return false;
+  if (!state.catalogLoaded) {
+    setTranslatedProgress('studio.model.catalog_wait', null, true);
+    return false;
   }
-  setBusy(true);
-  setTranslatedProgress('studio.model.switching', { model_id: modelId }, false, { kind: 'loading' });
-  try {
-    const response = await apiFetch('/v1/models/switch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: modelId, unload_previous: true })
-    });
-    if (!response.ok) {
-      throw presentationError(await readError(response));
-    }
-    const result = await response.json();
-    state.selectedModel = result.current_model || modelId;
-    setTranslatedProgress('studio.model.switched', { model_id: state.selectedModel });
-    await refreshServiceState();
-  } catch (error) {
-    showPresentationError(error, descriptor('studio.error.model_switch_failed'));
-    renderModelSelect();
-  } finally {
-    setBusy(false);
+  const model = currentModel();
+  if (model?.available === false) {
+    setTranslatedProgress('studio.model.unavailable', null, true);
+    els.model.focus();
+    return false;
   }
+  if (!modelRequiresPromptAudio(model) || els.voice.value) return true;
+  if (!state.promptAudioFile) {
+    setTranslatedProgress('studio.synthesis.http.reference_required', null, true);
+    els.promptAudioPicker.focus();
+    return false;
+  }
+  if (modelRequiresPromptText(model) && !els.promptText.value.trim()) {
+    setTranslatedProgress('studio.synthesis.http.prompt_text_required', null, true);
+    els.promptText.focus();
+    return false;
+  }
+  return true;
 }
 
 function voiceKind(voice) {
@@ -1195,21 +1216,29 @@ function renderRequests(items = []) {
   });
 }
 
+function updatePresetVoices(voices, defaultVoice) {
+  if (modelSupportsProfiles() || !Array.isArray(voices)) return;
+  const previousVoice = state.selectedVoice;
+  const changed = voices.join('|') !== state.voices.join('|');
+  state.voices = voices;
+  if (!voices.includes(previousVoice)) state.selectedVoice = defaultVoice || voices[0] || '';
+  if (!changed && previousVoice === state.selectedVoice) return;
+  renderVoiceSelect();
+  renderVoices();
+}
+
 async function refreshServiceState() {
+  let catalogProtected;
   try {
     const health = await fetch('/health').then(resp => resp.json());
+    catalogProtected = health.catalog_protected;
     updateModelData(health.models || [], health.current_model || health.model?.id || '');
     const hasAuth = state.token || state.hasCookieSession;
-    const healthLabel = health.auth_required && !hasAuth
-      ? t('studio.health.key_required')
-      : `${health.status}${health.current_model ? ` · ${health.current_model}` : ''}`;
-    setHealth(['ok', 'idle'].includes(health.status) ? 'ok' : '', healthLabel);
-    if (!modelSupportsProfiles() && Array.isArray(health.voices) && health.voices.join('|') !== state.voices.join('|')) {
-      state.voices = health.voices;
-      state.selectedVoice = health.model?.default_voice || state.voices[0] || '';
-      renderVoiceSelect();
-      renderVoices();
-    }
+    const connected = ['ok', 'idle'].includes(health.status);
+    const healthLabel = health.auth_required && !hasAuth ? t('studio.health.key_required')
+      : connected ? t('studio.health.ready')
+        : health.status === 'degraded' ? t('studio.health.degraded') : t('studio.health.loading');
+    setHealth(connected && (!health.auth_required || hasAuth) ? 'ok' : '', healthLabel);
     updateMetrics({ cache_items: health.cache_items || 0 });
   } catch (_) {
     setHealth('error', t('studio.health.offline'));
@@ -1220,11 +1249,26 @@ async function refreshServiceState() {
     return;
   }
 
+  if (catalogProtected && (state.token || state.hasCookieSession)) {
+    try {
+      const response = await apiFetch('/v1/models');
+      if (response.ok) {
+        const catalog = await response.json();
+        if (!state.authRejected && (state.token || state.hasCookieSession)) {
+          updateModelData(catalog.models, catalog.current_model);
+        }
+      }
+    } catch (_) {
+      // 保留上一次可用模型目录，独立刷新指标和请求状态。
+    }
+  }
+
   try {
     const statsResp = await apiFetch('/stats');
     if (statsResp.status === 401) {
       state.authRejected = true;
       state.hasCookieSession = false;
+      updateAccessButton();
       showErrorPresentation(localErrorPresentation(descriptor('studio.error.api_key_rotated')));
       return;
     }
@@ -1415,7 +1459,11 @@ async function stopCurrent() {
 }
 
 function downloadAudio() {
-  const blob = audioOutputController.downloadableBlob || streamSynthesisController.player?.buildWavBlob();
+  const stream = streamSynthesisController;
+  const lastResult = audioOutputController.downloadableBlob;
+  const blob = stream.active
+    ? (stream.player?.buildWavBlob() || lastResult)
+    : (lastResult || stream.player?.buildWavBlob());
   if (!blob) return;
   audioOutputController.download({
     blob,
@@ -1449,11 +1497,7 @@ function bindEvents() {
       setTranslatedProgress('studio.compose.text_required', null, true);
       return;
     }
-    if (!ensureAuthToken()) {
-      return;
-    }
-    if (modelNeedsWake(currentModel())) {
-      await wakeCurrentModel();
+    if (!ensureSynthesisReady()) {
       return;
     }
     state.selectedVoice = els.voice.value;
@@ -1472,11 +1516,7 @@ function bindEvents() {
 
   els.previewBtn.addEventListener('click', () => {
     if (state.busy && !httpSynthesisController?.active) return;
-    if (!ensureAuthToken()) {
-      return;
-    }
-    if (modelNeedsWake(currentModel())) {
-      wakeCurrentModel();
+    if (!ensureSynthesisReady()) {
       return;
     }
     state.selectedVoice = els.voice.value;
@@ -1485,14 +1525,14 @@ function bindEvents() {
   });
   els.stopBtn.addEventListener('click', stopCurrent);
   els.clearBtn.addEventListener('click', () => {
-    state.composeTextEdited = true;
     els.text.value = '';
+    updateDraft('');
     updateCounter();
   });
   els.downloadBtn.addEventListener('click', downloadAudio);
   els.favoriteBtn.addEventListener('click', toggleFavorite);
   els.model?.addEventListener('change', event => {
-    switchModel(event.target.value);
+    selectModel(event.target.value);
   });
   els.voice.addEventListener('change', () => {
     if (modelSupportsProfiles()) {
@@ -1511,11 +1551,7 @@ function bindEvents() {
     }
     setPromptAudioFile(file);
   });
-  els.promptAudioPicker?.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    els.promptAudio?.click();
-  });
+  els.promptAudioPicker?.addEventListener('click', () => els.promptAudio?.click());
   els.recordReference?.addEventListener('click', () => referenceRecorderController?.start());
   els.stopRecordReference?.addEventListener('click', () => referenceRecorderController?.stop());
   els.clearPromptAudio?.addEventListener('click', async () => {
@@ -1533,7 +1569,7 @@ function bindEvents() {
     localStorage.setItem('angevoice.textNormalization.v1', state.textNormalization);
   });
   els.text.addEventListener('input', () => {
-    state.composeTextEdited = true;
+    updateDraft(els.text.value);
     updateCounter();
   });
   els.themeBtn.addEventListener('click', () => {
@@ -1542,10 +1578,12 @@ function bindEvents() {
   els.metricsToggle.addEventListener('click', () => {
     setMetricsCollapsed(!state.metricsCollapsed);
   });
-  els.settingsBtn.addEventListener('click', () => {
+  const openAccessDialog = () => {
     els.tokenInput.value = state.token;
     els.settingsDialog.showModal();
-  });
+  };
+  els.settingsBtn.addEventListener('click', openAccessDialog);
+  els.accessBtn.addEventListener('click', openAccessDialog);
   els.saveTokenBtn.addEventListener('click', async () => {
     const token = els.tokenInput.value.trim();
     if (!token) {
@@ -1557,6 +1595,7 @@ function bindEvents() {
       state.token = '';
       state.authRejected = false;
       state.hasCookieSession = true;
+      updateAccessButton();
       els.tokenInput.value = '';
       localStorage.removeItem('angevoice.apiToken.v1');
       els.settingsDialog.close();
@@ -1576,6 +1615,7 @@ function bindEvents() {
     state.token = '';
     state.authRejected = false;
     state.hasCookieSession = false;
+    updateAccessButton();
     els.tokenInput.value = '';
     localStorage.removeItem('angevoice.apiToken.v1');
     setTranslatedProgress('studio.session.removed');
@@ -1599,6 +1639,10 @@ function bindEvents() {
 }
 
 function init() {
+  document.querySelectorAll('[data-admin-only]').forEach(element => {
+    element.hidden = !bootstrap.adminEnabled;
+  });
+  document.getElementById('settings-ask-admin').hidden = Boolean(bootstrap.adminEnabled);
   if (Number(bootstrap.maxTextLength)) {
     els.text.maxLength = Number(bootstrap.maxTextLength);
   }
@@ -1609,7 +1653,14 @@ function init() {
   if (els.textNormalization) {
     els.textNormalization.value = currentTextNormalization();
   }
-  els.text.value = t('studio.compose.default_text');
+  let draft = '';
+  try {
+    draft = sessionStorage.getItem(draftKey) || '';
+  } catch (_) {
+    // A blocked session store still allows using the built-in example.
+  }
+  state.composeTextEdited = Boolean(draft);
+  els.text.value = draft ? draft.slice(0, els.text.maxLength) : t('studio.compose.default_text');
   initializeAudioOutput();
   initializeStreamSynthesis();
   initializeReferenceAudioPreview();

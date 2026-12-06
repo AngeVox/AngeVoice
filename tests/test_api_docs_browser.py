@@ -37,12 +37,14 @@ class Element {
 }
 
 class Document {
-  constructor() { this.elements = new Map(); this.listeners = new Map(); this.documentElement = new Element('html', this); this.title = ''; }
+  constructor() { this.elements = new Map(); this.listeners = new Map(); this.documentElement = new Element('html', this); this.title = ''; this.selectedCode = ''; }
   createElement(tag) { return new Element(tag, this); }
   createTextNode(value) { return new TextNode(value, this); }
   getElementById(id) { return this.elements.get(id) || null; }
   addEventListener(type, listener) { const items = this.listeners.get(type) || []; items.push(listener); this.listeners.set(type, items); }
   dispatch(type) { (this.listeners.get(type) || []).forEach(listener => listener({ type })); }
+  createRange() { return { selectNodeContents(node) { this.text = node.textContent; } }; }
+  getSelection() { return { removeAllRanges: () => { this.selectedCode = ''; }, addRange: range => { this.selectedCode = range.text; } }; }
   register(id, node) { node.id = id; this.elements.set(id, node); return node; }
 }
 
@@ -74,6 +76,7 @@ const translateText = key => (locale === 'en' ? en : zh)[key] || key;
 const page = createDocsPage({
   documentRef,
   clipboard,
+  origin: 'https://voice.example.net:8443',
   getLocale: () => locale,
   translateText,
   initializeLocale: () => {},
@@ -100,8 +103,11 @@ if (!modelTable || !descendants(modelTable, node => node.tagName === 'td' && nod
 
 const first = buttons()[0];
 const firstCode = first.parentElement.querySelector('code').textContent;
+if (!firstCode.includes('BASE_URL="https://voice.example.net:8443"') || !firstCode.includes('curl --fail') || !firstCode.includes('/v1/audio/speech')) throw new Error('quick start failed to use the current origin or WAV endpoint');
+const websocketCode = buttons().find(button => button.dataset.copyId === 'moss-ws-browser').parentElement.querySelector('code').textContent;
+if (!websocketCode.includes('wss://voice.example.net:8443/ws/v1/tts')) throw new Error('WebSocket sample did not follow HTTPS and its port');
 await page.copy(first);
-if (writes.at(-1) !== firstCode || buttons()[0].textContent !== en['docs.copy.success']) throw new Error('copy success did not render current code');
+if (writes.at(-1) !== firstCode || buttons()[0] !== first || first.textContent !== en['docs.copy.success']) throw new Error('copy should preserve the button and use current code');
 const staleTimer = timers.shift();
 await page.copy(buttons()[0]);
 staleTimer();
@@ -112,6 +118,7 @@ if (buttons()[0].textContent !== en['docs.copy.idle']) throw new Error('latest t
 rejectCopy = true;
 await page.copy(buttons()[1]);
 if (buttons()[1].textContent !== en['docs.copy.failure'] || buttons()[0].textContent !== en['docs.copy.idle']) throw new Error('copy states are not independent');
+if (documentRef.selectedCode !== buttons()[1].parentElement.querySelector('code').textContent) throw new Error('clipboard rejection did not select the code for manual copying');
 rejectCopy = false;
 
 locale = 'zh-CN'; storage.set('angevoice.locale.v1', locale); documentRef.dispatch('angevoice:locale-changed');

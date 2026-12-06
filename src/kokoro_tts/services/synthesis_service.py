@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any, TYPE_CHECKING
 
@@ -13,10 +14,12 @@ from ..audio import encode_audio_segment
 from ..audio_formats import transcode_wav_bytes
 from ..contracts import SynthesisRequest, SynthesisResult
 from ..validation import validate_model_speed
-from .request_preparation import RequestPreparation, adapter_kwargs
+from .request_preparation import PreparedSynthesisRequest, RequestPreparation, adapter_kwargs
 
 if TYPE_CHECKING:
     from ..service_state import ServiceState
+
+logger = logging.getLogger(__name__)
 
 
 class SynthesisService:
@@ -40,6 +43,7 @@ class SynthesisService:
         parameter_source: Any | None = None,
         text_normalization: str | None = None,
         request_id: str = "",
+        parent_request_id: str = "",
     ) -> SynthesisRequest:
         preparation = RequestPreparation(self.state, model_id, text_normalization, request_id)
         clean_text = preparation.text(text)
@@ -53,22 +57,25 @@ class SynthesisService:
             prompt_text=prompt_text,
         )
         condition = preparation.prepare_condition(condition)
-        return SynthesisRequest(
+        return PreparedSynthesisRequest(
             text=clean_text,
             model_id=preparation.model_id,
-            voice=str(voice or ""),
+            voice=condition.voice_id,
             speed=clean_speed,
             response_format=fmt,
             response_encoding=response_encoding,
             condition=condition,
             generation=generation,
             request_id=request_id,
+            runtime_model_id=preparation.runtime_model_id,
+            parent_request_id=parent_request_id,
         )
 
     def response_result(self, request: SynthesisRequest) -> SynthesisResult:
+        runtime_model_id = getattr(request, "runtime_model_id", "") or request.model_id
         prompt_key = self.state.prompt_audio_cache_id(request.model_id, request.condition.cache_audio_id)
         key = self.state.cache_key(
-            request.model_id,
+            runtime_model_id,
             request.text,
             request.voice,
             request.speed,
@@ -82,7 +89,7 @@ class SynthesisService:
         if cached is not None:
             return SynthesisResult(cached[0], cached[1], request.model_id, request.request_id, {"cache_hit": True})
 
-        with self.state.model_manager.borrow(request.model_id) as engine:
+        with self.state.model_manager.borrow(runtime_model_id) as engine:
             if request.condition.is_reference_conditioned and not self.state.engine_supports_voice_clone(engine):
                 raise HTTPException(status_code=400, detail="当前模型不支持参考音频克隆")
             if request.response_format == "pcm":
@@ -103,6 +110,10 @@ class SynthesisService:
     def response_bytes(self, request: SynthesisRequest) -> tuple[bytes, str]:
         return self.response_result(request).as_response_tuple()
 
+    def _is_cancelled(self, request: SynthesisRequest) -> bool:
+        parent_id = getattr(request, "parent_request_id", "")
+        return self.state.is_cancelled(request.request_id) or bool(parent_id and self.state.is_cancelled(parent_id))
+
     async def response_threaded(self, request: SynthesisRequest) -> tuple[bytes, str]:
         start = time.perf_counter()
         self.state.inc_stat("requests_total")
@@ -119,7 +130,7 @@ class SynthesisService:
         )
         try:
             async with self.state.tts_semaphore:
-                if self.state.is_cancelled(request.request_id):
+                if self._is_cancelled(request):
                     self.state.finish_request(request.request_id, "cancelled")
                     raise HTTPException(status_code=499, detail="请求已取消")
                 self.state.mark_request(request.request_id, "running")
@@ -127,24 +138,33 @@ class SynthesisService:
                     run_in_threadpool(self.response_bytes, request),
                     timeout=self.cfg.request_timeout_seconds,
                 )
-                if self.state.is_cancelled(request.request_id):
+                if self._is_cancelled(request):
                     raise HTTPException(status_code=499, detail="请求已取消")
             elapsed = time.perf_counter() - start
+            done_extra = {"elapsed_seconds": round(elapsed, 3), "bytes": len(result[0])}
+            if self.cfg.save_outputs:
+                try:
+                    saved_path = await run_in_threadpool(
+                        self.state.save_generated_output,
+                        request_id=request.request_id,
+                        audio_bytes=result[0],
+                        response_format=request.response_format,
+                        media_type=result[1],
+                        model_id=request.model_id,
+                        voice=request.voice,
+                    )
+                    if saved_path is not None:
+                        done_extra["output_path"] = str(saved_path)
+                except OSError as exc:
+                    self.state.inc_stat("outputs_save_errors_total")
+                    done_extra["output_save_failed"] = True
+                    logger.warning("合成音频保存失败：%s", type(exc).__name__, extra={"request_id": request.request_id})
+                if self._is_cancelled(request):
+                    raise HTTPException(status_code=499, detail="请求已取消")
             self.state.inc_stat("requests_ok")
             self.state.inc_stat("audio_bytes_total", len(result[0]))
             self.state.inc_stat("synthesis_seconds_total", elapsed)
             self.state.latency_tracker.record(elapsed)
-            saved_path = self.state.save_generated_output(
-                request_id=request.request_id,
-                audio_bytes=result[0],
-                response_format=request.response_format,
-                media_type=result[1],
-                model_id=request.model_id,
-                voice=request.voice,
-            )
-            done_extra = {"elapsed_seconds": round(elapsed, 3), "bytes": len(result[0])}
-            if saved_path is not None:
-                done_extra["output_path"] = str(saved_path)
             self.state.finish_request(request.request_id, "done", **done_extra)
             return result
         except HTTPException as exc:
@@ -155,7 +175,6 @@ class SynthesisService:
         except Exception as exc:
             self.state.inc_stat("requests_error")
             status = "timeout" if isinstance(exc, asyncio.TimeoutError) else "error"
-            if status == "timeout":
-                self.state.model_manager.cancel_model_request(request.model_id, force=True)
+            # The worker holds the command lock and owns recovery for its own deadline.
             self.state.finish_request(request.request_id, status, error=str(exc))
             raise

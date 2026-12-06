@@ -6,10 +6,8 @@ import re
 
 from .text.polyphone import apply_polyphone_overrides, detect_polyphones
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
-_LONG_CHINESE_RUN_RE = re.compile(r"[\u4e00-\u9fff]{24,}")
 _SENTENCE_END = "。！？!?"
 _ANY_PUNCT = "。！？!？；;，,、：:"
-_PAUSE_PUNCT = "，"
 
 _LEXICON = {
     "往事",
@@ -72,28 +70,8 @@ def segment_chinese_words(run: str) -> list[str]:
         return _fallback_cut(run)
 
 
-def _chunk_words(words: list[str], max_chars: int = 16) -> list[str]:
-    chunks: list[str] = []
-    current = ""
-    for word in words:
-        if current and len(current) + len(word) > max_chars:
-            chunks.append(current)
-            current = word
-        else:
-            current += word
-    if current:
-        chunks.append(current)
-    return chunks
-
-
-def _punctuate_long_run(match: re.Match[str]) -> str:
-    run = match.group(0)
-    chunks = _chunk_words(segment_chinese_words(run))
-    return _PAUSE_PUNCT.join(chunks)
-
-
 def apply_auto_punctuation(text: str) -> str:
-    """Add conservative pause marks for long or poetry-like Chinese input."""
+    """Turn Chinese line breaks into pauses while preserving sentence punctuation."""
     if not _has_chinese(text):
         return text
 
@@ -110,7 +88,6 @@ def apply_auto_punctuation(text: str) -> str:
                 punctuated_lines.append(line + "，")
         normalized = "".join(punctuated_lines)
 
-    normalized = _LONG_CHINESE_RUN_RE.sub(_punctuate_long_run, normalized)
     return normalized
 
 

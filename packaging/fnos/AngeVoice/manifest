@@ -1,5 +1,5 @@
 appname               = AngeVoice
-version               = 2.7.1
+version               = 2.7.2
 display_name          = AngeVoice
 desc                  = 本地中文 TTS 与音色克隆服务，支持 Kokoro、MOSS-TTS-Nano、ZipVoice；提供 Studio、管理后台、OpenAI 兼容 API 与 WebSocket 分句流式输出。推荐 4 核 CPU 与 8GB 内存起步；资源较低的设备可优先使用 Kokoro、降低并发或关闭预载。
 platform              = all
@@ -15,5 +15,5 @@ desktop_uidir         = ui
 desktop_applaunchname = AngeVoice.Application
 service_port          = 8101
 checkport             = false
-changelog             = v2.7.1：修复加载期间状态、合法WebSocket首包和后台配置重建阻塞事件循环的问题，统一能力声明，保留普通取消与旧GPU兼容。
+changelog             = v2.7.2：改进反向代理访问、安装升级和停止后继续合成。优化管理后台，修正中文年份和常见多音字读法。
 checksum                   = generated_at_package_build

@@ -14,7 +14,7 @@ class TTSRequest(BaseModel):
 
     model: str = Field(default="kokoro", description="Product model id, for example kokoro or moss; legacy MOSS IDs remain accepted")
     input: str = Field(..., min_length=1, description="Text to synthesize", alias="text")
-    voice: str = Field(default="zm_010", description="Voice name")
+    voice: str = Field(default="", description="Voice name. Omit to use the selected model's configured preset, if available.")
     speed: float = Field(default=1.0, ge=0.5, le=2.0, description="Speed")
     response_format: str = Field(default="wav", description="wav, pcm, or FFmpeg formats mp3/ogg_opus/telegram_voice/m4a when enabled")
     response_encoding: str = Field(

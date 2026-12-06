@@ -175,7 +175,7 @@ class _Latency:
 
 class _NonstreamState:
     def __init__(self, *, cancelled: bool = False) -> None:
-        self.cfg = SimpleNamespace(request_timeout_seconds=2)
+        self.cfg = SimpleNamespace(request_timeout_seconds=2, save_outputs=True)
         self.tts_semaphore = asyncio.Semaphore(1)
         self.cancelled = cancelled
         self.events: list[tuple[Any, ...]] = []
@@ -452,23 +452,31 @@ class TestRequestRegistryEdgeLifecycle:
 
         assert first is (initial is not None)
         assert repeated is True
+        if initial in {"done", "error", "timeout", "cancelled"}:
+            assert first_marker is False
+            assert registry.is_cancelled(request_id) is False
+            assert registry.request_is_active(request_id) is False
+            assert first_history == registry.request_info(request_id) == {"id": request_id, "status": initial}
+            assert registry.stats == {}
+            return
         assert first_marker is True
         assert registry.is_cancelled(request_id) is True
         assert first_history is not None and first_history["status"] == "cancelling"
         assert registry.request_info(request_id)["status"] == "cancelling"
         assert registry.stats["ws_cancelled_total"] == 2
 
-    def test_terminal_finish_discards_marker_but_a_later_cancel_recreates_it(self) -> None:
-        registry = _Registry()
-        registry.mark_request("request-terminal", "running")
-        registry.request_cancel("request-terminal")
-        registry.finish_request("request-terminal", "done")
-        assert registry.is_cancelled("request-terminal") is False
-        assert registry.request_info("request-terminal")["status"] == "done"
+    def test_terminal_finish_discards_marker_and_cancel_endpoint_keeps_result(self) -> None:
+        state = _RouteState()
+        request_id = "request-terminal"
+        state.mark_request(request_id, "running")
+        state.request_cancel(request_id)
+        state.finish_request(request_id, "done")
+        finished = state.request_info(request_id)
 
-        assert registry.request_cancel("request-terminal") is True
-        assert registry.is_cancelled("request-terminal") is True
-        assert registry.request_info("request-terminal")["status"] == "cancelling"
+        result = asyncio.run(_cancel_endpoint(state).endpoint(request_id=request_id))
+        assert result == {"ok": True, "request_id": request_id, "known": True, "status": "done"}
+        assert state.is_cancelled(request_id) is False
+        assert state.request_info(request_id) == finished
 
 
 class TestNonstreamCancellationBoundary:
@@ -521,7 +529,7 @@ class TestNonstreamCancellationBoundary:
         assert state.saved_outputs == []
         assert state.model_manager.calls == []
 
-    def test_timeout_is_the_distinct_force_drop_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_http_deadline_does_not_force_drop_the_shared_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
         state = _NonstreamState()
         service = SynthesisService(state)
 
@@ -532,7 +540,7 @@ class TestNonstreamCancellationBoundary:
         with pytest.raises(asyncio.TimeoutError):
             asyncio.run(service.response_threaded(_synthesis_request()))
 
-        assert state.model_manager.calls == [("kokoro", True)]
+        assert state.model_manager.calls == []
         assert any(event[:3] == ("finish_request", "public-request", "timeout") for event in state.events)
 
 

@@ -17,6 +17,7 @@ let lastData = null;
 let lastConfigPayload = null;
 const configDraft = new Map();
 let configSaveInProgress = false;
+let restartPending = false;
 let lastUpdateData = null;
 let updateCheckInProgress = false;
 let apiKeyDisplayMode = 'summary';
@@ -25,15 +26,18 @@ const credentialPendingState = 'pending';
 const credentialSuccessState = 'success';
 const credentialErrorState = 'error';
 let activeGroup = 'kokoro';
-let activeAdminTab = 'overview';
+let activeAdminTab = location.hash === '#security' ? 'security' : 'overview';
 const adminSubtabs = {
   config: [
     { key: 'config.runtime', labelKey: 'subnav.config.runtime' },
-    { key: 'config.quality', labelKey: 'subnav.config.quality' },
     { key: 'config.text', labelKey: 'nav.config.text' },
+    { key: 'config.quality', labelKey: 'subnav.config.quality' },
+    { key: 'config.audio', labelKey: 'config.group.audio.label' },
+    { key: 'config.service', labelKey: 'config.group.service.label' },
   ],
   security: [
     { key: 'security.auth', labelKey: 'subnav.security.auth' },
+    { key: 'security.access', labelKey: 'config.group.security.label' },
     { key: 'security.deploy', labelKey: 'subnav.security.deploy' },
   ],
   api: [
@@ -120,6 +124,18 @@ function currentAdminPresentationCopy() {
     peak: t('presentation.peak'),
     characters: t('presentation.characters'),
     emptyRequests: t('presentation.empty_requests'),
+    requestStatuses: {
+      queued: t('presentation.request_queued'),
+      running: t('presentation.request_running'),
+      streaming: t('presentation.request_streaming'),
+      loading: t('presentation.request_loading'),
+      processing: t('presentation.request_processing'),
+      cancelling: t('presentation.request_cancelling'),
+      cancelled: t('presentation.request_cancelled'),
+      done: t('presentation.request_done'),
+      error: t('presentation.request_error'),
+      timeout: t('presentation.request_timeout'),
+    },
   };
 }
 
@@ -257,8 +273,24 @@ async function checkUpdate({ force = false, silent = false } = {}) {
 }
 
 function renderMetrics(data) {
+  const models = data.models || [];
   $('admin-metrics').innerHTML = metricsHtml(data, currentAdminPresentationCopy());
-  renderHealth(data.models || []);
+  renderHealth(models);
+  const current = models.find(model => model.id === data.current_model);
+  const label = !current || current.available === false || current.healthy === false
+    ? t('overview.model_unavailable')
+    : current.loaded ? t('overview.model_loaded') : t('overview.model_on_demand');
+  $('admin-model-readiness').textContent = label;
+}
+
+function renderConfigFeedback() {
+  const feedback = $('admin-config-feedback');
+  const notices = [];
+  if (configDraft.size) notices.push(t('config.draft_count', { count: configDraft.size }));
+  if (restartPending) notices.push(t('config.restart_pending'));
+  feedback.hidden = !notices.length;
+  const text = notices.join(' · ');
+  if (feedback.textContent !== text) feedback.textContent = text;
 }
 
 function renderModels(data) {
@@ -273,9 +305,7 @@ function renderRuntimeConfigNote(payload) {
     if (runtime.exists) {
       const countNode = document.createElement('b');
       countNode.textContent = String(count);
-      const pathNode = document.createElement('code');
-      pathNode.textContent = String(runtime.path || '');
-      renderTranslationTemplate(note, 'config.runtime.has_overrides', { count: countNode, path: pathNode });
+      renderTranslationTemplate(note, 'config.runtime.has_overrides', { count: countNode });
     } else {
       note.textContent = t('config.runtime.no_overrides');
     }
@@ -502,6 +532,7 @@ function currentRemainingAdminMetadataCopy() {
       },
       trust_proxy_headers: {
         label: t('config.field.trust_proxy_headers.label'),
+        help: t('config.field.trust_proxy_headers.help'),
       },
       browser_allowed_origins: {
         label: t('config.field.browser_allowed_origins.label'),
@@ -757,15 +788,15 @@ function renderConfigForms(payload) {
   const presentation = configPresentation(localizedPayload, activeGroup, currentAdminPresentationCopy());
   activeGroup = presentation.activeGroup;
   $('config-tabs').innerHTML = presentation.tabsHtml;
-  $('config-form').innerHTML = presentation.standardHtml;
-  $('advanced-config-form').innerHTML = presentation.advancedHtml;
-  const advancedDetails = $('advanced-config-details');
-  if (advancedDetails) {
-    advancedDetails.classList.toggle('hidden-panel', !presentation.hasAdvanced);
-    if (!presentation.hasAdvanced) advancedDetails.removeAttribute('open');
+  const formSections = { model: presentation, ...presentation.sections };
+  for (const [section, content] of Object.entries(formSections)) {
+    $(`${section}-config-form`).innerHTML = content.standardHtml;
+    $(`${section}-advanced-config-form`).innerHTML = content.advancedHtml;
+    const details = $(`${section}-config-details`);
+    details.classList.toggle('hidden-panel', !content.hasAdvanced);
+    if (!content.hasAdvanced) details.open = false;
   }
-  const textForm = $('text-config-form');
-  if (textForm) textForm.innerHTML = presentation.textHtml;
+  $('text-config-form').innerHTML = presentation.textHtml;
   document.querySelectorAll('[data-config-field]').forEach(input => {
     const draft = configDraft.get(input.dataset.configField);
     if (draft) {
@@ -790,6 +821,7 @@ function updateConfigDraft(event) {
   }
   if (value === initial) configDraft.delete(key);
   else configDraft.set(key, {value, unit: input.dataset.configUnit});
+  renderConfigFeedback();
 }
 
 document.addEventListener('input', updateConfigDraft);
@@ -955,6 +987,9 @@ function collectConfigValues() {
     } else {
       body[field.key] = value;
     }
+    if (typeof body[field.key] === 'number' && !Number.isFinite(body[field.key])) {
+      throw new Error(t('error.invalid_config_value'));
+    }
   });
   return body;
 }
@@ -1080,6 +1115,8 @@ async function saveConfig() {
       body: JSON.stringify(body)
     });
     configDraft.clear();
+    restartPending ||= Boolean(result.restart_required?.length);
+    renderConfigFeedback();
     await refresh();
   } finally {
     configSaveInProgress = false;
@@ -1144,6 +1181,7 @@ document.addEventListener('click', async event => {
     if (group) {
       activeGroup = group;
       renderConfigForms(lastConfigPayload);
+      $('config-tabs').querySelector('[aria-pressed="true"]')?.focus();
     }
     if (profile) await applyProfile(profile);
   } catch (err) {
@@ -1152,6 +1190,7 @@ document.addEventListener('click', async event => {
 });
 
 document.addEventListener('angevoice:locale-changed', () => {
+  renderConfigFeedback();
   renderRefreshState($('status-refresh-state'), t('refresh.service'), statusRefresh.state);
   renderRefreshState($('config-refresh-state'), t('refresh.config'), configRefresh.state);
   renderAdminSubnav();

@@ -18,8 +18,11 @@ from typing import Optional
 
 from .audio import encode_audio_segment, normalize_audio_array, write_wav_bytes
 from .config import TTSConfig, load_config
+from .text.kokoro_pinyin import synthesize_annotated_text
 from .text.legacy import normalize_text_for_tts
-from .text_segmenter import segment_text_natural
+from .text.polyphone import apply_contextual_readings
+from .text.protection import PINYIN_TAG_RE
+from .text_segmenter import normalize_text_for_segmentation, segment_text_natural
 from .kokoro_assets import (
     KokoroAssetIntegrityError,
     has_valid_kokoro_local_assets,
@@ -397,8 +400,9 @@ class TTSEngine:
         text = "".join(c if c.isprintable() or c.isspace() else " " for c in text)
         text = re.sub(r"[ \t\r\f\v]+", " ", text).strip()
         # Prepared service text still needs safety cleanup, but not a second generic TN pass.
-        if not text_prepared:
-            text = normalize_text_for_tts(text)
+        if text_prepared:
+            return normalize_text_for_segmentation(text)
+        text = normalize_text_for_tts(text)
         return re.sub(r"\s+", " ", text).strip()
 
     def _detect_language(self, text: str) -> str:
@@ -415,6 +419,7 @@ class TTSEngine:
             segment_length=max(20, int(self.config.segment_length)),
             single_newline_policy=str(getattr(self.config, "text_single_newline_policy", "auto")),
             flush_sentence_boundaries=flush_sentence_boundaries,
+            preserve_pinyin=True,
         )
 
     def _make_speed_fn(self, speed: float):
@@ -452,8 +457,21 @@ class TTSEngine:
             torch = None
 
         try:
-            generator = pipeline(segment, voice=self._resolve_voice_for_pipeline(voice), speed=speed_fn)
-            result = next(generator)
+            model_text = apply_contextual_readings(segment, model="kokoro")
+            voice_source = self._resolve_voice_for_pipeline(voice)
+            if PINYIN_TAG_RE.search(model_text):
+                results = synthesize_annotated_text(pipeline, model_text, voice=voice_source, speed=speed_fn)
+            else:
+                results = (next(pipeline(model_text, voice=voice_source, speed=speed_fn)),)
+            waves = []
+            for result in results:
+                audio = result.audio
+                if audio is None:
+                    continue
+                if torch is not None and isinstance(audio, torch.Tensor):
+                    audio = audio.detach().cpu().numpy()
+                if isinstance(audio, np.ndarray):
+                    waves.append(audio.astype(np.float32, copy=False).reshape(-1))
         except Exception as exc:
             message = str(exc)
             if "WeightsUnpickler" in message or "Unsupported operand 118" in message:
@@ -462,16 +480,9 @@ class TTSEngine:
                     "请删除无效的 models/models--hexgrad--Kokoro-82M-v1.1-zh/voices/*.pt，让服务从上游重新下载，或执行 git lfs pull。"
                 ) from exc
             raise
-        audio = result.audio
-        if audio is None:
+        if not waves:
             return None
-        if torch is not None and isinstance(audio, torch.Tensor):
-            audio = audio.detach().cpu().numpy()
-        if not isinstance(audio, np.ndarray):
-            return None
-        if audio.ndim > 1:
-            audio = audio.reshape(-1)
-        return audio.astype(np.float32, copy=False)
+        return waves[0] if len(waves) == 1 else np.concatenate(waves)
 
     def _postprocess_segment(self, audio_array):
         import numpy as np

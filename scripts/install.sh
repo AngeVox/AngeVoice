@@ -11,14 +11,13 @@ PROFILE="auto"
 REPO_URL="$REPO_URL_DEFAULT"
 NON_INTERACTIVE="false"
 INSTALL_DIR=""
-INSTALL_DIR_SET_BY_USER="false"
+UPDATE_EXISTING_REPO="false"
 ACTION="auto"
 GHCR_OK="unknown"
 DOCKERHUB_OK="unknown"
 GITHUB_OK="unknown"
 REGISTRY_MIRRORS=""
 
-ORIGINAL_ARGS=("$@")
 SCRIPT_SOURCE="${BASH_SOURCE[0]:-$0}"
 if [[ "$SCRIPT_SOURCE" == */* ]]; then
   SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" 2>/dev/null && pwd -P || pwd -P)"
@@ -31,37 +30,20 @@ _bootstrap_is_project_root() {
   [[ -f "$1/docker/angevoice.env" && -d "$1/docker" && -d "$1/scripts/install/lib" ]]
 }
 
-_bootstrap_exec_full_repo() {
-  local target="${INSTALL_DIR:-$FALLBACK_INSTALL_DIR}"
-  printf '[0;36m[AngeVoice][0m 检测到远程单文件执行模式，正在准备完整安装脚本：%s
-' "$target"
+clone_install_repo() {
+  local target="$1" first_entry
+  if [[ -e "$target" || -L "$target" ]]; then
+    if [[ ! -d "$target" ]] || ! first_entry="$(find "$target" -mindepth 1 -maxdepth 1 -print -quit)" || [[ -n "$first_entry" ]]; then
+      printf '[ERROR] 安装目录不是可用的空目录：%s。请指定已有 AngeVoice 源码目录或另选空目录。\n' "$target" >&2
+      exit 1
+    fi
+  fi
   command -v git >/dev/null 2>&1 || {
-    printf '[0;31m[ERROR][0m 当前执行方式需要 git 自动拉取完整仓库，请先安装 git，或改用 git clone 后运行 scripts/install.sh。
-' >&2
+    printf '[ERROR] 克隆 AngeVoice 仓库需要 git。\n' >&2
     exit 1
   }
-  if [[ -d "$target/.git" ]]; then
-    git -C "$target" fetch --all --prune || true
-    git -C "$target" restore --staged . 2>/dev/null || true
-    git -C "$target" restore . 2>/dev/null || true
-    git -C "$target" clean -fd 2>/dev/null || true
-    git -C "$target" pull --ff-only || true
-  elif [[ -e "$target" && -n "$(find "$target" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
-    printf '[0;31m[ERROR][0m 安装目录已存在但不是 AngeVoice git 仓库：%s
-' "$target" >&2
-    printf '请使用 --dir 指定空目录/已有 AngeVoice 仓库，或手动清理该目录。
-' >&2
-    exit 1
-  else
-    mkdir -p "$(dirname "$target")"
-    git clone "$REPO_URL" "$target"
-  fi
-  if [[ ! -f "$target/scripts/install.sh" ]]; then
-    printf '[0;31m[ERROR][0m 完整仓库中仍找不到 scripts/install.sh：%s
-' "$target" >&2
-    exit 1
-  fi
-  exec bash "$target/scripts/install.sh" "${ORIGINAL_ARGS[@]}"
+  mkdir -p "$(dirname -- "$target")"
+  git clone -- "$REPO_URL" "$target"
 }
 usage() {
   cat <<'USAGE'
@@ -86,7 +68,7 @@ USAGE
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --dir) INSTALL_DIR="$2"; INSTALL_DIR_SET_BY_USER="true"; shift 2 ;;
+    --dir) INSTALL_DIR="$2"; UPDATE_EXISTING_REPO="true"; shift 2 ;;
     --repo) REPO_URL="$2"; shift 2 ;;
     --profile) PROFILE="$2"; shift 2 ;;
     --yes) NON_INTERACTIVE="true"; shift ;;
@@ -109,8 +91,20 @@ if [[ ! -f "${INSTALL_LIB_DIR}/common.sh" ]]; then
   elif [[ -n "$INSTALL_DIR" && -f "${INSTALL_DIR}/scripts/install/lib/common.sh" ]]; then
     INSTALL_LIB_DIR="${INSTALL_DIR}/scripts/install/lib"
   else
-    # 远程 raw 一键脚本没有旁边的 lib 模块，自动拉取完整仓库后交给本地脚本继续执行。
-    _bootstrap_exec_full_repo
+    INSTALL_DIR="${INSTALL_DIR:-$FALLBACK_INSTALL_DIR}"
+    INSTALL_LIB_DIR="$INSTALL_DIR/scripts/install/lib"
+    if [[ -f "$INSTALL_LIB_DIR/common.sh" ]]; then
+      UPDATE_EXISTING_REPO="true"
+    else
+      case "$ACTION" in
+        status|restart|stop|uninstall)
+          printf '[ERROR] 未找到 AngeVoice 安装目录：%s。请用 --dir 指定完整的源码目录。\n' "$INSTALL_DIR" >&2
+          exit 1
+          ;;
+      esac
+      clone_install_repo "$INSTALL_DIR"
+      UPDATE_EXISTING_REPO="false"
+    fi
   fi
 fi
 for module in common.sh docker.sh network.sh; do
@@ -164,28 +158,21 @@ detect_active_profile() {
 }
 
 ensure_repo() {
-  if is_project_root "$INSTALL_DIR"; then
-    log "使用当前项目目录：$INSTALL_DIR"
-    if [[ -d "$INSTALL_DIR/.git" && "$INSTALL_DIR_SET_BY_USER" == "true" ]]; then
-      git -C "$INSTALL_DIR" fetch --all --prune || warn "git fetch 失败，将继续使用现有代码。"
-      git -C "$INSTALL_DIR" restore --staged . 2>/dev/null || true
-      git -C "$INSTALL_DIR" restore . 2>/dev/null || true
-      git -C "$INSTALL_DIR" clean -fd 2>/dev/null || true
-      git -C "$INSTALL_DIR" pull --ff-only || warn "git pull 失败，将继续使用现有代码。"
+  if [[ -e "$INSTALL_DIR/.git" ]]; then
+    if [[ "$UPDATE_EXISTING_REPO" == "true" ]] || ! is_project_root "$INSTALL_DIR"; then
+      if git -C "$INSTALL_DIR" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
+        git -C "$INSTALL_DIR" fetch || fail "拉取更新失败，已保留现有安装。"
+        git -C "$INSTALL_DIR" merge --ff-only --no-autostash --no-overwrite-ignore '@{upstream}' \
+          || fail "无法快速前进更新。请保留或迁移本地改动后重试。"
+      else
+        warn "当前检出未关联上游分支，将使用已检出的版本。"
+      fi
     fi
-    return
+  elif ! is_project_root "$INSTALL_DIR"; then
+    clone_install_repo "$INSTALL_DIR"
   fi
-  if [[ -d "$INSTALL_DIR/.git" ]]; then
-    log "检测到已有仓库：$INSTALL_DIR"
-    git -C "$INSTALL_DIR" fetch --all --prune || warn "git fetch 失败，将继续使用现有代码。"
-    git -C "$INSTALL_DIR" restore --staged . 2>/dev/null || true
-    git -C "$INSTALL_DIR" restore . 2>/dev/null || true
-    git -C "$INSTALL_DIR" clean -fd 2>/dev/null || true
-    git -C "$INSTALL_DIR" pull --ff-only || warn "git pull 失败，将继续使用现有代码。"
-    return
-  fi
-  mkdir -p "$(dirname "$INSTALL_DIR")"
-  git clone "$REPO_URL" "$INSTALL_DIR"
+  is_project_root "$INSTALL_DIR" || fail "安装目录缺少 AngeVoice 配置，请核对当前检出：$INSTALL_DIR"
+  log "使用当前项目目录：$INSTALL_DIR"
 }
 
 install_shortcut() {
@@ -328,25 +315,6 @@ stop_all_profiles() {
   log "停止完成：配置、模型和输出文件已保留。"
 }
 
-run_compose() {
-  local profile="$1" compose_dir
-  compose_dir="$(compose_dir_for_profile "$profile")"
-  log "推荐/选择画像：$profile"
-  log "启动目录：$INSTALL_DIR/$compose_dir"
-  cd "$INSTALL_DIR/$compose_dir"
-  if [[ "$DOCKERHUB_OK" == "yes" || -n "$REGISTRY_MIRRORS" ]]; then
-    if docker compose pull; then
-      docker compose up -d
-    else
-      warn "镜像拉取失败，将尝试本地构建。"
-      docker compose up -d --build
-    fi
-  else
-    warn "Docker Hub 不可达且未检测到 registry mirror，跳过 pull，直接本地构建。"
-    docker compose up -d --build
-  fi
-}
-
 restart_profile() {
   local profile="$1" compose_dir
   compose_dir="$(compose_dir_for_profile "$profile")"
@@ -433,6 +401,9 @@ main() {
     profile="${chosen:-$profile}"
   fi
   ensure_repo
+  # The remote launcher may have loaded this module from the previous checkout.
+  # shellcheck source=/dev/null
+  source "$INSTALL_DIR/scripts/install/lib/docker.sh"
   prepare_config
   prepare_model_dirs
   run_compose "$profile"

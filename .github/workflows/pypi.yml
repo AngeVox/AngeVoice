@@ -1,0 +1,105 @@
+name: PyPI Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to PyPI from the selected release tag after verification
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build wheel and source distribution
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Check package metadata
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [[ "$PUBLISH" == "true" ]]; then
+            if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+              echo 'Select the version tag to publish.' >&2
+              exit 1
+            fi
+            python scripts/check_pypi_dist.py dist --tag "$GITHUB_REF_NAME"
+          else
+            python scripts/check_pypi_dist.py dist
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pypi-distributions
+          path: dist/
+          if-no-files-found: error
+
+  verify:
+    name: Verify wheel (${{ matrix.os }}, Python 3.12)
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-distributions
+          path: dist
+      - name: Resolve dependencies from PyPI and check installed entry points
+        shell: bash
+        run: |
+          wheels=(dist/*.whl)
+          wheel="${wheels[0]}"
+          python -m pip --isolated install --index-url https://pypi.org/simple \
+            --dry-run --ignore-installed --report resolved.json "$wheel[tn,moss,zipvoice]"
+          piper_version=$(python - <<'PY'
+          import json
+
+          with open("resolved.json", encoding="utf-8") as report:
+              packages = json.load(report)["install"]
+          metadata = (item["metadata"] for item in packages)
+          print(next(item["version"] for item in metadata
+                     if item["name"].lower().replace("_", "-") == "piper-phonemize"))
+          PY
+          )
+          python -m pip --isolated install --index-url https://pypi.org/simple \
+            --no-deps "piper-phonemize==$piper_version"
+          python -I -c 'from piper_phonemize import phonemize_espeak; assert phonemize_espeak("AngeVoice.", "en-us")'
+          python -m pip --isolated install --no-index --no-deps "$wheel"
+          angevoice --version
+          kokoro-tts --version
+          python -I -c 'from importlib.metadata import version; import kokoro_tts; assert version("angevoice") == kokoro_tts.__version__'
+
+  publish:
+    if: ${{ inputs.publish && github.ref_type == 'tag' }}
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

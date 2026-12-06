@@ -33,7 +33,7 @@ __all__ = [
 ]
 
 
-def normalize_text_for_tts(text: str, model: str = "kokoro") -> str:
+def normalize_text_for_tts(text: str, model: str = "kokoro", *, previous_line: str = "") -> str:
     """Normalize common Chinese TTS text patterns conservatively."""
 
     if not text:
@@ -42,7 +42,7 @@ def normalize_text_for_tts(text: str, model: str = "kokoro") -> str:
     text = _preserve_protected_spans(text)
     text = _normalize_punctuation(text)
     text = _normalize_technical_terms(text)
-    text = normalize_calendar_dates(text)
+    text = normalize_calendar_dates(text, previous_line=previous_line)
     text = _normalize_clock_times(text)
     text = _normalize_numeric_expressions(text)
     return _apply_model_rules(text, model=model)

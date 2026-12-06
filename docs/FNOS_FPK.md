@@ -1,24 +1,35 @@
-# fnOS / FPK 部署
+# 在飞牛 fnOS 上安装 AngeVoice
 
-AngeVoice 的 fnOS 包采用经过真实安装验证的 **单一 Compose 文件 + 三个互斥 profile service** 机制：`app/docker/docker-compose.yaml` 同时声明 `angevoice-cpu`、`angevoice-gpu` 与 `angevoice-legacy-gpu`，安装向导通过 `COMPOSE_PROFILES=cpu | gpu | legacy-gpu` 在 docker-project 启动前选择且仅选择一个运行路径。
+## 飞牛上第一次使用
 
-运行模式由同一 Compose 文件的互斥 profile 确定，容器创建后不改写镜像或运行时路由。三类镜像默认从 Docker Hub 的 `maxblack777/angevoice-*` 仓库拉取，并固定使用当前版本标签，避免安装时被浮动镜像影响。
+1. 在 fnOS 应用中心选择 AngeVoice。手动安装时，使用维护者提供的已签名 FPK。
+2. 安装向导中，没有 NVIDIA 显卡选 **CPU**，有 NVIDIA 显卡先选 **NVIDIA GPU**。只有标准 GPU 模式无法运行时才选 **Legacy GPU**。
+3. 安装完成后从 fnOS 应用入口打开语音工作台。页面要求访问密钥时，从后台的「访问与安全 → 登录与密钥」获取。
+4. 保留 Kokoro 和示例文字，点「立即生成」。第一次可能要下载模型。生成完成后点击「下载」，保存一段 WAV。
 
-## 安装运行模式
+升级前备份[持久化目录](#持久化目录)，再使用同一安装入口升级。
 
-| 向导选项 | Profile / service | 镜像 | Provider 策略 |
+## 容器与运行模式
+
+安装向导按所选模式启动一个 AngeVoice 容器。安装包使用 `app/docker/docker-compose.yaml`，通过 `COMPOSE_PROFILES` 选择下表中的服务。镜像从 Docker Hub 下载，并使用与应用包对应的版本。
+
+### 安装运行模式
+
+| 向导选项 | Compose 模式和服务名 | 镜像 | 默认运行设备 |
 |---|---|---|---|
-| CPU | `cpu` / `angevoice-cpu` | `maxblack777/angevoice-cpu:v2.7.1` | Kokoro、MOSS-TTS-Nano、ZipVoice 均走 CPU |
-| NVIDIA GPU | `gpu` / `angevoice-gpu` | `maxblack777/angevoice-gpu:v2.7.1` | NVIDIA 主路径；Kokoro、MOSS、ZipVoice 请求 CUDA，ZipVoice/MOSS 可按策略回退 CPU |
-| Legacy GPU | `legacy-gpu` / `angevoice-legacy-gpu` | `maxblack777/angevoice-legacy-gpu:v2.7.1` | 仅标准 GPU 无法可靠运行时回退；Kokoro CUDA，MOSS/ZipVoice 默认 CPU 稳定路径 |
+| CPU | `cpu` / `angevoice-cpu` | `maxblack777/angevoice-cpu:v2.7.2` | Kokoro、MOSS-TTS-Nano、ZipVoice 均走 CPU |
+| NVIDIA GPU | `gpu` / `angevoice-gpu` | `maxblack777/angevoice-gpu:v2.7.2` | 三个模型优先使用 CUDA，MOSS 和 ZipVoice 可回退 CPU |
+| Legacy GPU | `legacy-gpu` / `angevoice-legacy-gpu` | `maxblack777/angevoice-legacy-gpu:v2.7.2` | Kokoro 使用 CUDA，MOSS 和 ZipVoice 默认使用 CPU |
 
-有 NVIDIA GPU 时优先选择 **NVIDIA GPU**；`legacy-gpu` 不是默认推荐路线，仅作为旧驱动或兼容问题的保底。
+有 NVIDIA 显卡时先选 **NVIDIA GPU**。若标准模式无法在旧驱动上启动，再选 **Legacy GPU**。
 
 推荐 4 核 CPU 与 8GB 内存起步。资源较低的设备可以优先使用 Kokoro、降低并发或关闭预载，以获得更稳定的首次下载与长文本合成体验。
 
-## 进程隔离与启动策略
+## 模型加载和内存设置
 
-三种 profile 默认均启用：
+第一次生成时会加载模型，闲置后可释放模型以腾出内存和显存。想缩短首次等待，可在管理后台启用「启动时加载模型」。需要空闲后释放更多资源时，可启用「空闲后彻底清理」。应用会在确认空闲后退出，由 fnOS 或 Docker 重新启动。
+
+下面是安装包的默认环境变量，可用于核对自定义配置。
 
 ```env
 KOKORO_PROCESS_ISOLATION_ENABLED=true
@@ -32,17 +43,9 @@ ANGEVOICE_STARTUP_PRELOAD_ENABLED=false
 ANGEVOICE_STARTUP_PRELOAD_MODEL=kokoro
 ```
 
-- Studio 启动默认选择 Kokoro，但不立即加载推理模型。
-- 首次生成时会提示唤醒/加载模型；生成完成后保持加载，达到空闲卸载条件才退出 Worker。
-- Worker 退出后，系统可以回收该模型的主机内存与显存。
-- 后台可开启“空闲后彻底清理”；默认关闭，开启后只在空闲卸载成功且服务完全空闲时退出进程，由 fnOS/Docker 自动拉起。
-- 高级用户可以在管理后台关闭某个模型的进程隔离，页面会提示线程内运行时 RAM 不保证完整回收。
-- 用户开启启动预载时，预热仍发生在 Worker 中，不会把模型权重载入 API 主进程。
-
-
 ## FFmpeg 转码开关
 
-FPK 打包源同时在 `app/docker/angevoice.env` 和 `app/docker/docker-compose.yaml` 中声明 FFmpeg 转码相关变量。安装、配置与升级向导提供 `wizard_ffmpeg_enabled` 单选项，启动时会映射为：
+如果要下载 MP3、M4A 或 Telegram 语音（OGG Opus），可以在 fnOS 向导或 AngeVoice 管理后台开启 FFmpeg 转码。默认输出 WAV。向导的转码选项会设置下列变量。
 
 ```env
 ANGEVOICE_FFMPEG_ENABLED=${wizard_ffmpeg_enabled:-false}
@@ -52,8 +55,6 @@ ANGEVOICE_AUDIO_MP3_BITRATE=192k
 ANGEVOICE_AUDIO_OPUS_BITRATE=32k
 ANGEVOICE_AUDIO_AAC_BITRATE=96k
 ```
-
-默认关闭，避免普通用户在不了解转码依赖时误用。需要 Telegram voice / OGG Opus、MP3 或 M4A 输出时，可以在 fnOS 向导或 AngeVoice 管理后台开启。Compose 镜像固定拉取 `maxblack777/angevoice-*:v2.7.1`。
 
 ## 持久化目录
 
@@ -68,13 +69,14 @@ ANGEVOICE_AUDIO_AAC_BITRATE=96k
 
 升级或重新创建容器时，必须保留上述目录。模型不包含在 FPK 内；首次使用某个模型时可能需要下载资产并等待 Worker 加载。
 
-升级脚本只清理旧版曾生成过的临时 profile/compose 路由文件，例如 `${TRIM_PKGVAR}/docker/.env`、`${TRIM_PKGVAR}/app/docker/.env`、`${TRIM_PKGVAR}/cmd/_mode_env.sh`。这些文件不承载用户模型、音色、输出、凭据或后台配置，清理它们可以避免旧版动态路由残留影响新版单 Compose profile 机制。
+升级前请备份上表目录和本地覆盖配置。升级会清理旧版生成的临时文件 `${TRIM_PKGVAR}/docker/.env`、`${TRIM_PKGVAR}/app/docker/.env` 和 `${TRIM_PKGVAR}/cmd/_mode_env.sh`。若曾手动编辑过这些文件，请先备份修改，升级后通过向导或管理后台重新设置。[安全说明](SECURITY.md)
 
-## 维护约束
+## 本地打包
 
-- fnOS 使用 `config/resource` 的 `docker-project` 管理容器生命周期。
-- callback 只校验向导输入并准备持久化目录，不在 docker-project 已解析后重写 Compose 或镜像。
-- CI 必须校验：只有一份 `docker-compose.yaml`；存在三个互斥 profiles；三种镜像均使用当前版本标签；GPU profile 启用 CUDA/GPU 配置；所有 profile 的持久化和 Worker 默认策略一致。
+检出要打包的版本标签，再运行以下命令。
 
+```bash
+bash scripts/build_fnos_release.sh --sign dist/AngeVoice.fpk
+```
 
-升级前备份持久化目录并保留本地覆盖配置。浏览器会话来源限制与已知依赖风险分别见 [安全说明](SECURITY.md) 和 [依赖安全基线](DEPENDENCY_SECURITY.md)。FPK 保留 pyproject 声明的项目与第三方许可文件；构建工具会校验 app.tgz 的 manifest 校验和及同版本镜像标签。
+签名模式需要支持签名的 `fnpack`，并使用它在本机已配置的开发者证书。若环境中指定了发行标签，标签须与应用版本一致。省略 `--sign` 可构建本地调试用的无签名包。两种模式都生成 FPK、文件清单和 SHA-256 校验文件。安装前确认包内引用的同版本镜像已发布，并在测试设备验证最终包的安装或升级。 [飞牛应用签名](https://developer.fnnas.com/docs/quick-started/app-signing)

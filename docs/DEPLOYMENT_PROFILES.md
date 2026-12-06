@@ -1,23 +1,28 @@
-# Docker 部署画像与持久化
+# Docker 安装、设置与数据备份
 
-## 支持画像
+## 安装器更新与恢复
 
-| profile | 适用场景 | 关键策略 |
+查看状态、停止或重启时不会更新源码。安装器只允许 Git 快进更新，并保留本地修改和持久化文件。若遇到冲突，先备份并处理本地改动后再重试。
+
+安装器等待新容器通过健康检查。切换运行模式失败时尝试重启旧容器。同一模式更新失败时，尝试使用更新前的镜像和当前 Compose 配置恢复。安装器使用 `flock` 防止同一目录并发启动，需要支持 `--wait-timeout` 的 Docker Compose。
+
+## 选择运行模式
+
+| 模式 | 适用设备 | 默认运行设备 |
 | --- | --- | --- |
-| `cpu` | 无 GPU NAS、ARM64 CPU NAS | 三模型均使用 CPU 可用路径；ZipVoice 为 ONNX INT8 |
-| `gpu` | NVIDIA x86_64 主路径 | Kokoro/MOSS/ZipVoice 请求 CUDA；ZipVoice 不可用时自动回退 CPU |
-| `legacy-gpu` | 标准 GPU 镜像无法正常运行的旧驱动/兼容环境 | 使用更保守的 provider 配置 |
+| `cpu` | 无 NVIDIA 显卡的电脑或 NAS | 三个模型都使用 CPU，ZipVoice 使用 ONNX INT8 |
+| `gpu` | 有 NVIDIA 显卡的 x86-64 主机 | 三个模型优先使用 CUDA，MOSS 和 ZipVoice 可回退 CPU |
+| `legacy-gpu` | 标准 GPU 镜像无法运行的旧驱动环境 | Kokoro 使用 CUDA，MOSS 和 ZipVoice 默认使用 CPU |
 
-用户在界面中选择 `Kokoro v1.1 Chinese`、`MOSS-TTS-Nano` 或 `ZipVoice`；实际 Provider 与回退原因在状态/诊断中展示。
+在 Studio 选择 Kokoro、MOSS-TTS-Nano 或 ZipVoice。实际使用的设备以及回退到 CPU 的原因可在管理后台查看。[模型选择与使用](MODEL_RUNTIME.md)
 
 ## 默认值与覆盖
 
-Compose 读取 `docker/angevoice.env`，再由各画像覆盖 Provider、超时和预缓冲；fnOS 使用包内模板。后台 runtime 配置优先于 ENV。配置建议以模板和后台实际值为准，不另维护整份参数副本。
+Compose 读取 `docker/angevoice.env`，再按所选运行模式设置设备、超时和播放缓冲。管理后台已保存的设置优先于环境变量。fnOS 使用应用包内的配置。
 
-- 三画像启用 `kokoro,moss,zipvoice`、单 worker/单请求并发、隔离运行、默认不预载。
-- CPU 全部使用 CPU；标准 GPU 请求 CUDA 并保留 MOSS/ZipVoice CPU fallback。
-- Legacy 默认 Kokoro CUDA、MOSS CPU、ZipVoice CPU ONNX INT8；它可显式启用 CUDA，不是禁止 CUDA 的模型版本。
-- Worker 关闭宽限为 5 秒。流式空闲窗口为 120 秒，普通取消保留模型。
+- 三种模式都启用三个模型，默认每次处理一个合成请求，模型在独立进程中按需加载。
+- 旧版 GPU 兼容模式可为 MOSS 或 ZipVoice 另行配置 CUDA。
+- 模型进程有 5 秒的关闭宽限。WebSocket 收到第一个模型事件后，连续 120 秒没有下一帧时会超时。首帧使用合成超时。普通停止会保留已加载的模型。
 - MOSS 浏览器预缓冲：程序/共用 ENV 与 fnOS 为 0.75 秒，标准/legacy Compose 覆盖为 3.0 秒。
 
 MOSS 听感调优见 [音频质量](MOSS_AUDIO_QUALITY.md)，完整字段见 [API 参考](API_REFERENCE.md)。
@@ -35,11 +40,11 @@ cd docker/gpu && docker compose up -d
 cd docker/legacy-gpu && docker compose up -d
 ```
 
-默认 Compose 从 Docker Hub 的 `maxblack777/angevoice-*` 仓库拉取当前版本镜像标签，例如 `v2.7.1`。需要固定已验收环境时，可在本地 Compose 或 fnOS 镜像覆盖变量中使用 digest，并保存实装依赖清单和模型 revision/摘要。版本标签不等于不可变镜像或安全保证；更新时先验证兼容性，再替换部署基线。
+默认 Compose 从 Docker Hub 的 `maxblack777/angevoice-*` 拉取指定版本的镜像，例如 `v2.7.2`。如果要保留可恢复的安装版本，请记录镜像摘要和模型版本。可在本地 Compose 或 fnOS 的镜像配置中使用镜像摘要，方便以后拉回同一份镜像。
 
-Compose 继承镜像的健康检查命令。当前源码构建使用 `/livez` 检查进程存活，已发布的 `v2.7.1` 镜像继续使用自身的 `/health` 检查。需要查看模型状态时访问 `/health`。
+Compose 继承镜像的健康检查命令。`v2.7.2` 镜像使用 `/livez` 检查进程存活，`v2.7.1` 镜像使用 `/health`。需要查看模型状态时访问 `/health`。
 
-正式 Docker 画像默认启用 Kokoro、MOSS-TTS-Nano 与 ZipVoice 的可销毁进程隔离，并将启动预载关闭：Studio 仍默认选择 Kokoro，首次生成时自动唤醒模型。管理后台可开启启动预载、关闭单模型隔离，或开启“空闲后彻底清理”。彻底清理默认关闭，只在模型因空闲卸载成功后且服务完全空闲时退出进程，适合需要清理 CUDA/ONNX Runtime 底层残留的 NAS/GPU 环境；关闭隔离后，主机 RAM 不保证在模型释放时完整回落。
+第一次生成时会加载选中的模型。需要缩短等待，可在管理后台启用「启动时加载模型」。如果长期空闲后仍有较高的内存或显存占用，可启用「空闲后彻底清理」。该选项默认关闭，开启后会等模型释放且服务空闲再退出，由 Docker 重新拉起。关闭模型的进程隔离后，模型卸载时可能仍有部分内存留在服务进程中。
 
 ## 持久化目录
 
@@ -63,4 +68,4 @@ logs/         日志与诊断资料
 fnOS 用户请参阅 [fnOS / FPK 部署](FNOS_FPK.md)。
 
 
-普通流式停止保留已加载模型，不按每次取消卸载；故障超时、显式强制释放和空闲卸载分别治理。标准 GPU 在 Tesla P4 的实测范围、legacy 的依赖告警及其他硬件限制见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
+Tesla P4 的测试结果、旧版 GPU 镜像的已知告警和适用范围见 [依赖版本与硬件兼容性](DEPENDENCY_SECURITY.md)。

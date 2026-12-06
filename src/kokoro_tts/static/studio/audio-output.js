@@ -25,7 +25,6 @@ export function createAudioOutputController({
 
   let generation = 0;
   let sourceBlob = null;
-  let availableBlob = null;
   let persistentUrl = '';
   let playing = false;
   let disposed = false;
@@ -34,7 +33,7 @@ export function createAudioOutputController({
 
   const snapshot = () => Object.freeze({
     blob: sourceBlob,
-    downloadableBlob: availableBlob,
+    downloadableBlob: sourceBlob,
     playing,
     hasSource: Boolean(persistentUrl),
   });
@@ -73,7 +72,6 @@ export function createAudioOutputController({
     beginResult() {
       if (disposed) return { status: 'disposed' };
       generation += 1;
-      availableBlob = null;
       notify();
       return { status: 'begun', generation };
     },
@@ -95,7 +93,6 @@ export function createAudioOutputController({
 
       persistentUrl = nextUrl;
       sourceBlob = blob;
-      availableBlob = blob;
       syncPlayingFromElement();
       notify();
       if (previousUrl && previousUrl !== nextUrl) revokeOnce(previousUrl);
@@ -135,7 +132,7 @@ export function createAudioOutputController({
 
     download({ blob = null, filename = '' } = {}) {
       if (disposed) return { status: 'disposed' };
-      const selectedBlob = blob || availableBlob;
+      const selectedBlob = blob || sourceBlob;
       if (!selectedBlob) return { status: 'no_blob' };
       const url = createUrl(selectedBlob);
       liveUrls.add(url);
@@ -181,13 +178,12 @@ export function createAudioOutputController({
         revokeOnce(url);
       }
       sourceBlob = null;
-      availableBlob = null;
       persistentUrl = '';
       playing = false;
     },
 
     get blob() { return sourceBlob; },
-    get downloadableBlob() { return availableBlob; },
+    get downloadableBlob() { return sourceBlob; },
     get playing() { return playing; },
     get hasSource() { return Boolean(persistentUrl); },
     get sourceUrl() { return persistentUrl; },
