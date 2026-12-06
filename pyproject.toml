@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 dependencies = [
-    "filelock>=4.2.1,<5",
+    "filelock>=4.3.3,<5",
     "kokoro @ https://github.com/hexgrad/kokoro/archive/dfb907a02bba8152ca444717ca5d78747ccb4bec.zip#sha256=812ff60daa1b292a4e002d9ec016a4961b394f5b427f902714043aaee969757d",
     "misaki[zh] @ https://github.com/hexgrad/misaki/archive/fba1236595f2d2bf21d414ba6e57d25256afada3.zip#sha256=0981a6f50c5921f79daa5d133252e3873f503efec8734cec479d7982f9b7f1ee",
     "spacy>=3.8.18,<3.9",

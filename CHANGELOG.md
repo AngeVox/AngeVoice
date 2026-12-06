@@ -3,7 +3,7 @@
 - 修复重新运行安装器可能清理凭据、模型和本地配置的问题。查看状态、停止或重启容器时会保留现有源码。更新遇到 Git 冲突会停止并保留本地文件。
 - Python 扩展可迁移到 `kokoro_tts.admin_config` 和 `workers.EngineProcessClient`。旧配置和 MOSS 进程接口最早在 2.8.0 移除。[升级与接口迁移](docs/COMPATIBILITY_LEDGER.md)
 - 支持在「访问与安全 → 网页访问」添加精确的浏览器外部来源，修复 HTTPS 反代改写 Host 时 Cookie/Basic 写请求和 Cookie WebSocket 的误拒绝。来源拒绝提供本地化错误提示。
-- 更新 filelock、certifi、setuptools 和 OpenTelemetry API，修复已知依赖告警。[依赖版本与硬件兼容性](docs/DEPENDENCY_SECURITY.md)
+- 更新 filelock 至 4.3.3，并更新 certifi、setuptools 和 OpenTelemetry API，修复已知依赖告警。[依赖版本与硬件兼容性](docs/DEPENDENCY_SECURITY.md)
 - 源码支持 Python 3.11–3.13，镜像使用 Python 3.12.16。标准 GPU 使用 CUDA 12.6，旧版 GPU 兼容模式使用 CUDA 11.8。
 - 管理后台按语音、文本读法、音频、服务和网页访问分组，简化设置名称和说明。
 - Admin 分别刷新服务状态和运行配置。失败时保留上一次成功数据及时间，切换分组、刷新或切换语言时保留配置草稿。

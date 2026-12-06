@@ -4,7 +4,7 @@
 pytest>=7.0
 pytest-asyncio>=0.23.0
 pytest-cov>=4.0
-filelock==4.2.1
+filelock==4.3.3
 httpx>=0.24.0
 fastapi>=0.100.0
 uvicorn>=0.23.0

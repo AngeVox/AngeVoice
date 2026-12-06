@@ -48,7 +48,7 @@ def test_sentencepiece_import_smoke_when_installed():
 
 
 @pytest.mark.parametrize("package,patched,vulnerable", [
-    ("filelock", "4.2.1", "3.32.3"),
+    ("filelock", "4.3.3", "4.2.12"),
     ("setuptools", "84.1.0", "83.0.0"),
     ("certifi", "2026.10.18", "2026.7.22"),
     ("opentelemetry-api", "1.45.2", "1.45.1"),
@@ -65,6 +65,15 @@ def test_all_production_profiles_exclude_audited_vulnerable_dependencies(package
         requirement = next(Requirement(item) for item in project["project"]["dependencies"] if item.startswith("filelock"))
         assert requirement.specifier.contains(patched)
         assert not requirement.specifier.contains(vulnerable)
+
+        for name in ("test.in", "test.lock"):
+            lines = (REPO_ROOT / "requirements" / name).read_text(encoding="utf-8").splitlines()
+            pin = next(line.split()[0] for line in lines if line.startswith("filelock=="))
+            assert pin == f"filelock=={patched}"
+        for name in ("test-torch-cpu.in", "test-torch-cpu.lock"):
+            lines = (REPO_ROOT / "requirements" / name).read_text(encoding="utf-8").splitlines()
+            url = next(line.split()[2] for line in lines if line.startswith("filelock @ "))
+            assert url.endswith(f"/filelock-{patched}-py3-none-any.whl")
 
 
 def test_kokoro_and_misaki_sources_are_immutable_and_identical_across_profiles():
