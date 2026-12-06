@@ -1,31 +1,49 @@
-## Unreleased
+## [2.7.2]
 
-- 支持在「配置 → 运行配置 → 安全访问」添加精确的浏览器外部来源，修复 HTTPS 反代改写 Host 时 Cookie/Basic 写请求和 Cookie WebSocket 的误拒绝。来源拒绝提供本地化错误提示。
-- 将生产依赖约束与测试锁的 filelock 升至 4.2.1，处理 Dependabot #31–38。
-- 同步修复 certifi、setuptools 与 OpenTelemetry API 的新增安全公告；固定包含上游 Python 3.13 支持的 Kokoro/Misaki 0.9.4 提交和归档 SHA256，统一 NumPy 2.2.6 与 Safetensors 0.6.2。
-- Python 兼容目标调整为 3.11–3.13，镜像使用 3.12.16；保留 CUDA 12.6 标准 GPU 与 CUDA 11.8 legacy 工具链，补齐 Python 3.13 的音素化 wheel 和测试 NumPy 组合。
+- 修复重新运行安装器可能清理凭据、模型和本地配置的问题。查看状态、停止或重启容器时会保留现有源码。更新遇到 Git 冲突会停止并保留本地文件。
+- Python 扩展可迁移到 `kokoro_tts.admin_config` 和 `workers.EngineProcessClient`。旧配置和 MOSS 进程接口最早在 2.8.0 移除。[升级与接口迁移](docs/COMPATIBILITY_LEDGER.md)
+- 支持在「访问与安全 → 网页访问」添加精确的浏览器外部来源，修复 HTTPS 反代改写 Host 时 Cookie/Basic 写请求和 Cookie WebSocket 的误拒绝。来源拒绝提供本地化错误提示。
+- 更新 filelock、certifi、setuptools 和 OpenTelemetry API，修复已知依赖告警。[依赖版本与硬件兼容性](docs/DEPENDENCY_SECURITY.md)
+- 源码支持 Python 3.11–3.13，镜像使用 Python 3.12.16。标准 GPU 使用 CUDA 12.6，旧版 GPU 兼容模式使用 CUDA 11.8。
+- 管理后台按语音、文本读法、音频、服务和网页访问分组，简化设置名称和说明。
 - Admin 分别刷新服务状态和运行配置。失败时保留上一次成功数据及时间，切换分组、刷新或切换语言时保留配置草稿。
-- 添加 `/livez` 供新版容器探活，`/health` 继续报告模型状态。HTTP 和 WebSocket 共用正文、参考文本与模型参数的准备逻辑。
+- 新版容器通过 `/livez` 检查服务是否可连接。查询模型状态仍使用 `/health`。HTTP 和 WebSocket 使用相同的正文、参考录音原文和模型参数规则。
+- 修复中文公历年份的读法。`2026年` 读作「二零二六年」，`长达2026年` 按时长读作「长达二千零二十六年」。
+- 修正 Kokoro 和 ZipVoice 将「时长」「较长」「最长」「长达」误读成 zhǎng 的问题。中文长句保留原有标点和换行停顿，避免因字数在短语中间插入逗号。
+- 在 Kokoro 和 ZipVoice 的合成正文中可手动指定拼音读法，例如 `时<chang2>`。流式和默认文本处理均支持该写法。[手动指定读音](docs/MODEL_RUNTIME.md#手动指定读音)
+- ZipVoice 参考录音界面明确标注默认 15 秒的上传上限，并说明少于 3 秒的单人录音有助于加快合成。
+- 修复段内换行设置失效。合成按所选方式合并、停顿或保留空格，并保留空行分段。
+- 修复 HTTP 和批量合成省略音色时选错默认音色的问题。ZipVoice 流式临时克隆可在已有保存音色时使用本次上传的参考音频。
+- 修复上传参考音频时切换当前模型会影响在途请求的问题。旧 MOSS 模型名指定的 CPU 或 CUDA 设备会保留到实际合成。
+- 批量合成固定批次开始时的默认模型，混合模型或推理设备时按顺序切换，避免批次内的合成互相争用运行资源。
+- 批量合成接受客户端请求 ID。取消整批后保留已完成的 WAV 或其他格式音频，并在清单中标记已取消的条目。
+- 安装和更新会等待容器就绪。同一运行模式更新失败时会尝试恢复旧镜像。批量请求需使用各自的请求 ID。
+- WebSocket 的帧间空闲超时按独立配置执行。小智流式适配器在超时后结束旧任务。
+- 后台校验缓存上限的空输入并翻译请求状态。multipart 合成接受文档中的文本字段别名。
+- Studio 各标签页独立选择模型，刷新会恢复当前标签页的正文草稿。首次进入可直接输入访问密钥，ZipVoice 临时克隆会在上传区提示填写录音原文。
+- API 文档使用当前访问地址构造 HTTP 和 WebSocket 示例。窄屏保留复制按钮，剪贴板不可用时可以手动复制。快速示例生成 WAV，并保留中文输入的 UTF-8 编码。
+- 管理后台显示未保存项数及设置何时生效。概览分别显示服务连接和当前模型加载状态。
+- MOSS 的 HTTP 和 WebSocket 克隆接受通用客户端附带的参考文本，只使用参考录音。ZipVoice 的参考文本仍为必填。
+
+[v2.7.2 发布说明](docs/RELEASE_NOTES_2.7.2.md)
 
 ## [2.7.1] - 2026-10-17
 
-- 修复模型加载期间状态、页面、Base64音频元数据、合法WebSocket首包及后台管理操作同步等待生命周期锁，拖住事件循环的问题。
-- 后台配置写入、Profile应用和运行配置清除保持串行执行；配置重建复用同一流程，保留忙碌模型和原返回字段。
-- 三个引擎共享独立静态能力声明，Registry保留兼容入口；MOSS文本直接使用共享规范化函数。
-- 无Git元数据的源码归档仅跳过历史快照比对，其余行为测试继续执行；真实快照变更和损坏仓库仍报错。
-- Docker与fnOS模板同步v2.7.1；模型权重和GPU依赖组合保持。
+- 修复模型加载时 Studio、管理后台和其他 API 请求可能一起卡住的问题。依赖模型状态的查询仍可能等加载完成。
+- 后台按顺序处理保存配置、应用预设与清除配置。
+- Docker 和 fnOS 使用 `v2.7.1` 镜像标签。
 
-状态与健康请求本身仍可能等待模型加载锁，线程池容量也有限；本次没有解除管理器的生命周期事务锁。完整说明见 [v2.7.1发布说明](docs/RELEASE_NOTES_2.7.1.md)。
+[v2.7.1 发布说明](docs/RELEASE_NOTES_2.7.1.md)
 
 ## [2.7.0] - 2026-10-17
 
-- 明确 service、adapter、worker 和 runtime 的文本准备边界，保留直接 raw 调用兼容。
-- 修复流式帧重复投递、取消与关闭的队列/线程生命周期，普通取消继续保留模型。
-- Kokoro 同步推理使用实例线程池；管理器、配置与模型资产的失败处理保持明确资源归属。
+- 每次请求按所选规则整理文本一次。直接调用 Python 引擎的旧方式仍可使用。
+- 修复流式音频重复和停止后卡住的问题。普通停止会保留已加载模型。
+- Kokoro 复用推理线程以减少长时间重复合成时的内存开销。
 - 加强浏览器 Cookie/Basic 写请求及 Cookie WebSocket 来源校验，保留显式 Bearer/token 调用。
 - JSON与表单在解析前校验实际字节预算；管理员音色上传先鉴权，上传失败关闭临时文件。修复非法规范化参数、JSON解码错误和闲置限流桶未回收问题，模型控制错误不回显底层异常正文。
 - 更新发行依赖、系统组件与许可证打包，保留旧 GPU 兼容画像和已知上游风险。
-- Docker 与 fnOS 模板同步 v2.7.0，更新维护指南、兼容窗口和部署限制。
+- Docker 和 fnOS 使用 `v2.7.0` 镜像标签。
 
 完整说明见 [v2.7.0 发布说明](docs/RELEASE_NOTES_2.7.0.md)。
 
@@ -90,7 +108,7 @@
 - 管理后台新增独立“格式转码”配置分组，让 `ANGEVOICE_FFMPEG_ENABLED` 开关、FFmpeg 路径、MP3/Opus/AAC 码率与超时配置在 UI 中明确可见。
 - fnOS/FPK 打包源同步 FFmpeg 变量：env、Compose、安装/配置/升级向导与打包校验均包含 `wizard_ffmpeg_enabled` 和转码环境变量。
 - `/api-docs` 补齐前端可见的 ZipVoice HTTP 调用导航与示例，覆盖保存音色、multipart 参考音频、`telegram_voice` 输出和流式格式限制。
-- 同步版本号、fnOS manifest 与回归测试到 `2.6.613`；Docker / fnOS Compose 镜像仍默认拉取 `maxblack777/angevoice-*:latest`。
+- Docker 和 fnOS 在这个版本仍默认拉取 `maxblack777/angevoice-*:latest`。
 
 ## [2.6.612] - 2026-06-08
 
@@ -98,8 +116,7 @@
 
 - 锁定 Docker 镜像中的 `transformers` / `torch` 兼容组合，修复 Kokoro v1.1 在新版 `transformers` 下导入 `AlbertModel` 时访问 `torch.float8_e8m0fnu` 导致的启动失败。
 - 固定 MOSS-TTS-Nano 上游源码引用到已验证 commit，避免 Docker 构建时跟随 upstream `main` 漂移。
-- Docker 构建阶段新增 Kokoro 与 MOSS runtime import smoke test，提前暴露依赖组合问题。
-- 同步版本号、fnOS manifest 与相关回归测试到 `2.6.612`。
+- Docker 构建时会试加载 Kokoro 和 MOSS，以发现不兼容的依赖。
 
 ## [2.6.611] - 2026-06-04
 
@@ -108,10 +125,6 @@
 - 修复正式 Docker 与 fnOS 环境模板中的 `ANGEVOICE_UPDATE_REPOSITORY` 被误改为 Docker Hub 命名空间的问题；版本检查现在重新指向 GitHub 仓库 `ang77712829/AngeVoice`，避免后台“检查更新”返回 404。
 - 修复 ZipVoice 隔离 worker 在 CUDA 成功加载时把“支持 CPU 回退”的能力字段误当作“已经回退”的状态字段，导致后台显示 `CUDA · 已回退 CPU` 的问题；现在仅在实际切到 `cpu_onnx_int8` 时展示回退状态和原因。
 
-### 📝 文档与质量
-
-- 保留 Docker Hub 镜像仓库为 `maxblack777/angevoice-*`，并新增发布模板测试，防止更新检查 GitHub 仓库与 Docker Hub 镜像仓库再次混淆。
-- 更新版本号、fnOS manifest、CHANGELOG 与相关回归测试到 `2.6.611`。
 
 ## [2.6.610] - 2026-06-03
 
@@ -142,10 +155,6 @@
 - 小智新安装脚本、示例和智控台预设统一使用公开模型 ID `moss`，并补齐 ZipVoice 克隆流式/非流式预设；旧 `moss-nano-cpu` / `moss-nano-cuda` 仍作为兼容输入保留。
 - fnOS 升级流程会清理旧版临时 profile/compose 路由文件，同时保留模型、音色、输出、凭据和后台运行配置目录。
 
-### 📝 文档与质量
-
-- 版本号更新到 `2.6.610`，同步中英文 README、API/架构/部署/运行时/排障文档、Docker/fnOS 环境模板与 manifest。
-- 拆分部分高复杂度配置与路由辅助逻辑，新增 MOSS 停止循环、长文本流式等待、空闲彻底清理的回归测试。
 
 ## [2.6.602] - 2026-05-26
 
@@ -163,7 +172,6 @@
 
 ### 📝 代码质量
 
-- 全量英文注释中文化，技术术语保留英文并加括号。
 - kill 模式下进程终止宽限期从 2 秒提升至最少 5 秒，确保 CUDA 上下文有充足时间销毁，降低 GPU 显存泄漏风险（环境变量 `MOSS_PROCESS_KILL_GRACE_SECONDS` / `ANGEVOICE_ENGINE_PROCESS_KILL_GRACE_SECONDS` 仍可自定义，但 kill 路径下限为 5 秒）。
 
 ## [2.6.601] - 2026-05-25

@@ -7,8 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from kokoro_tts.config import TTSConfig
+from kokoro_tts.engines import ModelResolution
 from kokoro_tts.routes.ws import TtsWebSocketSession, WsSessionState
 
 
@@ -112,7 +114,7 @@ def test_first_message_failure_preserves_error_and_cleans_saved_reference(monkey
     async def run():
         state = _fake_state()
         state.cfg.stream_enabled = True
-        state.model_manager.normalize_model_id.return_value = "zipvoice"
+        state.model_manager.resolve_enabled_model.return_value = ModelResolution("zipvoice", "zipvoice")
         state.voice_profiles.upload_limit_bytes.return_value = 1024
         monkeypatch.setattr(prompt_audio, "prompt_audio_temp_dir", lambda: tmp_path)
         monkeypatch.setattr(module, "verify_ws_key", AsyncMock(return_value=True))
@@ -195,7 +197,7 @@ def test_first_message_aliases_reach_service_and_reference_is_session_owned(monk
 
     async def run():
         state = _fake_state()
-        state.model_manager.normalize_model_id.return_value = "moss"
+        state.model_manager.resolve_enabled_model.return_value = ModelResolution("moss", "moss")
         state.model_manager.get_engine.return_value.default_voice = "engine-default"
         state.voice_profiles.upload_limit_bytes.return_value = 1024
         monkeypatch.setattr(prompt_audio, "prompt_audio_temp_dir", lambda: tmp_path)
@@ -453,7 +455,42 @@ def test_2615_ws_stream_pre_cancel_finishes_cancelled_without_model_output():
         await session._stream(_fake_streaming_request())
 
         state.streaming.iter_frames.assert_not_called()
-        state.finish_request.assert_called_once_with("req-2615", "cancelled")
+        state.finish_request.assert_called_once()
+        assert state.finish_request.call_args.args == ("req-2615", "cancelled")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("control", ["stop", "disconnect"])
+def test_queued_websocket_cancels_before_inference_slot_is_released(control):
+    async def run():
+        state = _fake_state()
+        websocket = MagicMock(client_state=WebSocketState.CONNECTED)
+        websocket.send_json = AsyncMock()
+        session = TtsWebSocketSession(websocket=websocket, state=state)
+
+        async def receive_control():
+            assert session.phase == WsSessionState.QUEUED
+            if control == "disconnect":
+                websocket.client_state = WebSocketState.DISCONNECTED
+                raise WebSocketDisconnect()
+            return {"type": control}
+
+        session._receive_json_limited = receive_control
+        async with state.tts_semaphore:
+            await asyncio.wait_for(session._stream(_fake_streaming_request()), timeout=1)
+            assert state.tts_semaphore.locked()
+        async with asyncio.timeout(1):
+            async with state.tts_semaphore:
+                assert state.streaming.iter_frames.call_count == 0
+
+        state.finish_request.assert_called_once()
+        assert state.finish_request.call_args.args == ("req-2615", "cancelled")
+        assert session.control_task.done()
+        if control == "stop":
+            websocket.send_json.assert_awaited_once_with({"type": "cancelled", "request_id": "req-2615"})
+        else:
+            websocket.send_json.assert_not_awaited()
 
     asyncio.run(run())
 

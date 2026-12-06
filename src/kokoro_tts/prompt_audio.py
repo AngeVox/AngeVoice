@@ -177,7 +177,7 @@ def validate_reference_audio_duration(path: str | Path, *, max_seconds: float) -
     if duration > float(max_seconds):
         raise HTTPException(
             status_code=400,
-            detail=f"参考录音最长支持 {float(max_seconds):g} 秒，当前 {duration:.2f} 秒。ZipVoice 官方建议单人参考音频少于 3 秒，请裁剪后重试。",
+            detail=f"参考录音最长支持 {float(max_seconds):g} 秒，当前 {duration:.2f} 秒。请裁剪后重试。",
         )
     return duration
 

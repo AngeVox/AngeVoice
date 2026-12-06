@@ -12,13 +12,13 @@ curl http://127.0.0.1:8101/health
 
 `ok` 为已加载、`idle` 为未预载或已空闲卸载，均可服务。默认启动不下载并预载所有模型；首次合成会加载资产。`loading`、`degraded` 和 `restarting` 需结合日志/重启配置判断。只看到 HTTP 200 不代表目标模型健康或已加载。
 
-支持 `/livez` 的版本可单独检查 HTTP 进程是否响应，例如 `curl http://127.0.0.1:8101/livez`。已发布的 `v2.7.1` 镜像可继续使用 `/health`。
+`v2.7.2` 可使用 `/livez` 单独检查 HTTP 进程是否响应，例如 `curl http://127.0.0.1:8101/livez`。`v2.7.1` 镜像使用 `/health`。
 
 宿主机访问映射端口 8101，不是容器内部 8000。反向代理须支持 WebSocket Upgrade、正确外部协议和 Host，信任转发头时必须限制直连后端；`KOKORO_TRUST_PROXY_HEADERS` 只用于限流地址判断，不替代 ASGI 代理信任配置。
 
 ## HTTPS 反代下浏览器请求 403
 
-若页面可显示模型列表，但模型加载、合成或后台保存返回 `browser_origin_forbidden`，从内网打开管理后台，在「配置 → 运行配置 → 安全访问」填写「浏览器允许来源 / 反代外部地址」并保存，例如 `https://voice.example.com,https://voice.example.com:8443`。也可在首次启动前设置 `KOKORO_BROWSER_ALLOWED_ORIGINS`。后台持久配置优先于环境变量。来源必须包含协议和非默认端口，不含路径、末尾斜杠或通配符。内网同源访问继续可用，普通显式 Bearer API 不受此来源策略影响。如果仍使用已发布的 `v2.7.1` 镜像，需升级至包含该选项的构建。
+若页面可显示模型列表，但模型加载、合成或后台保存返回 `browser_origin_forbidden`，从内网打开管理后台，在「访问与安全 → 网页访问」填写「允许的外部访问地址」并保存，例如 `https://voice.example.com,https://voice.example.com:8443`。也可在首次启动前设置 `KOKORO_BROWSER_ALLOWED_ORIGINS`。后台持久配置优先于环境变量。来源必须包含协议和非默认端口，不含路径、末尾斜杠或通配符。内网同源访问继续可用，普通显式 Bearer API 不受此来源策略影响。这个选项从 `v2.7.2` 起可用。
 
 单进程保存立即生效；多进程部署需重启全部 worker，使各进程读取同一份持久配置。
 
@@ -74,7 +74,7 @@ hf download hexgrad/Kokoro-82M-v1.1-zh \
 
 先查询 `/v1/models` 和 `/v1/models/current` 中的 `requested_provider`、`actual_provider`、`fallback`、`fallback_reason`；界面选择 GPU 不证明推理实际使用 CUDA。
 
-- 使用 canonical ID `kokoro`、`moss`、`zipvoice`，并核对 `ANGEVOICE_ENABLED_MODELS`。
+- 核对请求中的模型 ID 是否为 `kokoro`、`moss` 或 `zipvoice`，以及服务器是否在 `ANGEVOICE_ENABLED_MODELS` 中启用了它。
 - MOSS 不可用时检查官方 `onnx_tts_runtime` 安装及 `MOSS_TTS_NANO_PATH`；仅复制 AngeVoice 源码不提供该 runtime。
 - NVIDIA 主机先用标准 GPU。标准 MOSS 的 ONNX Runtime/CUDA/cuDNN 必须成套匹配，缺 cuDNN 9 时可能回退 CPU；不要单独降级某个库消除错误。
 - Legacy 默认 MOSS/ZipVoice CPU；MOSS CUDA 试验覆盖必须合并基础 Compose：

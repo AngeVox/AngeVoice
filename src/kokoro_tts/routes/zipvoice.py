@@ -73,7 +73,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
                 raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
             max_seconds = state.voice_profiles.reference_max_seconds(model)
             if duration > max_seconds:
-                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。ZipVoice 官方建议单人参考音频少于 3 秒，请裁剪后重试。")
+                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。请裁剪后重试。")
             try:
                 normalized_content = normalize_reference_wav_to_pcm16_bytes(content)
                 profile = state.voice_profiles.save(
@@ -83,7 +83,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             state.cache_clear()
-            return {"ok": True, "engine": model, "profile": profile, "duration_seconds": round(duration, 3), "duration_warning": "ZipVoice 官方建议单人参考音频少于 3 秒；较长音频可能降低速度或音质。" if duration > 3 else ""}
+            return {"ok": True, "engine": model, "profile": profile, "duration_seconds": round(duration, 3), "duration_warning": "为加快合成，ZipVoice 官方建议使用少于 3 秒的单人录音。" if duration > 3 else ""}
 
     async def preview_reference_for_engine(engine: str, request: Request) -> Response:
         model = require_profile_engine(engine)
@@ -102,7 +102,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
                 raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
             max_seconds = state.voice_profiles.reference_max_seconds(model)
             if duration > max_seconds:
-                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。ZipVoice 官方建议单人参考音频少于 3 秒，请裁剪后重试。")
+                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。请裁剪后重试。")
             try:
                 normalized = normalize_browser_preview_wav_to_pcm16_bytes(content)
             except Exception as exc:

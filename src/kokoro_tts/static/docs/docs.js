@@ -48,6 +48,7 @@ function appendCell(parent, value, translateText) {
 export function createDocsPage({
   documentRef = document,
   clipboard = navigator.clipboard,
+  origin = documentRef.location?.origin,
   getLocale = getCurrentLocale,
   translateText = translate,
   initializeLocale = initializeI18n,
@@ -61,7 +62,23 @@ export function createDocsPage({
   let initialized = false;
 
   const text = key => translateText(key);
-  const interpolate = template => template.replace(/\{\{(docs\.[\w.]+)\}\}/g, (_, key) => text(key));
+  const baseUrl = /^https?:\/\/[a-z\d.:[\]-]+$/i.test(origin || '') ? origin : 'http://localhost:8000';
+  const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/ws/v1/tts`;
+  const interpolate = template => {
+    let result = template.replace(/\{\{(docs\.[\w.]+)\}\}/g, (_, key) => text(key))
+      .replaceAll('{{baseUrl}}', baseUrl)
+      .replaceAll('{{wsUrl}}', wsUrl);
+    if (result.includes('$BASE_URL') && !result.startsWith('BASE_URL=')) {
+      result = `BASE_URL="${baseUrl}"\n\n${result}`;
+    }
+    return result;
+  };
+
+  function renderCopyButton(button, kind) {
+    const label = text(`docs.copy.${kind}`);
+    button.setAttribute('aria-label', label);
+    button.textContent = label;
+  }
 
   function renderBlock(block) {
     if (block.type === 'paragraph' || block.type === 'heading' || block.type === 'callout') {
@@ -102,8 +119,8 @@ export function createDocsPage({
       const button = element(documentRef, 'button', 'copy-btn');
       button.type = 'button';
       button.dataset.copyId = block.copyId;
-      button.setAttribute('aria-label', text(`docs.copy.${state}`));
-      button.textContent = text(`docs.copy.${state}`);
+      button.setAttribute('aria-live', 'polite');
+      renderCopyButton(button, state);
       const pre = element(documentRef, 'pre');
       const code = element(documentRef, 'code');
       code.textContent = interpolate(block.template);
@@ -149,21 +166,38 @@ export function createDocsPage({
 
   async function copy(button) {
     const copyId = button.dataset.copyId;
-    const code = button.parentElement?.querySelector('code')?.textContent || '';
+    if (!copyId) return;
+    const currentButton = () => root.contains(button) ? button : root.querySelector(`[data-copy-id="${copyId}"]`);
+    const code = button.parentElement?.querySelector('code');
     const previous = copyStates.get(copyId) || { kind: 'idle', generation: 0 };
     const generation = previous.generation + 1;
+    copyStates.set(copyId, { ...previous, generation });
+    let kind = 'success';
     try {
-      await clipboard.writeText(code);
-      copyStates.set(copyId, { kind: 'success', generation });
+      await clipboard.writeText(code?.textContent || '');
     } catch (_) {
-      copyStates.set(copyId, { kind: 'failure', generation });
+      kind = 'failure';
+      if (copyStates.get(copyId)?.generation !== generation) return;
+      const selectedCode = currentButton()?.parentElement?.querySelector('code');
+      const selection = documentRef.getSelection?.();
+      if (selectedCode && selection && documentRef.createRange) {
+        const range = documentRef.createRange();
+        range.selectNodeContents(selectedCode);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
     }
-    render();
+    if (copyStates.get(copyId)?.generation !== generation) return;
+    copyStates.set(copyId, { kind, generation });
+    const active = currentButton();
+    if (active) renderCopyButton(active, kind);
+    if (kind === 'failure') return;
     schedule(() => {
       const current = copyStates.get(copyId);
       if (current?.generation !== generation) return;
       copyStates.set(copyId, { kind: 'idle', generation });
-      render();
+      const visible = currentButton();
+      if (visible) renderCopyButton(visible, 'idle');
     }, 1100);
   }
 

@@ -1,19 +1,23 @@
 """AngeVoice 轻量单元测试。"""
 
 import sys
+import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-EXPECTED_VERSION = "2.7.1"
+EXPECTED_VERSION = tomllib.loads(
+    (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+)["project"]["version"]
 
 
 @pytest.mark.parametrize("entry", ["service", "legacy", "legacy-fallback"])
 def test_optional_route_composition_preserves_http_contracts(tmp_path, monkeypatch, entry):
     import json
     import zipfile
+    from contextlib import nullcontext
     from io import BytesIO
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -30,13 +34,16 @@ def test_optional_route_composition_preserves_http_contracts(tmp_path, monkeypat
     app = FastAPI()
     cache = {"old": b"audio"}
     stats = {}
-    model_manager = SimpleNamespace(normalize_model_id=lambda model: "kokoro" if model == "alias" else model)
+    model_manager = SimpleNamespace(
+        normalize_model_id=lambda model: "kokoro" if model == "alias" else model,
+        resolve_batch_model_ids=list,
+    )
 
-    async def synthesize(text, voice, speed, fmt, request_id, model):
-        assert model == "kokoro"
+    async def synthesize(text, voice, speed, fmt, request_id, model, *, parent_request_id=""):
+        assert model == ("alias" if entry == "service" else "kokoro")
         if text == "失败":
             raise HTTPException(400, "synthetic item error")
-        return b"synthetic-wav", "audio/wav"
+        return text.encode("utf-8"), "audio/wav"
 
     def clear():
         size = len(cache)
@@ -49,6 +56,8 @@ def test_optional_route_composition_preserves_http_contracts(tmp_path, monkeypat
     state = SimpleNamespace(cfg=cfg, model_manager=model_manager,
                             synthesize_response_threaded=AsyncMock(side_effect=synthesize),
                             new_request_id=lambda: "batch-route", mark_request=MagicMock(),
+                            request_id_from_client=lambda _value: "batch-route", is_cancelled=lambda _id: False,
+                            reserve_batch_id=nullcontext,
                             finish_request=MagicMock(), inc_stat=inc, cache_clear=clear)
     if entry == "service":
         # Canonical handlers must use their injected dependency, not app.state.
@@ -64,7 +73,11 @@ def test_optional_route_composition_preserves_http_contracts(tmp_path, monkeypat
                               increment_stat=inc if entry == "legacy" else None,
                               cache_clear=clear if entry == "legacy" else None)
     with TestClient(app) as client:
-        payload = {"model": "alias", "items": [{"text": "成功", "filename": "first"}, {"text": "失败"}]}
+        payload = {"model": "alias", "items": [
+            {"text": "成功", "filename": "first"},
+            {"text": "第二段", "filename": "FIRST"},
+            {"text": "失败"},
+        ]}
         assert client.post("/v1/audio/batch", json=payload).status_code == 401
         assert client.delete("/admin/cache").status_code == 401
         assert cache == {"old": b"audio"}
@@ -72,12 +85,14 @@ def test_optional_route_composition_preserves_http_contracts(tmp_path, monkeypat
         assert response.status_code == 200
         assert response.headers["x-request-id"] == "batch-route"
         with zipfile.ZipFile(BytesIO(response.content)) as archive:
-            assert archive.read("first.wav") == b"synthetic-wav"
+            assert archive.read("first.wav") == "成功".encode("utf-8")
+            assert archive.read("FIRST-2.wav") == "第二段".encode("utf-8")
             manifest = json.loads(archive.read("manifest.json"))
-            assert [item["status"] for item in manifest] == ["ok", "error"]
-            assert manifest[1]["error"] == "synthetic item error"
-        assert stats == {"batch_requests_total": 1, "batch_items_total": 2}
-        state.finish_request.assert_called_once_with("batch-route", "done", items=2)
+            assert [item["status"] for item in manifest] == ["ok", "ok", "error"]
+            assert [item["filename"] for item in manifest[:2]] == ["first.wav", "FIRST-2.wav"]
+            assert manifest[2]["error"] == "synthetic item error"
+        assert stats == {"batch_requests_total": 1, "batch_items_total": 3}
+        state.finish_request.assert_called_once_with("batch-route", "done", items=3)
         assert client.get("/v1/audio/formats").status_code == 200
         cleared = client.delete("/admin/cache", auth=("route-admin", "route-password"))
         assert cleared.status_code == 200

@@ -102,7 +102,9 @@ class VoiceProfileService:
     ) -> VoiceCondition:
         engine_id = str(engine_id or "").strip().lower()
         voice_id = str(voice_id or "").strip()
-        prompt_text = str(prompt_text or "").strip()
+        # MOSS conditions on the recording alone. Shared clients may send a
+        # transcript, but it is neither a runtime argument nor a cache input.
+        prompt_text = "" if engine_id == "moss" else str(prompt_text or "").strip()
 
         if self.supports_profiles(engine_id) and voice_id:
             profile = self.load(engine_id, voice_id)

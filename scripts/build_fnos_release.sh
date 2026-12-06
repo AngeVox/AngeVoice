@@ -4,6 +4,19 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="$ROOT/packaging/fnos/AngeVoice"
+SIGN=false
+if [[ "${1:-}" == "--sign" ]]; then
+  SIGN=true
+  shift
+fi
+if [[ "$#" -gt 1 || "${1:-}" == -* ]]; then
+  echo "用法: $0 [--sign] [OUTPUT.fpk]" >&2
+  exit 2
+fi
+if [[ "$SIGN" == true ]] && ! command -v fnpack >/dev/null; then
+  echo "签名打包需要支持签名的 fnpack" >&2
+  exit 1
+fi
 VERSION="$(ROOT_PATH="$ROOT" python3 - <<'PYV'
 import os
 try:
@@ -17,12 +30,18 @@ PYV
 )"
 RELEASE_TAG="${GITHUB_REF_NAME:-v${VERSION}}"
 if [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+([-.].*)?$ ]]; then
+  if [[ "$SIGN" == true && "$RELEASE_TAG" != "v$VERSION" ]]; then
+    echo "签名包版本 v$VERSION 与镜像标签 $RELEASE_TAG 不一致" >&2
+    exit 1
+  fi
   IMAGE_TAG="$RELEASE_TAG"
 else
   IMAGE_TAG="v${VERSION}"
 fi
 OUT="${1:-$ROOT/dist/AngeVoice_v${VERSION}.fpk}"
-mkdir -p "$(dirname "$OUT")"
+OUT_DIR="$(dirname -- "$OUT")"
+OUT_NAME="$(basename -- "$OUT")"
+mkdir -p "$OUT_DIR"
 [[ -f "$PKG/manifest" && -f "$PKG/LICENSE" && -f "$PKG/NOTICE" && -f "$PKG/app/docker/docker-compose.yaml" && -f "$PKG/app/docker/angevoice.env" ]] || {
   echo "fnOS 打包目录不完整" >&2
   exit 1
@@ -73,8 +92,8 @@ for name in ('install_callback', 'config_callback', 'upgrade_callback'):
     assert 'COMPOSE_PROFILES' in callback
     assert 'wizard_run_mode' not in callback
 PYVALIDATE
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
+STAGE="$(mktemp -d -- "$OUT_DIR/.angevoice-fpk.XXXXXX")"
+trap 'rm -rf -- "$STAGE"' EXIT
 mkdir -p "$STAGE/root"
 cp -a "$PKG/app" "$STAGE/app"
 IMAGE_TAG="$IMAGE_TAG" python3 - "$STAGE/app/docker/docker-compose.yaml" <<'PYCOMPOSE'
@@ -92,22 +111,32 @@ if count != 3:
     raise SystemExit(f'expected to normalize 3 AngeVoice images, got {count}')
 compose.write_text(text, encoding='utf-8')
 PYCOMPOSE
-tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf "$STAGE/root/app.tgz" -C "$STAGE/app" .
-APP_MD5="$(md5sum "$STAGE/root/app.tgz" | awk '{print $1}')"
+APP_MD5=""
+if [[ "$SIGN" == false ]]; then
+  tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf "$STAGE/root/app.tgz" -C "$STAGE/app" .
+  APP_MD5="$(md5sum "$STAGE/root/app.tgz" | awk '{print $1}')"
+fi
 python3 - "$PKG/manifest" "$STAGE/root/manifest" "$VERSION" "$APP_MD5" <<'PYMANIFEST'
 from pathlib import Path
 import re, sys
 src, out, version, checksum = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 text = src.read_text(encoding='utf-8')
 text = re.sub(r'^version\s*=.*$', f'version                       = {version}', text, flags=re.M)
-text = re.sub(r'^checksum\s*=.*$', f'checksum                   = {checksum}', text, flags=re.M)
+# fnpack adds the payload checksum when it creates app.tgz.
+checksum_line = f'checksum                   = {checksum}' if checksum else ''
+text = re.sub(r'^checksum[ \t]*=.*$', checksum_line, text, flags=re.M)
 out.write_text(text, encoding='utf-8')
 PYMANIFEST
 for item in ICON.PNG ICON_256.PNG cmd config wizard; do
   cp -a "$PKG/$item" "$STAGE/root/"
 done
-# 与 Python 发行包共用许可文件声明，避免模板副本和打包产物漂移。
-python3 - "$ROOT" "$STAGE/root" <<'PYLICENSES'
+# fnpack 只保留包根的标准文件，完整许可文件放在应用载荷内。
+LICENSE_DIR="$STAGE/root"
+if [[ "$SIGN" == true ]]; then
+  LICENSE_DIR="$STAGE/app/licenses"
+  cp "$ROOT/LICENSE" "$STAGE/root/LICENSE"
+fi
+python3 - "$ROOT" "$LICENSE_DIR" <<'PYLICENSES'
 import shutil, sys
 try:
     import tomllib
@@ -125,9 +154,29 @@ for pattern in project['license-files']:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
 PYLICENSES
-tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf "$OUT" -C "$STAGE/root" .
-tar -tzf "$OUT" > "$OUT.contents.txt"
-sha256sum "$OUT" > "$OUT.sha256"
-python3 "$ROOT/scripts/validate_fnos_package_images.py" "$OUT" --no-remote >/dev/null
+mkdir "$STAGE/result"
+CANDIDATE="$STAGE/result/$OUT_NAME"
+if [[ "$SIGN" == true ]]; then
+  mv "$STAGE/app" "$STAGE/root/app"
+  chmod a+x "$STAGE/root/cmd/"*
+  (cd "$STAGE/root" && fnpack build)
+  mv "$STAGE/root/AngeVoice.fpk" "$CANDIDATE"
+else
+  tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf "$CANDIDATE" -C "$STAGE/root" .
+fi
+tar -tzf "$CANDIDATE" > "$CANDIDATE.contents.txt"
+if [[ "$SIGN" == true ]]; then
+  for entry in META-INF/{signature.json,checksums.json,developer.crt}; do
+    if ! grep -Fxq -e "$entry" -e "./$entry" "$CANDIDATE.contents.txt"; then
+      echo "fnpack 产物缺少签名文件：$entry" >&2
+      exit 1
+    fi
+  done
+fi
+python3 "$ROOT/scripts/validate_fnos_package_images.py" "$CANDIDATE" --no-remote >/dev/null
+(cd "$STAGE/result" && sha256sum -- "$OUT_NAME" > "$OUT_NAME.sha256")
+mv -fT -- "$CANDIDATE" "$OUT"
+mv -fT -- "$CANDIDATE.contents.txt" "$OUT.contents.txt"
+mv -fT -- "$CANDIDATE.sha256" "$OUT.sha256"
 echo "已构建 AngeVoice v${VERSION} fnOS/FPK 包：$OUT"
 echo "打包约束：单一 Compose 文件 + COMPOSE_PROFILES 路由 cpu/gpu/legacy-gpu 服务，镜像固定到 ${IMAGE_TAG} 标签。"

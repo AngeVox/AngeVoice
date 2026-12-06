@@ -5,9 +5,13 @@ from __future__ import annotations
 import re
 import time
 import uuid
+from contextlib import contextmanager
+
+from fastapi import HTTPException
 
 _CLIENT_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{5,63}$")
 _ACTIVE_REQUEST_STATUSES = {"queued", "running", "streaming", "loading", "processing", "cancelling"}
+_TERMINAL_REQUEST_STATUSES = {"done", "error", "timeout", "cancelled"}
 
 
 def normalize_client_request_id(value) -> str | None:
@@ -24,15 +28,31 @@ class RequestRegistryMixin:
     def request_id_from_client(self, value) -> str:
         return normalize_client_request_id(value) or self.new_request_id()
 
+    @contextmanager
+    def reserve_batch_id(self, request_id: str):
+        with self.request_lock:
+            record = self.active_requests.get(request_id, {})
+            if request_id in self.active_batch_ids or record.get("status") in _ACTIVE_REQUEST_STATUSES - {"cancelling"}:
+                raise HTTPException(status_code=409, detail="Request ID is already active")
+            self.active_batch_ids.add(request_id)
+        try:
+            yield
+        finally:
+            with self.request_lock:
+                self.active_batch_ids.discard(request_id)
+
     def mark_request(self, request_id: str, status: str, **extra) -> None:
+        with self.request_lock:
+            self._mark_request_locked(request_id, status, **extra)
+
+    def _mark_request_locked(self, request_id: str, status: str, **extra) -> None:
         if not self.cfg.queue_status_enabled:
             return
-        with self.request_lock:
-            item = self.active_requests.setdefault(
-                request_id,
-                {"id": request_id, "created_at": time.time(), "status": status},
-            )
-            item.update({"status": status, "updated_at": time.time(), **extra})
+        item = self.active_requests.setdefault(
+            request_id,
+            {"id": request_id, "created_at": time.time(), "status": status},
+        )
+        item.update({"status": status, "updated_at": time.time(), **extra})
 
     def request_snapshot(self, *, limit: int | None = None, recent_first: bool = True) -> list[dict]:
         """返回稳定请求快照，不暴露实时共享映射。"""
@@ -52,22 +72,21 @@ class RequestRegistryMixin:
 
     def _prune_request_history(self, *, maximum: int = 100, remove_count: int = 20) -> None:
         """清理已完成的历史记录条目，不移除正在运行的请求。"""
-        terminal = {"done", "error", "timeout", "cancelled"}
         with self.request_lock:
             if not self.cfg.queue_status_enabled or len(self.active_requests) <= maximum:
                 return
             candidates = [
                 (key, float(item.get("updated_at", 0) or 0))
                 for key, item in self.active_requests.items()
-                if item.get("status") in terminal
+                if item.get("status") in _TERMINAL_REQUEST_STATUSES
             ]
             for key, _updated_at in sorted(candidates, key=lambda pair: pair[1])[:remove_count]:
                 self.active_requests.pop(key, None)
 
     def finish_request(self, request_id: str, status: str, **extra) -> None:
-        self.mark_request(request_id, status, **extra)
-        if status in {"done", "error", "timeout", "cancelled"}:
-            with self.request_lock:
+        with self.request_lock:
+            self._mark_request_locked(request_id, status, **extra)
+            if status in _TERMINAL_REQUEST_STATUSES:
                 self.cancelled_requests.discard(request_id)
         self._prune_request_history()
 
@@ -77,9 +96,11 @@ class RequestRegistryMixin:
 
     def request_cancel(self, request_id: str) -> bool:
         with self.request_lock:
-            known = request_id in self.active_requests
+            item = self.active_requests.get(request_id)
+            if item is not None and item.get("status") in _TERMINAL_REQUEST_STATUSES:
+                return True
             self.cancelled_requests.add(request_id)
+            self._mark_request_locked(request_id, "cancelling")
         self.inc_stat("ws_cancelled_total")
-        self.mark_request(request_id, "cancelling")
-        return known
+        return item is not None
 

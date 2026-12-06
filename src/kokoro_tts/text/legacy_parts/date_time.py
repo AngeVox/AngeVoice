@@ -17,6 +17,12 @@ DATE_CONTEXT_AFTER = (
     "活动", "会议", "考试", "开会", "放假", "假期", "见", "再说",
 )
 DATE_CONTEXT_WORDS = ("今天", "明天", "昨天", "后天", "前天", "今年", "明年", "去年", "本月", "下月", "上月")
+_CALENDAR_YEAR = re.compile(r"(?<![\dA-Za-z_.．])([1１][9９][0-9０-９]{2}|[2２][0０][0-9０-９]{2})[ \t　]*年")
+_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+_DURATION_PREFIXES = (
+    "为期", "长达", "历时", "耗时", "持续", "持续了", "用了", "服刑",
+    "距今", "相隔", "间隔", "整整", "经过了", "过去了",
+)
 
 
 def _read_time_hour(value: int) -> str:
@@ -71,8 +77,8 @@ def normalize_short_month_day(text: str) -> str:
     )
 
 
-def normalize_calendar_dates(text: str) -> str:
-    """Normalize explicit Gregorian dates without touching versions."""
+def normalize_calendar_dates(text: str, *, previous_line: str = "") -> str:
+    """Normalize Gregorian dates and explicit years before cardinal numbers."""
 
     if not text:
         return text
@@ -81,7 +87,17 @@ def normalize_calendar_dates(text: str) -> str:
         year, month, day = match.groups()
         return f"{spell_digits(year)}年{read_small_int(int(month))}月{read_small_int(int(day))}日"
 
+    def repl_year(match: re.Match[str]) -> str:
+        digits = match[1].translate(_FULLWIDTH_DIGITS)
+        before = match.string[max(0, match.start() - 12):match.start()].rstrip()
+        if not before.strip():
+            before = previous_line.rstrip()
+        if before.endswith(_DURATION_PREFIXES):
+            return f"{read_small_int(int(digits))}年"
+        return f"{spell_digits(digits)}年"
+
     normalized = re.sub(r"(?<!\d)(20\d{2}|19\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?:[日号])?(?!\d)", repl_date, text)
+    normalized = _CALENDAR_YEAR.sub(repl_year, normalized)
     return normalize_short_month_day(normalized)
 
 

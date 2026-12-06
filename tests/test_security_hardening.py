@@ -1350,6 +1350,14 @@ def test_websocket_stream_wait_uses_stream_idle_timeout_not_request_timeout():
     assert any(call.args and call.args[0].get("type") == "progress" for call in calls)
 
 
+def test_websocket_frame_idle_does_not_inherit_the_request_deadline():
+    from types import SimpleNamespace
+    from kokoro_tts.ws.streaming import StreamingLoopMixin
+
+    cfg = TTSConfig(request_timeout_seconds=300, websocket_stream_idle_timeout_seconds=15)
+    assert StreamingLoopMixin._stream_idle_timeout(SimpleNamespace(cfg=cfg)) == 15
+
+
 def test_engine_process_stream_idle_timeout_has_stable_floor():
     """子进程流式无帧等待窗口应使用独立流式配置，避免慢首帧误杀 worker。"""
     import queue
@@ -1418,13 +1426,14 @@ def test_websocket_done_marker_without_terminal_reports_truncated_stream():
 
 def test_streaming_service_reports_missing_terminal_frame():
     """统一流式服务发现底层迭代器提前结束时，应输出错误帧。"""
+    from kokoro_tts.engines import ModelResolution
     from kokoro_tts.services.streaming_service import StreamingService
 
     class FakeManager:
         current_model_id = "moss"
 
-        def normalize_model_id(self, model_id):
-            return model_id or "moss"
+        def resolve_enabled_model(self, model_id):
+            return ModelResolution(model_id or "moss", "moss")
 
         def borrow(self, _model_id):
             return self

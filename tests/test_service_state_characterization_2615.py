@@ -93,6 +93,42 @@ def test_2615_service_state_output_save_contract(tmp_path):
     assert saved.read_bytes() == b"RIFFdata"
 
 
+def test_http_audio_remains_available_when_output_cannot_be_published(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from kokoro_tts.server import create_app
+
+    output_dir = tmp_path / "outputs"
+    cfg = TTSConfig(
+        model_dir=tmp_path / "models", output_dir=output_dir, save_outputs=True,
+        model_idle_timeout_seconds=0, enabled_models=["kokoro"], api_key="delivery-test-key",
+    )
+    app = create_app(config=cfg)
+    state = app.state.angevoice
+    monkeypatch.setattr(state.synthesis, "response_bytes", lambda request: (b"RIFFdata", "audio/wav"))
+    replace = Path.replace
+
+    def fail_output_replace(path, target):
+        if output_dir in path.parents:
+            raise PermissionError("test output publication failure")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail_output_replace)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/audio/speech", json={"input": "测试音频", "voice": "zm_010"},
+            headers={"Authorization": "Bearer delivery-test-key"},
+        )
+        assert response.status_code == 200
+        assert response.content == b"RIFFdata"
+        record = state.request_info(response.headers["X-Request-ID"])
+        assert record["status"] == "done"
+        assert record["output_save_failed"] is True
+        assert "output_path" not in record
+        stats = state.snapshot_stats()
+        assert (stats["requests_ok"], stats["requests_error"], stats["outputs_save_errors_total"]) == (1, 0, 1)
+        assert not any(path.is_file() for path in output_dir.rglob("*"))
+
+
 def test_2615_service_state_parts_do_not_import_routes():
     import kokoro_tts.services.state_parts.cache_state as cache_state
     import kokoro_tts.services.state_parts.model_registry as model_registry

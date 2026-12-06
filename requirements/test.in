@@ -13,6 +13,9 @@ jinja2>=3.1.0
 websockets>=12.0
 numpy==2.2.6
 soundfile>=0.12.0
+# Exercise Chinese word boundaries and pinyin conversion with the GPU profile versions.
+jieba==0.42.1
+pypinyin==0.50.0
 # Align the lightweight lock with the Docker-matched Torch CPU lock.
 typing-extensions==4.15.0
 

@@ -138,4 +138,4 @@ docker exec -it xiaozhi-esp32-server-db mysql -uroot -p xiaozhi_esp32_server -e 
 
 ## 与小智前端的关系
 
-AngeVoice 不修改小智前端源码，不替换智控台页面，不注入自定义 UI。所有适配都通过小智已有的模型供应器表和模型配置表完成，属于低侵入接入方式。
+导入预设后，可在智控台已有的「模型配置 → 语音合成」页面选择 AngeVoice 音色并编辑连接设置。

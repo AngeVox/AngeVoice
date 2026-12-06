@@ -1,6 +1,6 @@
 # AngeVoice 架构说明
 
-本文描述 2.7 的职责边界。接口字段和调用示例见 [API 参考](API_REFERENCE.md)，扩展步骤见 [Adapter 指南](NEW_MODEL_ADAPTER_GUIDE.md)，旧入口窗口见 [兼容与迁移](COMPATIBILITY_LEDGER.md)。
+本页说明 AngeVoice 如何处理请求、运行模型和保存配置。调用示例见 [API 参考](API_REFERENCE.md)，扩展步骤见 [添加语音模型](NEW_MODEL_ADAPTER_GUIDE.md)，已有客户端可查阅 [升级与接口迁移](COMPATIBILITY_LEDGER.md)。
 
 ## 模块与状态归属
 
@@ -8,14 +8,14 @@
 | --- | --- | --- |
 | `server.py` | 创建 FastAPI 应用、组装依赖、启动与关闭 | 对外保留 `create_app()`、`run_server()`；不执行模型推理 |
 | `routes/`、`ws/` | HTTP 校验、首包解析、事件发送和连接清理 | WS session 持有本次参考音频文件与连接状态 |
-| `service_state.py`、`services/state_parts/` | 单个应用的请求、缓存、统计与并发状态 | 领域 mixin 使用同一实例；不再建立副本状态服务 |
+| `service_state.py`、`services/state_parts/` | 单个应用的请求、缓存、统计与并发状态 | 各服务共享当前应用的状态实例 |
 | `services/` | HTTP/WS 合成编排、参考条件和 Voice Profile | 使用统一请求契约，借用 Manager 中的 Adapter |
 | `contracts/` | 请求、音频结果、流事件、取消和错误载荷 | 内部请求不等于公共 JSON schema |
 | `engine_manager.py` | 引擎实例、当前选择、借用计数、切换、卸载和关闭 | 生命周期状态及其 RLock 由 Manager 独占 |
 | `engines/` | 产品 ID、能力、Provider policy、参数 schema 与 Adapter | `capabilities.py` 统一提供静态能力；Registry 负责解析和按需构造，引擎不回指 Registry |
 | `workers/` | 通用子进程调度、队列、取消、超时和退出诊断 | 通过可信 `EngineWorkerSpec.factory` 构造；不导入具体引擎 |
 | `engine.py`、`moss_engine*`、`zipvoice/` | 模型专属加载、推理、设备和资源生命周期 | 不让公共路由承担具体模型实现 |
-| `config.py`、`config_env*`、领域 metadata | 配置 facade、ENV 执行和领域声明 | Admin/ENV 使用领域投影，保留既有优先级 |
+| `config.py`、`config_env*`、配置字段定义 | 读取配置并处理环境变量 | 管理后台和环境变量共享字段定义 |
 | `model_sources.py`、`model_source_probe.py` | 下载来源策略与 HTTP 探测传输 | 保留 offline/revision/fallback；共享 URL 与重定向校验 |
 | `security.py`、`admin_auth.py` | API 会话与来源校验、管理员凭据认证 | Admin 使用 Basic；API 使用 key、token 或签名 Cookie |
 | `templates/`、`static/`、`static_assets.py` | Studio/Admin/API Docs、原生 ESM 和内容哈希 | 不需要前端构建器，资源随 wheel 打包 |
@@ -33,7 +33,7 @@ HTTP route / WS session
 
 service 负责本次请求的通用文本规范化、参数解析和参考条件选择。内部 `text_prepared=True` 通过 kwargs/dict 传给支持它的 Adapter/core/worker；它不属于用户可设置字段，也不写入共享状态。
 
-HTTP 与 WebSocket 共用 `services/request_preparation.py` 的模型解析、请求级文本策略、参考文本准备和 Adapter 参数投影。各服务保留原有校验顺序和传输格式，HTTP 缓存与 WebSocket 取消继续由各自服务持有。
+HTTP 和 WebSocket 都通过 `services/request_preparation.py` 选择模型、处理正文和参考文本，再把参数交给适配器。HTTP 服务管理响应缓存，WebSocket 服务处理取消事件。
 
 Kokoro prepared 路径保留安全清理和校验；MOSS 跳过重复的 generic TN 与下游 WeText，保留分段、中英策略和配置控制的 robust 整理。ZipVoice 分别传递正文与参考文本的 prepared 标记。直接调用引擎默认 raw，保留旧行为。`off` 关闭通用语义规范化，基础清理和模型必要处理仍执行。
 
@@ -51,7 +51,7 @@ Docker/fnOS 默认开启三模型进程隔离，启动预载关闭。首次生�
 
 Kokoro 的同步 executor 归引擎实例持有，卸载阻止新提交并等待已接收工作退出；等待不持模型锁。MOSS producer 在实际退出前保持 runtime 锁，codec 清理不覆盖主异常。Kokoro 与 ZipVoice 加载先局部构造，成功后发布实例引用；失败可重试，但不保证原生分配器或异常 traceback 立即释放内存。
 
-`moss/prompt.py` 仍拥有参考准备与编码缓存逻辑，不能视为纯兼容模块。`moss_runtime/` 提供纯 prompt/audio/stream helper；`moss/process_worker.py` 是旧进程客户端 shim。ZipVoice CPU/CUDA 复用 `runtime_common.py` 的参考校验、参数、路径、指标和临时输出清理，设备加载和推理继续各自维护。
+`moss/prompt.py` 准备参考录音并缓存编码结果，`moss_runtime/` 提供参考处理、音频和流式合成的辅助函数。原有 MOSS 进程客户端的迁移方式见 [升级与接口迁移](COMPATIBILITY_LEDGER.md)。ZipVoice 的 CPU 和 CUDA 实现共享 `runtime_common.py` 中的参考校验、参数和临时文件管理，各自加载并运行对应的推理组件。
 
 ## 配置、资产与安全
 
@@ -73,8 +73,6 @@ Admin 分别更新服务状态和运行配置。每个资源独立取消旧读�
 
 `static_assets.py` 为打包资源计算内容哈希并注入 ESM import map，源文件使用普通相对 import。新增模型复用 Adapter、Provider policy、参数 schema 与 Profile 能力；Registry 当前是显式产品注册代码，不是可动态安装的插件系统。未支持的能力应先定义契约，不能靠复制路由或新增全局注册中心接入。
 
-## 演进约束与限制
+## 部署与测试范围
 
-复杂度、模块加载依赖和 worker 方向由 [测试门禁](TESTING.md) 保护；结构指标不能代替取消、异常和资源行为测试。现有 mixin、Registry 静态回边及 HTTP/WS 的少量重复逻辑仍有维护成本，只有在真实调用方和收益明确时才继续抽取。
-
-当前未保证跨主机配置同步、整批资产事务、任意旧 GPU 可运行、长时间无泄漏或所有文本音质。模型/硬件测试范围见 [依赖安全基线](DEPENDENCY_SECURITY.md)。保留这些限制，避免把有限验收扩展为长期保证。
+运行多个服务实例时，请分别管理配置和模型资源。模型文件按文件更新，升级前应保存现有配置和资产。行为与资源测试见 [运行测试](TESTING.md)，已经测试过的模型和硬件见 [依赖版本与硬件兼容性](DEPENDENCY_SECURITY.md)。

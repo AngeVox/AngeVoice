@@ -314,7 +314,14 @@ class ZipVoiceEngine:
         if fmt not in {"pcm_s16le", "wav"}:
             yield {"type": "error", "message": f"不支持的流式音频格式：{fmt}"}
             return
-        segments = segment_text_natural(str(text), max_text_length=int(getattr(self.cfg, "max_text_length", 5000) or 5000), segment_length=int(getattr(self.cfg, "segment_length", 120) or 120), flush_sentence_boundaries=True)
+        segments = segment_text_natural(
+            text,
+            max_text_length=int(getattr(self.cfg, "max_text_length", 5000) or 5000),
+            segment_length=int(getattr(self.cfg, "segment_length", 120) or 120),
+            single_newline_policy="preserve",
+            flush_sentence_boundaries=True,
+            preserve_pinyin=True,
+        )
         if not segments:
             yield {"type": "error", "message": "文本清理后为空"}
             return

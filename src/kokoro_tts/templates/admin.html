@@ -23,7 +23,7 @@
         <h1 data-i18n="header.console">管理控制台</h1>
       </div>
       <div class="topbar-actions">
-        <a class="ghost-button small topbar-link" href="/">Studio</a>
+        <a class="ghost-button small topbar-link" href="/" data-i18n="admin.top.studio">语音工作台</a>
         <a class="ghost-button small topbar-link" href="/api-docs" data-i18n="top.api">API 文档</a>
         <details class="locale-menu" data-locale-menu>
           <summary class="ghost-button small" data-i18n-title="top.language"><span data-current-locale>简体中文</span></summary>
@@ -39,13 +39,14 @@
       <span id="status-refresh-state"></span>
       <span id="config-refresh-state"></span>
     </div>
+    <p class="admin-config-feedback" id="admin-config-feedback" role="status" hidden></p>
 
     <nav class="admin-nav" data-i18n-aria-label="nav.primary_aria" aria-label="管理后台导航">
       <button class="admin-nav-btn active" aria-pressed="true" data-admin-tab="overview" data-i18n="nav.overview" type="button">概览</button>
-      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="models" data-i18n="nav.models" type="button">模型</button>
-      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="config" data-i18n="nav.config" type="button">配置</button>
-      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="security" data-i18n="nav.security" type="button">安全</button>
-      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="api" data-i18n="nav.api" type="button">API/诊断</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="models" data-i18n="nav.models" type="button">模型管理</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="config" data-i18n="nav.config" type="button">设置</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="security" data-i18n="nav.security" type="button">访问与安全</button>
+      <button class="admin-nav-btn" aria-pressed="false" data-admin-tab="api" data-i18n="nav.api" type="button">诊断</button>
     </nav>
     <nav class="admin-subnav" id="admin-subnav" data-i18n-aria-label="nav.secondary_aria" aria-label="当前栏目导航"></nav>
     <section class="admin-layout">
@@ -57,6 +58,7 @@
           </div>
           <span class="status-pill" id="admin-health-pill"><span></span><b>检查中</b></span>
         </div>
+        <p class="admin-model-readiness" id="admin-model-readiness" role="status"></p>
         <div class="metrics-grid admin-metrics" id="admin-metrics"></div>
         <section class="update-card" id="update-card" aria-live="polite">
           <div>
@@ -87,29 +89,21 @@
       </article>
 
       <article class="panel admin-panel tuning-panel" data-admin-panel="config" data-admin-subpanel="config.runtime">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow" data-i18n="section.config.eyebrow">Tuning</p>
-            <h2 data-i18n="section.config.title">模型与运行参数</h2>
-          </div>
-          <div class="button-row">
-            <button class="secondary-button" id="reset-runtime-config-btn" data-i18n="action.reset_runtime_config" type="button">清除持久化</button>
-            <button class="primary-button" id="save-config-btn" data-config-save data-i18n="action.save_config" type="button">保存配置</button>
-          </div>
+        <div class="section-head compact">
+          <h2 data-i18n="section.config.title">语音设置</h2>
+          <button class="primary-button" id="save-config-btn" data-config-save data-i18n="action.save_config" type="button">保存全部更改</button>
         </div>
-        <div class="runtime-config-note" id="runtime-config-note">配置来源检查中...</div>
-        <nav class="config-tabs" id="config-tabs" data-i18n-aria-label="section.config.group_aria" aria-label="配置分组"></nav>
-        <form class="config-form" id="config-form"></form>
-        <details class="admin-details" id="advanced-config-details">
-          <summary data-i18n="section.config.advanced_summary">当前分组高级参数</summary>
-          <div class="config-form advanced-form" id="advanced-config-form"></div>
+        <nav class="config-tabs" id="config-tabs" data-i18n-aria-label="section.config.group_aria" aria-label="选择要设置的模型"></nav>
+        <div class="config-form" id="model-config-form"></div>
+        <details class="admin-details" id="model-config-details">
+          <summary data-i18n="section.config.advanced_summary">高级设置</summary>
+          <div class="config-form advanced-form" id="model-advanced-config-form"></div>
         </details>
       </article>
       <article class="panel admin-panel tuning-panel" data-admin-panel="config" data-admin-subpanel="config.quality">
         <div class="section-head compact">
           <div>
-            <p class="eyebrow" data-i18n="section.profiles.eyebrow">Profiles</p>
-            <h2 data-i18n="section.profiles.title">质量/延迟预设</h2>
+            <h2 data-i18n="section.profiles.title">音频预设</h2>
           </div>
         </div>
         <div class="profile-grid" id="profile-grid"></div>
@@ -117,56 +111,100 @@
       <article class="panel admin-panel tuning-panel" data-admin-panel="config" data-admin-subpanel="config.text">
         <div class="section-head compact">
           <div>
-            <p class="eyebrow" data-i18n="section.dictionary.eyebrow">文本预处理</p>
-            <h2 data-i18n="section.dictionary.title">文本与词典</h2>
+            <h2 data-i18n="section.dictionary.title">文本读法</h2>
           </div>
-          <button class="primary-button" id="save-text-config-btn" data-config-save data-i18n="action.save_config" type="button">保存配置</button>
+          <button class="primary-button" id="save-text-config-btn" data-config-save data-i18n="action.save_config" type="button">保存全部更改</button>
         </div>
         <div class="dictionary-admin-summary">
           <div>
-            <b data-i18n="section.dictionary.phase">默认文本设置</b>
-            <span data-i18n="section.dictionary.description">Studio 可为单次合成覆盖这些默认项。当前版本已内置发音规则，暂未开放自定义词典编辑。</span>
+            <b data-i18n="section.dictionary.phase">默认读法</b>
+            <span data-i18n="section.dictionary.description">可在语音工作台为单次合成调整读法。</span>
           </div>
-          <a class="ghost-button small" href="/" data-i18n="action.open_studio">前往 Studio</a>
+          <a class="ghost-button small" href="/" data-i18n="action.open_studio">前往语音工作台</a>
         </div>
         <div class="config-form" id="text-config-form"></div>
+      </article>
+
+      <article class="panel admin-panel tuning-panel" data-admin-panel="config" data-admin-subpanel="config.audio">
+        <div class="section-head compact">
+          <h2 data-i18n="config.group.audio.label">音频格式</h2>
+          <button class="primary-button" data-config-save data-i18n="action.save_config" type="button">保存全部更改</button>
+        </div>
+        <div class="config-form" id="audio-config-form"></div>
+        <details class="admin-details" id="audio-config-details">
+          <summary data-i18n="section.config.advanced_summary">高级设置</summary>
+          <div class="config-form advanced-form" id="audio-advanced-config-form"></div>
+        </details>
+      </article>
+
+      <article class="panel admin-panel tuning-panel" data-admin-panel="config" data-admin-subpanel="config.service">
+        <div class="section-head compact">
+          <h2 data-i18n="config.group.service.label">服务与文件</h2>
+          <button class="primary-button" data-config-save data-i18n="action.save_config" type="button">保存全部更改</button>
+        </div>
+        <div class="config-form" id="service-config-form"></div>
+        <details class="admin-details" id="service-config-details">
+          <summary data-i18n="section.config.advanced_summary">高级设置</summary>
+          <div class="config-form advanced-form" id="service-advanced-config-form"></div>
+        </details>
+        <details class="admin-details settings-maintenance">
+          <summary data-i18n="section.service.saved_settings">管理已保存的运行设置</summary>
+          <div class="runtime-config-note" id="runtime-config-note" role="status"></div>
+          <button class="danger-button" id="reset-runtime-config-btn" data-i18n="action.reset_runtime_config" type="button">恢复部署设置</button>
+        </details>
       </article>
 
       <article class="panel admin-panel security-panel" data-admin-panel="security" data-admin-subpanel="security.auth">
         <div class="section-head compact">
           <div>
-            <p class="eyebrow" data-i18n="section.security.eyebrow">Security</p>
-            <h2 data-i18n="section.security.title">安全</h2>
+            <h2 data-i18n="section.security.title">登录与密钥</h2>
           </div>
         </div>
         <div class="security-stack">
           <div class="security-warning hidden-panel" id="default-admin-warning" role="alert"></div>
-          <div class="secret-box" id="api-key-status">加载中...</div>
-          <div class="button-row">
-            <button class="secondary-button" id="reveal-key-btn" data-i18n="action.reveal_api_key" type="button">显示 Key</button>
-            <button class="danger-button" id="rotate-key-btn" data-i18n="action.rotate_api_key" type="button">轮换 Key</button>
-          </div>
-          <div class="mini-list" id="security-summary"></div>
           <div class="credential-card">
             <h3 data-i18n="credentials.title">管理员账号与密码</h3>
-            <p><span data-i18n="credentials.default_account_intro">首次可使用默认账号</span> <code>admin</code> / <code>admin123</code> <span data-i18n="credentials.default_account_guidance">登录。公网暴露前请在此修改；修改后磁盘只保存 PBKDF2 哈希，不保存明文密码。</span></p>
+            <p><span data-i18n="credentials.default_account_intro">首次可使用默认账号</span> <code>admin</code> / <code>admin123</code> <span data-i18n="credentials.default_account_guidance">登录。对外开放前，请更换默认密码。</span></p>
             <div class="credential-grid">
               <label class="config-field"><span data-i18n="credentials.new_username">新用户名</span><input id="admin-username-input" type="text" autocomplete="username" data-i18n-placeholder="credentials.username_placeholder" placeholder="管理员或 admin" minlength="2" maxlength="64"></label>
               <label class="config-field"><span data-i18n="credentials.new_password">新密码</span><input id="admin-password-input" type="password" autocomplete="new-password" data-i18n-placeholder="credentials.password_placeholder" placeholder="至少 10 位且包含两类字符" minlength="10" maxlength="256"></label>
             </div>
             <div class="credential-actions">
-              <button class="primary-button" id="save-admin-credentials-btn" data-i18n="action.save_admin_credentials" type="button">保存管理员凭据</button>
+              <button class="primary-button" id="save-admin-credentials-btn" data-i18n="action.save_admin_credentials" type="button">保存登录信息</button>
               <button class="danger-button hidden-panel" id="confirm-admin-credentials-btn" data-i18n="action.confirm_admin_credentials" type="button">确认保存并重新登录</button>
               <button class="ghost-button hidden-panel" id="cancel-admin-credentials-btn" data-i18n="action.cancel" type="button">取消</button>
             </div>
             <p class="credential-feedback" id="admin-credentials-feedback" aria-live="polite"></p>
           </div>
+          <section class="credential-card">
+            <h3 data-i18n="section.security.api_key">API 密钥</h3>
+            <div class="secret-box" id="api-key-status">加载中...</div>
+            <div class="button-row">
+              <button class="secondary-button" id="reveal-key-btn" data-i18n="action.reveal_api_key" type="button">显示密钥</button>
+              <button class="danger-button" id="rotate-key-btn" data-i18n="action.rotate_api_key" type="button">更换密钥</button>
+            </div>
+          </section>
+          <details class="admin-details security-details">
+            <summary data-i18n="section.security.details">状态详情</summary>
+            <div class="mini-list" id="security-summary"></div>
+          </details>
         </div>
       </article>
+      <article class="panel admin-panel security-panel" data-admin-panel="security" data-admin-subpanel="security.access">
+        <div class="section-head compact">
+          <h2 data-i18n="config.group.security.label">网页访问</h2>
+          <button class="primary-button" data-config-save data-i18n="action.save_config" type="button">保存全部更改</button>
+        </div>
+        <div class="config-form" id="security-config-form"></div>
+        <details class="admin-details" id="security-config-details">
+          <summary data-i18n="section.security.request_limits">连接与请求限制</summary>
+          <div class="config-form advanced-form" id="security-advanced-config-form"></div>
+        </details>
+      </article>
+
       <article class="panel admin-panel security-panel" data-admin-panel="security" data-admin-subpanel="security.deploy">
         <div class="section-head compact">
           <div>
-            <p class="eyebrow" data-i18n="section.deployment.eyebrow">Deployment Presets</p>
             <h2 data-i18n="section.deployment.title">部署预设</h2>
           </div>
         </div>
@@ -180,7 +218,7 @@
           </div>
           <div class="button-row">
             <button class="ghost-button small" id="download-diagnostics-btn" data-i18n="action.download_diagnostics" type="button">下载诊断包</button>
-            <button class="ghost-button small" id="export-env-btn" data-i18n="action.export_env" type="button">导出 ENV</button>
+            <button class="ghost-button small" id="export-env-btn" data-i18n="action.export_env" type="button">导出环境变量</button>
           </div>
         </div>
         <div class="diagnostic-grid">
@@ -198,7 +236,7 @@
           <div class="request-list" id="request-list"></div>
         </section>
         <details class="admin-details">
-          <summary id="env-patch-label" data-i18n="section.diagnostics.env_patch">ENV 配置片段</summary>
+          <summary id="env-patch-label" data-i18n="section.diagnostics.env_patch">环境变量设置</summary>
           <textarea id="env-patch" class="admin-textarea" aria-labelledby="env-patch-label" spellcheck="false" readonly></textarea>
         </details>
       </article>

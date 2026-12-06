@@ -1,30 +1,33 @@
 # AngeVoice 文档
 
-AngeVoice 提供三个稳定产品模型入口：`Kokoro v1.1 Chinese`、`MOSS-TTS-Nano` 与 `ZipVoice`。CPU、CUDA 与自动回退等运行信息在状态与诊断中单独展示。2.7.1 保持现有接口，改善请求准备、流式取消、资源归属与浏览器来源校验。
+用内置音色朗读文字，或上传参考录音来克隆声音。第一次使用请从安装和试听开始。
 
 ## 使用与部署
+
+- [安装并生成第一段语音](../README.md#安装与启动)
+- [给小智接入语音](../xiaozhi/QUICKSTART.md)
 
 | 文档 | 内容 |
 | --- | --- |
 | [API 参考](API_REFERENCE.md) | HTTP、WebSocket、Voice Profile、管理接口与认证 |
-| [Docker 部署画像](DEPLOYMENT_PROFILES.md) | CPU、标准 GPU 与 Legacy GPU 兼容模式 |
+| [Docker 安装与设置](DEPLOYMENT_PROFILES.md) | CPU、标准 GPU、旧版 GPU 兼容模式和数据备份 |
 | [fnOS / FPK 部署](FNOS_FPK.md) | 飞牛系统安装、运行模式与持久化目录 |
 | [安全说明](SECURITY.md) | 默认首次登录、改密、API Key 与上传安全 |
 | [故障排查](TROUBLESHOOTING.md) | 启动、模型、音频质量与运行状态排错 |
-| [模型运行时](MODEL_RUNTIME.md) | 三模型定位、Provider 与流式行为 |
+| [模型选择与使用](MODEL_RUNTIME.md) | 选择音色、用录音克隆、修正读音与查看运行设备 |
 | [MOSS 音频质量](MOSS_AUDIO_QUALITY.md) | MOSS 参数与音频听感排查 |
 
-## 开发与集成
+## API 接入与代码贡献
 
 | 文档 | 内容 |
 | --- | --- |
-| [架构说明](ARCHITECTURE.md) | 服务结构、统一请求契约与资源管理 |
-| [测试与质量门禁](TESTING.md) | 可复现测试环境、测试分层、覆盖率和当前行为保护映射 |
-| [兼容与迁移](COMPATIBILITY_LEDGER.md) | 旧入口、替代接口、维护域和移除门槛 |
-| [新增模型 Adapter 指南](NEW_MODEL_ADAPTER_GUIDE.md) | 新模型接入的扩展接口与能力注册 | 
+| [架构说明](ARCHITECTURE.md) | 请求如何处理、模型如何加载、配置如何保存 |
+| [运行测试](TESTING.md) | 安装测试依赖、运行测试并检查真实模型 |
+| [升级与接口迁移](COMPATIBILITY_LEDGER.md) | 旧名称、替代接口和兼容版本 |
+| [新增模型](NEW_MODEL_ADAPTER_GUIDE.md) | 实现模型适配器并接入现有 API |
 | [阅读器后端接入](ANGE_READER_BACKEND_ADAPTER.md) | 面向阅读器/第三方客户端的调用方式 |
 | [许可证合规](LICENSE_COMPLIANCE.md) | 模型与第三方组件许可证说明 |
 
 ## 版本信息
 
-当前说明见 [v2.7.1 发布说明](RELEASE_NOTES_2.7.1.md)；历史变更见 [CHANGELOG.md](../CHANGELOG.md)。依赖告警与实测范围见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
+查看 [v2.7.2 发布说明](RELEASE_NOTES_2.7.2.md) 或 [版本历史](../CHANGELOG.md)。使用 GPU 部署前可核对 [依赖版本与硬件兼容性](DEPENDENCY_SECURITY.md)。

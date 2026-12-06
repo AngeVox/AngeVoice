@@ -36,7 +36,8 @@
   flex: 0 0 auto;
 }
 
-.admin-topbar .ghost-button.small {
+.admin-topbar .ghost-button.small,
+.dictionary-admin-summary .ghost-button.small {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -336,8 +337,16 @@
 
 .config-form {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 12px;
+}
+
+#security-config-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#security-config-form > :has(> [data-config-field="browser_allowed_origins"]) {
+  grid-column: 1 / -1;
 }
 
 .config-field,
@@ -351,6 +360,7 @@
 
 .config-field {
   display: grid;
+  align-content: start;
   gap: 8px;
   padding: 14px;
 }
@@ -371,9 +381,14 @@
   padding: 0 11px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  outline: none;
   background: var(--control);
   color: var(--text);
+}
+
+.config-field input:focus-visible,
+.config-field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .config-field small,
@@ -628,6 +643,19 @@
 }
 
 @media (max-width: 720px) {
+  .admin-nav {
+    gap: 4px;
+  }
+
+  .admin-nav-btn {
+    padding-inline: 9px;
+    font-size: 14px;
+  }
+
+  #security-config-form {
+    grid-template-columns: 1fr;
+  }
+
   .admin-topbar {
     padding: 12px;
   }
@@ -679,6 +707,10 @@
     align-items: start;
   }
 
+  .dictionary-admin-summary a {
+    justify-self: start;
+  }
+
   .model-facts,
   .profile-grid {
     grid-template-columns: 1fr;
@@ -690,8 +722,12 @@
 }
 
 /* Admin polish: keep the console compact but make warnings and sources obvious. */
+.settings-maintenance > :not(summary),
+.security-details > .mini-list {
+  margin: 0 14px 12px;
+}
+
 .runtime-config-note {
-  margin: -4px 0 12px;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -705,11 +741,6 @@
 .runtime-config-note.warn {
   border-color: rgba(183, 121, 31, 0.34);
   background: rgba(183, 121, 31, 0.08);
-  color: var(--text);
-}
-
-.runtime-config-note code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: var(--text);
 }
 
@@ -778,3 +809,9 @@ button:focus-visible {
 .update-card.available { border-color: rgba(40, 100, 255, 0.42); background: rgba(40, 100, 255, 0.08); }
 .update-card.available .update-message { color: var(--text); font-weight: 700; }
 @media (max-width: 720px) { .update-card { flex-direction: column; align-items: flex-start; } }
+.admin-config-feedback,
+.admin-model-readiness {
+  margin: 8px 0 12px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}

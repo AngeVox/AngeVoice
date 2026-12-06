@@ -95,10 +95,11 @@ def attach_control_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
     @router.post("/v1/audio/requests/{request_id}/cancel")
     async def cancel_request(request_id: str, _=Depends(ctx.verify_api_key)):
         known = state.request_cancel(request_id)
+        record = state.request_info(request_id)
         return {
             "ok": True,
             "request_id": request_id,
             "known": known,
-            "status": "cancelling",
+            "status": record["status"] if record is not None else "cancelling",
         }
 

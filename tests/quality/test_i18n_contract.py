@@ -128,6 +128,7 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.browser_allowed_origins.label
     config.field.browser_allowed_origins.help
     config.field.trust_proxy_headers.label
+    config.field.trust_proxy_headers.help
     config.field.public_status_endpoints.label
     config.field.model_source.label
     config.field.model_source.choice.auto
@@ -257,8 +258,8 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "studio.error.ffmpeg_disabled",
                     "studio.error.ffmpeg_unavailable",
                     "studio.error.generation_failed",
-                    "studio.error.model_switch_failed",
-                    "studio.error.model_wake_failed",
+                    "studio.error.model_load_failed",
+                    "studio.error.invalid_pinyin_tag",
                     "studio.error.no_synthesizable_text",
                     "studio.error.reference_audio_read_failed",
                     "studio.error.request_failed",
@@ -269,10 +270,8 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "studio.error.stream_synthesis_failed",
                     "studio.error.synthesis_safe_fallback",
                     "studio.error.websocket_failed",
-                    "studio.model.switching",
-                    "studio.model.switched",
-                    "studio.model.wake_success",
-                    "studio.model.waking",
+                    "studio.model.catalog_wait",
+                    "studio.model.unavailable",
                     "studio.session.removed",
                     "studio.session.saved",
                     "studio.session.token_required",
@@ -329,6 +328,9 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "subnav.config.runtime",
                     "subnav.config.quality",
                     "nav.config.text",
+                    "config.group.service.label",
+                    "config.group.audio.label",
+                    "config.group.security.label",
                     "subnav.security.auth",
                     "subnav.security.deploy",
                     "subnav.api.diagnostics",
@@ -1048,7 +1050,7 @@ def scan_admin_catalog_references(root: Path = PACKAGE_ROOT) -> I18nScanReport:
 
 
 def test_zh_and_en_catalogs_have_identical_keys_and_placeholders() -> None:
-    expected_counts = {"common": 15, "studio": 192, "admin": 359}
+    expected_counts = {"common": 15, "studio": 192, "admin": 375}
     for domain, expected in expected_counts.items():
         zh_domain = _domain_catalog(domain, "zh-cn")
         en_domain = _domain_catalog(domain, "en")
@@ -1112,11 +1114,11 @@ def test_admin_catalog_keys_are_all_referenced_by_admin_production_sources() -> 
         if key.startswith(("config.field.", "config.group.", "config.profile."))
     }
     assert metadata_keys == text_config_metadata_keys | REMAINING_ADMIN_METADATA_KEYS
-    assert len(REMAINING_ADMIN_METADATA_KEYS) == 146
+    assert len(REMAINING_ADMIN_METADATA_KEYS) == 147
     assert text_config_metadata_keys <= report.referenced
     assert REMAINING_ADMIN_METADATA_KEYS <= report.referenced
     assert not report.errors, "\n".join(report.errors)
-    assert len(admin_keys) == 359
+    assert len(admin_keys) == 375
     assert admin_keys <= report.referenced
     assert report.referenced - admin_keys == {"top.api", "top.language", "language.zh", "language.en"}
 

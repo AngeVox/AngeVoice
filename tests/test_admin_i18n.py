@@ -14,12 +14,10 @@ ADMIN_EN_MESSAGES = ROOT / "src" / "kokoro_tts" / "static" / "locale" / "admin" 
 
 FINAL_METADATA_COPY_FIXUPS = {
     "config.field.moss_segment_length.help": (
-        "The default is 120, trading a little throughput for more stable mixed Chinese-English "
-        "and long-text output. When more VRAM is available, you can switch to the long narration profile."
+        "Default: 120 characters. Shorter segments can help with long or mixed-language text."
     ),
     "config.field.moss_realtime_streaming_decode.help": (
-        "Enabled by default to preserve the official MOSS frame-by-frame streaming experience. "
-        "You can disable it in Admin if a specific device exhibits boundary noise or VRAM pressure."
+        "Try turning this off if you hear gaps or noise, or run low on GPU memory."
     ),
     "config.field.moss_process_isolation_enabled.help": (
         "Keeping this enabled is recommended. If a timeout or low-level hang occurs, the isolated worker "
@@ -149,6 +147,7 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.browser_allowed_origins.label
     config.field.browser_allowed_origins.help
     config.field.trust_proxy_headers.label
+    config.field.trust_proxy_headers.help
     config.field.public_status_endpoints.label
     config.field.model_source.label
     config.field.model_source.choice.auto
@@ -342,7 +341,7 @@ def test_b2a_template_localizes_only_authorized_static_action_nodes() -> None:
         assert node, node_id
         assert f'data-i18n="{key}"' in node.group(0), node_id
 
-    studio_link = re.search(r'<a\s+class="ghost-button small"\s+href="/"\s+data-i18n="([^"]+)">前往 Studio</a>', html)
+    studio_link = re.search(r'<a\s+class="ghost-button small"\s+href="/"\s+data-i18n="([^"]+)">前往语音工作台</a>', html)
     assert studio_link
     assert studio_link.group(1) == "action.open_studio"
 
@@ -360,7 +359,7 @@ def test_b2a_template_localizes_only_authorized_static_action_nodes() -> None:
         assert node, node_id
         assert "data-i18n" not in node.group(0), node_id
 
-    dictionary_heading = re.search(r'<h2\s+data-i18n="([^"]+)">文本与词典</h2>', html)
+    dictionary_heading = re.search(r'<h2\s+data-i18n="([^"]+)">文本读法</h2>', html)
     assert dictionary_heading
     assert dictionary_heading.group(1) == "section.dictionary.title"
 
@@ -499,6 +498,7 @@ def test_b1b2_locale_listener_rerenders_only_safe_cached_regions() -> None:
     source = ADMIN_JS.read_text(encoding="utf-8")
     body = _locale_listener_body(source)
     assert re.findall(r"\b(render[A-Za-z]+)\s*\(", body) == [
+        "renderConfigFeedback",
         "renderRefreshState",
         "renderRefreshState",
         "renderAdminSubnav",
@@ -614,7 +614,7 @@ def test_b3c_credentials_use_semantic_feedback_state_and_static_i18n_contracts()
     }.items():
         node = re.search(rf"<[^>]+\bid=\"{node_id}\"[^>]*>", html)
         assert node and f'data-i18n{"-placeholder" if "input" in node_id else ""}="{key}"' in node.group(0)
-    for value in ("<code>admin</code>", "<code>admin123</code>", "PBKDF2"):
+    for value in ("<code>admin</code>", "<code>admin123</code>"):
         assert value in html
 
     feedback = source[source.index("function renderCredentialFeedback") : source.index("function toggleCredentialConfirmation")]
@@ -698,6 +698,7 @@ def test_b3a_update_lifecycle_uses_raw_cached_data_and_static_translation_keys()
 
     assert "if (lastUpdateData) renderUpdate(lastUpdateData);" in listener
     assert re.findall(r"\b(render[A-Za-z]+)\s*\(", listener) == [
+        "renderConfigFeedback",
         "renderRefreshState",
         "renderRefreshState",
         "renderAdminSubnav",
@@ -837,7 +838,7 @@ def test_remaining_metadata_overlay_uses_exact_static_keys_and_scopes() -> None:
         : source.index("function renderConfigForms(")
     ]
     references = re.findall(r"\bt\('([^']+)'\)", copy_source)
-    assert len(references) == len(set(references)) == 146
+    assert len(references) == len(set(references)) == 147
     assert set(references) == REMAINING_ADMIN_METADATA_KEYS
     assert not re.search(r"\bt\s*\(\s*(?:`|[A-Za-z_$])", overlay)
 
@@ -1026,8 +1027,8 @@ def test_text_config_metadata_overlay_is_finite_nonmutating_and_value_preserving
 
 def test_b1a_keeps_technical_identifiers_as_template_literals() -> None:
     html = ADMIN_HTML.read_text(encoding="utf-8")
-    for value in ("AngeVoice Studio", ">Studio<", "PBKDF2"):
-        assert value in html
+    assert 'aria-label="AngeVoice Studio"' in html
+    assert 'data-i18n="admin.top.studio"' in html
 
 
 def test_final_metadata_controls_are_contained_by_their_grid_cells() -> None:

@@ -516,44 +516,40 @@ extra_hosts = [
     "      - \"host.docker.internal:host-gateway\"\n",
 ]
 
-service_start = None
-
-for i, line in enumerate(lines):
-    if re.match(r"^  [A-Za-z0-9_.-]+:\s*$", line):
-        block = "".join(lines[i:i + 140])
-        if (
-            "xiaozhi-esp32-server" in block
-            or "/opt/xiaozhi-esp32-server" in block
-            or "SenseVoiceSmall" in block
-        ):
-            service_start = i
-            break
-
-if service_start is None:
+services_start = next((i for i, line in enumerate(lines) if re.match(r"^services:\s*(?:#.*)?$", line)), None)
+if services_start is None:
+    raise SystemExit("小智 Compose 文件缺少 services")
+services_end = next((i for i in range(services_start + 1, len(lines)) if re.match(r"^\w[\w.-]*:", lines[i])), len(lines))
+starts = [i for i in range(services_start + 1, services_end) if re.match(r"^  [\w.-]+:\s*(?:#.*)?$", lines[i])]
+blocks = list(zip(starts, starts[1:] + [services_end]))
+selection = next((block for block in blocks if lines[block[0]].split(":", 1)[0].strip() == "xiaozhi-esp32-server"), None)
+if selection is None:
+    selection = next((block for block in blocks if "/opt/xiaozhi-esp32-server" in "".join(lines[block[0]:block[1]])), None)
+if selection is None:
     raise SystemExit(
         "无法定位小智 server 服务，请手动参考 xiaozhi/examples/docker-compose.patch.example.yml"
     )
 
-service_end = len(lines)
-
-for j in range(service_start + 1, len(lines)):
-    if re.match(r"^  [A-Za-z0-9_.-]+:\s*$", lines[j]):
-        service_end = j
-        break
+service_start, service_end = selection
 
 service_text = "".join(lines[service_start:service_end])
 
-if "host.docker.internal:host-gateway" not in service_text:
-    insert_at = service_start + 1
-    for j in range(service_start + 1, service_end):
-        if re.match(
-            r"^    (container_name|image|build|restart|networks|ports|volumes|environment|depends_on|security_opt):",
-            lines[j],
-        ):
-            insert_at = j
-            break
-    lines[insert_at:insert_at] = extra_hosts
-    service_end += len(extra_hosts)
+if "host.docker.internal" not in service_text:
+    host_line = next((j for j in range(service_start + 1, service_end) if lines[j].startswith("    extra_hosts:")), None)
+    if host_line is None:
+        lines[service_start + 1:service_start + 1] = extra_hosts
+        service_end += len(extra_hosts)
+    else:
+        value = lines[host_line].split(":", 1)[1].split("#", 1)[0].strip()
+        if value in {"[]", "{}"}:
+            lines[host_line] = extra_hosts[0]
+        elif value:
+            raise SystemExit("请将小智服务的 extra_hosts 改为多行格式后重试")
+        next_entry = next((line.strip() for line in lines[host_line + 1:service_end]
+                           if line.startswith("      ") and line.strip() and not line.strip().startswith("#")), "")
+        host_entry = extra_hosts[1] if not next_entry or next_entry.startswith("-") or value else "      host.docker.internal: host-gateway\n"
+        lines.insert(host_line + 1, host_entry)
+        service_end += 1
 
 service_text = "".join(lines[service_start:service_end])
 
@@ -953,7 +949,6 @@ recreate_xiaozhi_server() {
   local compose_bin="$1"
   local compose_file="$2"
   local networks_file=""
-  local recreated="false"
 
   if [[ -z "$compose_bin" ]]; then
     warn "未找到 docker compose / docker-compose，无法自动重建容器。请手动执行: docker compose -f $compose_file up -d --no-deps --force-recreate xiaozhi-esp32-server"
@@ -967,30 +962,15 @@ recreate_xiaozhi_server() {
   log "仅重建小智 server 容器，使用 --no-deps，不会重建 db/redis，也不会删除 mysql/data、redis、uploadfile、models 等持久化数据"
   log "会保留并重连已有小智容器网络，避免 manager-api/db/redis 容器名解析失败"
 
-  if $compose_bin -f "$compose_file" up -d --no-deps --force-recreate xiaozhi-esp32-server; then
-    log "小智 server 容器已通过 compose --no-deps force-recreate 重建"
-    recreated="true"
-  else
-    warn "compose force-recreate 失败，尝试只删除并重建 xiaozhi-esp32-server 容器"
-
-    if docker ps -a --format '{{.Names}}' | grep -qx 'xiaozhi-esp32-server'; then
-      docker stop xiaozhi-esp32-server >/dev/null 2>&1 || true
-      docker rm xiaozhi-esp32-server >/dev/null 2>&1 || true
-    fi
-
-    if $compose_bin -f "$compose_file" up -d --no-deps xiaozhi-esp32-server; then
-      log "小智 server 容器已删除旧容器并重新创建"
-      recreated="true"
-    else
-      warn "自动重建失败，请手动检查 compose 文件并执行: docker compose -f $compose_file up -d --no-deps --force-recreate xiaozhi-esp32-server"
-    fi
+  if ! $compose_bin -f "$compose_file" up -d --no-deps --force-recreate xiaozhi-esp32-server; then
+    warn "自动重建失败，请检查 Compose 配置和容器状态后重试: docker compose -f $compose_file up -d --no-deps --force-recreate xiaozhi-esp32-server"
+    rm -f "$networks_file"
+    return 1
   fi
 
-  if [[ "$recreated" == "true" ]]; then
-    reconnect_xiaozhi_server_networks "$networks_file"
-    show_xiaozhi_server_networks
-  fi
-
+  log "小智 server 容器已通过 compose --no-deps force-recreate 重建"
+  reconnect_xiaozhi_server_networks "$networks_file"
+  show_xiaozhi_server_networks
   rm -f "$networks_file"
   return 0
 }

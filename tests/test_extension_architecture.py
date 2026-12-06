@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import base64
 import ast
+import asyncio
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock
+from zipfile import ZipFile
 
 import pytest
 from fastapi import HTTPException
@@ -47,6 +53,279 @@ def test_voice_profile_service_is_single_owner_for_profile_adapter(tmp_path):
         assert Path(request.condition.prompt_audio_path).as_posix().endswith("/voice_a/reference.wav")
     finally:
         manager.stop_idle_timer()
+
+
+@pytest.mark.parametrize("model_id", ["moss", "moss-nano-cpu", "zipvoice"])
+def test_reference_transcript_is_consumed_only_by_models_that_use_it(tmp_path, model_id):
+    app = create_app(config=_cfg(tmp_path))
+    state = app.state.angevoice
+    common = {
+        "text": "合成正文。",
+        "model_id": model_id,
+        "voice": "",
+        "speed": 1.0,
+        "prompt_audio_path": str(tmp_path / "reference.wav"),
+        "prompt_audio_id": "fixture-audio",
+        "prompt_text": "录音原文。",
+    }
+    with TestClient(app):
+        requests = (
+            state.synthesis.build_request(**common, response_format="wav"),
+            state.streaming.build_request(**common, audio_format="pcm_s16le", binary=False),
+        )
+        for request in requests:
+            assert request.condition.kind is VoiceConditionKind.UPLOADED_REFERENCE
+            assert request.condition.prompt_audio_path == common["prompt_audio_path"]
+            assert request.condition.prompt_text == ("录音原文。" if model_id == "zipvoice" else "")
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "fields", "container", "expected_model", "expected_voice"),
+    [
+        ("POST", "/api/tts", {"model": "moss"}, "json", "moss", "Xiaoyu"),
+        ("POST", "/api/tts", {"model": "moss", "voice": "", "speaker": "Junhao"}, "json", "moss", "Junhao"),
+        ("POST", "/api/tts", {"model": "moss"}, "form", "moss", "Xiaoyu"),
+        ("POST", "/api/tts", {"model": "moss", "speaker": "Junhao"}, "form", "moss", "Junhao"),
+        ("POST", "/v1/audio/speech", {"model": "moss-nano-cpu"}, "json", "moss", "Xiaoyu"),
+        ("POST", "/v1/audio/speech", {}, "json", "kokoro", "configured_kokoro"),
+        ("GET", "/api/tts", {"model": "moss", "voice": " "}, "params", "moss", "Xiaoyu"),
+        ("GET", "/api/tts", {}, "params", "moss", "Xiaoyu"),
+    ],
+)
+def test_http_default_voice_tracks_selected_model(tmp_path, monkeypatch, method, path, fields, container,
+                                                  expected_model, expected_voice):
+    cfg = _cfg(tmp_path)
+    cfg.default_model = "moss"
+    cfg.moss_default_voice = "Xiaoyu"
+    cfg.default_voice = "configured_kokoro"
+    app = create_app(config=cfg)
+    state = app.state.angevoice
+
+    async def respond(request):
+        assert request.model_id == expected_model
+        assert request.voice == request.condition.voice_id == expected_voice
+        return b"fixture audio", "audio/wav"
+
+    monkeypatch.setattr(state.synthesis, "response_threaded", respond)
+    payload = {"text": "试读。", "response_encoding": "base64", **fields}
+    with TestClient(app) as client:
+        args = {container: payload} if container != "form" else {"files": {key: (None, value) for key, value in payload.items()}}
+        response = client.request(method, path, **args)
+    assert response.status_code == 200, response.text
+    assert response.json()["voice"] == expected_voice
+
+
+def test_batch_uses_each_items_model_for_omitted_voice(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.batch_enabled = True
+    cfg.moss_default_voice = "Xiaoyu"
+    app = create_app(config=cfg)
+    state = app.state.angevoice
+
+    async def respond(request):
+        return request.voice.encode(), "audio/wav"
+
+    monkeypatch.setattr(state.synthesis, "response_threaded", respond)
+    with TestClient(app) as client:
+        response = client.post("/v1/audio/batch", json={"items": [
+            {"text": "试读。", "model": "kokoro"},
+            {"text": "试读。", "model": "moss"},
+            {"text": "试读。", "model": "moss", "voice": "Junhao"},
+            {"text": "试读。", "model": "zipvoice"},
+        ]})
+    assert response.status_code == 200, response.text
+    with ZipFile(BytesIO(response.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert [item["status"] for item in manifest] == ["ok", "ok", "ok", "error"]
+        assert [archive.read(item["filename"]) for item in manifest[:3]] == [b"zm_010", b"Xiaoyu", b"Junhao"]
+        assert "参考音频" in manifest[3]["error"]
+
+
+@pytest.mark.parametrize("batch_model", [None, "current", "default"])
+def test_batch_default_model_is_fixed_before_any_item_changes_current_model(tmp_path, monkeypatch, batch_model):
+    cfg = _cfg(tmp_path)
+    cfg.batch_enabled = True
+    cfg.batch_concurrency = 1
+    app = create_app(config=cfg)
+    state = app.state.angevoice
+
+    async def respond(request):
+        state.model_manager.switch_model(request.model_id, load=False)
+        return request.model_id.encode(), "audio/wav"
+
+    monkeypatch.setattr(state.synthesis, "response_threaded", respond)
+    with TestClient(app) as client:
+        response = client.post("/v1/audio/batch", json={"model": batch_model, "items": [
+            {"text": "试读第一条。", "model": "moss"},
+            {"text": "试读第二条。"},
+            {"text": "试读第三条。", "model": "current"},
+            {"text": "试读第四条。", "model": "unknown"},
+        ]})
+    assert response.status_code == 200, response.text
+    with ZipFile(BytesIO(response.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert [item["status"] for item in manifest] == ["ok", "ok", "ok", "error"]
+        assert [archive.read(item["filename"]) for item in manifest[:3]] == [b"moss", b"kokoro", b"kokoro"]
+
+
+def test_batch_waits_for_the_previous_model_but_allows_same_model_concurrency(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.batch_enabled = True
+    cfg.batch_concurrency = 3
+    cfg.max_concurrent_requests = 3
+    app = create_app(config=cfg)
+    state = app.state.angevoice
+    active = []
+    overlap = []
+
+    async def respond(request):
+        if active and request.runtime_model_id != active[0]:
+            raise HTTPException(409, "The other model is busy")
+        active.append(request.runtime_model_id)
+        overlap.append(len(active))
+        try:
+            await asyncio.sleep(0)
+            return request.model_id.encode(), "audio/wav"
+        finally:
+            active.remove(request.runtime_model_id)
+
+    monkeypatch.setattr(state.synthesis, "response_threaded", respond)
+    with TestClient(app) as client:
+        response = client.post("/v1/audio/batch", json={"items": [
+            {"text": "试读第一条。", "model": "moss"},
+            {"text": "试读第二条。", "model": "moss"},
+            {"text": "试读第三条。", "model": "kokoro"},
+            {"text": "试读第四条。", "model": "moss-nano-cpu"},
+        ]})
+    assert response.status_code == 200, response.text
+    with ZipFile(BytesIO(response.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert [item["status"] for item in manifest] == ["ok", "ok", "ok", "ok"]
+        assert [archive.read(item["filename"]) for item in manifest] == [b"moss", b"moss", b"kokoro", b"moss"]
+    assert max(overlap) == 2
+
+
+@pytest.mark.parametrize("scope", ["batch", "batch-hidden", "item"])
+def test_batch_cancellation_keeps_completed_audio_and_respects_scope(tmp_path, monkeypatch, scope):
+    cfg = _cfg(tmp_path)
+    cfg.batch_enabled = True
+    cfg.batch_concurrency = 3
+    cfg.max_concurrent_requests = 1
+    cfg.queue_status_enabled = scope != "batch-hidden"
+    app = create_app(config=cfg)
+    state = app.state.angevoice
+    active = threading.Event()
+    release = threading.Event()
+    inference = []
+    client_id = "batch-cancel-regression"
+
+    def respond(request):
+        inference.append(request.request_id)
+        if request.request_id.endswith("-002"):
+            active.set()
+            assert release.wait(timeout=10)
+        return request.request_id.encode(), "audio/wav"
+
+    monkeypatch.setattr(state.synthesis, "response_bytes", respond)
+    stop_path = "/v1/audio/requests/{}/cancel"
+    items = [{"text": f"第{index}条。"} for index in range(1, 5)]
+    items[-1]["model"] = "moss"
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/v1/audio/batch", json={"items": items}, headers={"X-Client-Request-ID": client_id})
+        try:
+            assert active.wait(timeout=10)
+            duplicate = client.post("/v1/audio/batch", json={"items": items[:1]}, headers={"X-Client-Request-ID": client_id})
+            assert duplicate.status_code == 409, duplicate.text
+            target = f"{client_id}-002" if scope == "item" else client_id
+            cancelled = client.post(stop_path.format(target))
+            assert cancelled.json()["status"] == "cancelling"
+        finally:
+            release.set()
+        response = pending.result(timeout=10)
+        assert response.status_code == 200, response.text
+        expected = ["ok", "cancelled", "ok", "ok"] if scope == "item" else ["ok", "cancelled", "cancelled", "cancelled"]
+        with ZipFile(BytesIO(response.content)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            assert [item["status"] for item in manifest] == expected
+            assert archive.namelist() == [item["filename"] for item in manifest if item["status"] == "ok"] + ["manifest.json"]
+        assert response.headers["x-request-id"] == client_id
+        assert inference == [f"{client_id}-{index:03d}" for index in range(1, 5 if scope == "item" else 3)]
+        assert not state.is_cancelled(target)
+        if cfg.queue_status_enabled:
+            assert state.request_info(client_id)["status"] == ("done" if scope == "item" else "cancelled")
+            assert client.post(stop_path.format(target)).json()["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("transport", ["json", "multipart", "query", "openai", "batch", "ws"])
+def test_synthesis_transports_reject_disabled_legacy_moss_provider(tmp_path, monkeypatch, transport):
+    app = create_app(config=_cfg(tmp_path))
+    state = app.state.angevoice
+    get_engine = MagicMock(side_effect=HTTPException(409, "unexpected engine acquisition"))
+    payload = {"text": "试读。", "model": "moss-nano-cuda"}
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(state.model_manager, "get_engine", get_engine)
+        if transport == "ws":
+            with client.websocket_connect("/ws/v1/tts") as socket:
+                socket.send_json(payload)
+                frame = socket.receive_json()
+            assert frame["type"] == "error"
+            assert frame["message"] == "MOSS CUDA provider is disabled"
+        elif transport == "batch":
+            response = client.post("/v1/audio/batch", json={"items": [payload]})
+            assert response.status_code == 200
+            with ZipFile(BytesIO(response.content)) as archive:
+                item = json.loads(archive.read("manifest.json"))[0]
+            assert item["error"] == "MOSS CUDA provider is disabled"
+        else:
+            if transport == "query":
+                response = client.get("/api/tts", params=payload)
+            elif transport == "multipart":
+                response = client.post("/api/tts", files={key: (None, value) for key, value in payload.items()})
+            else:
+                path = "/v1/audio/speech" if transport == "openai" else "/api/tts"
+                response = client.post(path, json=payload)
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"] == "MOSS CUDA provider is disabled"
+        get_engine.assert_not_called()
+
+
+def test_moss_provider_alias_controls_inference_and_cache(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.enabled_models = ["moss-nano-cpu", "moss-nano-cuda"]
+    cfg.default_model = "moss-nano-cuda"
+    cfg.moss_cuda_enabled = True
+    cfg.moss_execution_provider = "cuda"
+    cfg.cache_enabled = True
+    manager = EngineManager(cfg)
+    state = ServiceState(cfg, model_manager=manager)
+    providers = []
+
+    def create_engine(model_id, *, provider_hint):
+        assert model_id == "moss"
+        providers.append(provider_hint)
+        engine = MagicMock(is_loaded=True, is_healthy=True, requested_provider=provider_hint)
+        engine.synthesize.return_value = provider_hint.encode()
+        engine.metadata.return_value = {"actual_provider": provider_hint}
+        return engine
+
+    monkeypatch.setattr(manager, "_create_engine", create_engine)
+    common = dict(text="同一段文本。", voice="Junhao", speed=1, response_format="wav")
+    try:
+        for model, audio, cache_hit in [
+            ("moss-nano-cpu", b"cpu", False),
+            ("moss", b"cuda", False),
+            ("moss-nano-cpu", b"cpu", True),
+            ("moss-nano-cuda", b"cuda", False),
+        ]:
+            request = state.synthesis.build_request(**common, model_id=model)
+            result = state.synthesis.response_result(request)
+            assert result.model_id == "moss"
+            assert result.audio_bytes == audio
+            assert result.metadata["cache_hit"] is cache_hit
+        assert providers == ["cpu", "cuda"]
+    finally:
+        manager.close_all()
 
 
 def test_dynamic_parameter_schema_accepts_generic_and_legacy_controls(tmp_path):

@@ -10,14 +10,14 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from fastapi import HTTPException
 
 from .config import TTSConfig
 from .config_ids import moss_voice_catalog
 from .engines import EngineRegistry, EngineSpec
-from .engines.base import EngineAdapter
+from .engines.base import EngineAdapter, ModelResolution
 from .zipvoice.runtime_common import upstream_path as zipvoice_upstream_path
 
 logger = logging.getLogger(__name__)
@@ -310,6 +310,25 @@ class EngineManager:
     def normalize_model_id(self, model_id: str | None) -> str:
         return self.resolve_model_id(model_id).canonical_id
 
+    def resolve_batch_model_ids(self, model_ids: Iterable[str | None]) -> list[str]:
+        """Use one snapshot of the current model for all items in a batch."""
+        default_id = self.resolve_model_id(None).runtime_id
+        return [self.registry.resolve(model_id, default_id=default_id).runtime_id for model_id in model_ids]
+
+    def resolve_enabled_model(self, model_id: str | None) -> ModelResolution:
+        """Validate the model and provider selection without loading an engine."""
+        resolution = self.resolve_model_id(model_id)
+        self._ensure_resolution_enabled(resolution)
+        return resolution
+
+    def default_voice_for(self, model_id: str) -> str:
+        """Return the configured preset for a canonical model ID without loading it."""
+        if model_id == "moss":
+            return self.cfg.moss_default_voice
+        if model_id == "zipvoice":
+            return ""
+        return self.cfg.default_voice
+
     def list_specs(self) -> list[EngineSpec]:
         """仅返回适合公共 UI/目录 API 的产品级模型。"""
         return self.registry.list_specs(self.cfg)
@@ -409,16 +428,15 @@ class EngineManager:
 
     @contextmanager
     def borrow(self, model_id: str | None = None) -> Iterator[EngineAdapter]:
-        resolution = self.resolve_model_id(model_id)
+        resolution = self.resolve_enabled_model(model_id)
         target_id = resolution.canonical_id
-        self._ensure_resolution_enabled(resolution)
         # 保持 switch/load/active-count 注册原子性。switch_model 和
         # get_engine 可能重入上方的 RLock。
         with self._lock:
             self._ensure_open()
             self._touch_model(target_id)
             if target_id != self._current_model_id and self.cfg.model_unload_on_switch:
-                self.switch_model(model_id or target_id, unload_previous=True, load=True)
+                self.switch_model(resolution.runtime_id, unload_previous=True, load=True)
             engine = self.get_engine(target_id, load=True, provider_hint=resolution.provider_hint)
             if getattr(engine, "is_healthy", True) is False:
                 logger.info("模型 %s 状态异常，丢弃旧实例并创建干净的新实例", target_id)
@@ -465,10 +483,9 @@ class EngineManager:
                 raise HTTPException(status_code=503, detail=f"Model {model_id} could not be released; cannot wake {target_id} yet")
 
     def get_engine(self, model_id: str | None = None, *, load: bool = True, provider_hint: str | None = None):
-        resolution = self.resolve_model_id(model_id)
+        resolution = self.resolve_enabled_model(model_id)
         target_id = resolution.canonical_id
-        effective_provider_hint = provider_hint or resolution.provider_hint
-        self._ensure_resolution_enabled(resolution)
+        effective_provider_hint = self._provider_hint_for_engine(resolution, provider_hint, load)
         with self._lock:
             self._ensure_open()
             engine = self._engines.get(target_id)
@@ -496,6 +513,12 @@ class EngineManager:
             if load and not bool(getattr(engine, "is_loaded", False)):
                 self._load_engine(target_id, engine)
             return engine
+
+    def _provider_hint_for_engine(self, resolution: ModelResolution, provider_hint: str | None, load: bool) -> str | None:
+        explicit_hint = provider_hint or resolution.provider_hint
+        if resolution.canonical_id == "moss" and load and not explicit_hint:
+            return self.registry.provider_policy.requested_provider(resolution.canonical_id, self.cfg, self.cfg.enabled_models)
+        return explicit_hint
 
     @staticmethod
     def _needs_provider_replacement(target_id, engine, provider_hint) -> bool:
@@ -739,14 +762,12 @@ class EngineManager:
 
     def _static_capabilities(self, spec: EngineSpec) -> dict[str, Any]:
         capabilities = self.registry.capabilities_for(spec, self.cfg).as_dict()
+        if spec.id in {"kokoro", "moss", "zipvoice"}:
+            capabilities["default_voice"] = self.default_voice_for(spec.id)
         if spec.id == "kokoro":
-            capabilities["default_voice"] = self.cfg.default_voice
             capabilities["voices"] = self.cfg.get_voices()
         if spec.id == "moss":
-            capabilities["default_voice"] = self.cfg.moss_default_voice
             capabilities["voices"] = moss_voice_catalog(self.cfg.moss_default_voice)
-        if spec.id == "zipvoice":
-            capabilities["default_voice"] = ""
         return capabilities
 
     def _engine_metadata(self, engine) -> dict[str, Any]:

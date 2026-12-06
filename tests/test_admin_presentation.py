@@ -151,7 +151,7 @@ def test_formatters_cover_boundaries_and_provider_variants() -> None:
         console.log(JSON.stringify({{
           bytes: [0, -1, NaN, 1, 1023, 1024, 1048576, 1073741824].map(p.formatBytes),
           toMiB: [p.bytesToMiB(0), p.bytesToMiB(-1), p.bytesToMiB(NaN), p.bytesToMiB(1572864)],
-          toBytes: [p.miBToBytes(0), p.miBToBytes(-1), p.miBToBytes(1.5), String(p.miBToBytes(NaN))],
+          toBytes: [p.miBToBytes(0), p.miBToBytes(-1), p.miBToBytes(1.5), String(p.miBToBytes(NaN)), String(p.miBToBytes(''))],
           byteFields: [
             p.isByteConfigField({{ type: 'int', key: 'cache_bytes' }}),
             p.isByteConfigField({{ type: 'int', key: 'max_bytes_limit' }}),
@@ -169,7 +169,7 @@ def test_formatters_cover_boundaries_and_provider_variants() -> None:
     )
     assert result["bytes"] == ["0 B", "0 B", "0 B", "1 B", "1023 B", "1.0 KB", "1.0 MB", "1.0 GB"]
     assert result["toMiB"] == [0, 0, 0, 1.5]
-    assert result["toBytes"] == [0, -1048576, 1572864, "NaN"]
+    assert result["toBytes"] == [0, -1048576, 1572864, "NaN", "NaN"]
     assert result["byteFields"] == [True, True, False]
     assert result["providers"] == ["CUDA", "CUDA", "CPU ONNX INT8", "CPU · FALLBACK CPU", "custom"]
 
@@ -220,7 +220,8 @@ def test_config_profiles_security_quality_and_requests_are_pure_and_safe() -> No
         const payload = {{
           values: {{ enabled: true, choice: 'b', count: 3, ratio: 0.5, text: attack, cache_max_bytes: 67108864, advanced: attack, text_mode: 'legacy' }},
           schema: {{
-            groups: [{{ key: 'first', label: attack }}, {{ key: 'second', label: 'Second' }}, {{ key: 'text', label: 'Text' }}],
+            groups: [{{ key: 'first', label: attack }}, {{ key: 'second', label: 'Second' }}, {{ key: 'text', label: 'Text' }},
+              {{ key: 'service', label: 'Service' }}, {{ key: 'audio', label: 'Audio' }}, {{ key: 'security', label: 'Security' }}],
             fields: [
               {{ key: 'enabled', group: 'first', type: 'bool', label: attack, help: attack }},
               {{ key: 'choice', group: 'first', type: 'choice', label: 'Choice', choices: [{{ value: 'a', label: attack }}, {{ value: 'b', label: 'B' }}] }},
@@ -228,6 +229,12 @@ def test_config_profiles_security_quality_and_requests_are_pure_and_safe() -> No
               {{ key: 'ratio', group: 'first', type: 'float', label: 'Ratio', min: 0, max: 1, step: 0.1, rebuild_moss: true }},
               {{ key: 'text', group: 'first', type: 'string', label: 'Text' }},
               {{ key: 'cache_max_bytes', group: 'first', type: 'int', label: 'Bytes', min: 1048576, max: 134217728 }},
+              {{ key: 'output_max_files', group: 'service', type: 'int', label: 'Output' }},
+              {{ key: 'ffmpeg_enabled', group: 'audio', type: 'bool', label: 'Formats' }},
+              {{ key: 'rate_limit_qps', group: 'security', type: 'int', label: 'Rate' }},
+              {{ key: 'model_source', group: 'security', type: 'string', label: 'Source' }},
+              {{ key: 'public_status_endpoints', group: 'security', type: 'bool', label: 'Public' }},
+              {{ key: 'browser_allowed_origins', group: 'security', type: 'string', label: attack, default: attack }},
               {{ key: 'advanced', group: 'first', type: 'string', label: attack, advanced: true }},
               {{ key: 'text_mode', group: 'text', type: 'choice', label: attack, choices: [{{ value: 'legacy', label: attack }}] }},
             ],
@@ -253,12 +260,14 @@ def test_config_profiles_security_quality_and_requests_are_pure_and_safe() -> No
           chars: index, elapsed_seconds: index, updated_at: index,
         }})) }}, copy);
         const combined = [config.tabsHtml, config.standardHtml, config.advancedHtml, config.textHtml,
+          ...Object.values(config.sections).flatMap(section => [section.standardHtml, section.advancedHtml]),
           profiles.tuningHtml, profiles.deployHtml, security.summaryHtml, quality.vram, quality.audio, requests].join('');
         console.log(JSON.stringify({{
           activeGroup: config.activeGroup, hasAdvanced: config.hasAdvanced,
           configFrozen: Object.isFrozen(config), profilesFrozen: Object.isFrozen(profiles), securityFrozen: Object.isFrozen(security),
           unchanged: before === JSON.stringify(payload), unsafeTags: /<(img|script)\b/i.test(combined),
           standard: config.standardHtml, advanced: config.advancedHtml, text: config.textHtml,
+          tabs: config.tabsHtml, sections: config.sections,
           tuning: profiles.tuningHtml, deploy: profiles.deployHtml, security, quality,
           requestCount: (requests.match(/request-item/g) || []).length,
           firstRequest: requests.indexOf('m7') < requests.indexOf('m6'), emptyRequests: p.requestsHtml({{ active_requests: [] }}, copy),
@@ -267,6 +276,19 @@ def test_config_profiles_security_quality_and_requests_are_pure_and_safe() -> No
     )
     assert result["activeGroup"] == "first"
     assert result["hasAdvanced"] is True
+    sections = result["sections"]
+    for group in ("text", "service", "audio", "security"):
+        assert f'data-config-group="{group}"' not in result["tabs"]
+    assert 'aria-pressed="true" data-config-group="first"' in result["tabs"]
+    assert 'data-config-field="output_max_files"' in sections["service"]["standardHtml"]
+    assert 'data-config-field="model_source"' in sections["service"]["standardHtml"]
+    assert 'data-config-field="ffmpeg_enabled"' in sections["audio"]["standardHtml"]
+    assert 'data-config-field="rate_limit_qps"' in sections["security"]["advancedHtml"]
+    web_access = sections["security"]["standardHtml"]
+    assert web_access.index('data-config-field="browser_allowed_origins"') < web_access.index(
+        'data-config-field="public_status_endpoints"'
+    )
+    assert 'data-config-field="model_source"' not in web_access
     assert result["configFrozen"] is result["profilesFrozen"] is result["securityFrozen"] is True
     assert result["unchanged"] is True
     assert result["unsafeTags"] is False

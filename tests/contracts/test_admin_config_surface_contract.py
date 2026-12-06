@@ -101,7 +101,12 @@ def test_schema_payload_matches_checked_in_81_field_snapshot(tmp_path) -> None:
     assert current["fields"][-1]["env"] == "KOKORO_BROWSER_ALLOWED_ORIGINS"
     assert current["fields"][-1]["restart"] is False
     current["fields"] = current["fields"][:-1]
-    assert current == SNAPSHOT["schema"]
+    expected_fields = [field.copy() for field in SNAPSHOT["schema"]["fields"]]
+    prompt_limit_index = SNAPSHOT["field_order"].index("zipvoice_prompt_audio_max_seconds")
+    expected_fields[prompt_limit_index]["help"] = (
+        "超过此时长的参考录音会被拒绝。想缩短合成等待，可使用少于 3 秒的单人录音。"
+    )
+    assert current == {**SNAPSHOT["schema"], "fields": expected_fields}
     assert SNAPSHOT["field_count"] == 81
     assert SNAPSHOT["group_order"] == [
         group["key"] for group in SNAPSHOT["schema"]["groups"]

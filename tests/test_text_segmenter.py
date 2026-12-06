@@ -27,6 +27,14 @@ def test_chinese_long_text_uses_punctuation_before_hard_cut():
     assert "这是第一句话。" in segments[0]
 
 
+def test_zipvoice_keeps_the_entire_pinyin_tag_in_one_segment():
+    before = "字" * 39
+    after = "<chang2>是三秒。"
+    assert segment_text_natural(
+        before + after, max_text_length=1000, segment_length=40, preserve_pinyin=True,
+    ) == [before, after]
+
+
 def test_paragraph_boundary_is_preserved_as_flush_point():
     text = "标题\n\n第一段内容比较短。\n\n第二段内容也比较短。"
     segments = segment_text_natural(text, max_text_length=1000, segment_length=80)

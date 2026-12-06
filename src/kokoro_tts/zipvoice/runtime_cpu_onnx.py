@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..audio import normalize_wav_to_pcm16_bytes
 from .assets import ZipVoiceAssetManager
+from .pronunciation import create_tokenizer
 from .runtime_common import generation_metrics, generation_settings, prepare_reference, temporary_output, upstream_path
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ class ZipVoiceOnnxCpuRuntime:
         vocos = Path(getattr(self.cfg, "zipvoice_vocos_dir", asset_status["vocos_dir"]))
         model_config = json.loads((distill / "model.json").read_text(encoding="utf-8"))
         sample_rate = int(model_config["feature"]["sampling_rate"])
-        tokenizer = EmiliaTokenizer(token_file=distill / "tokens.txt")
+        tokenizer = create_tokenizer(EmiliaTokenizer, token_file=distill / "tokens.txt")
         model = OnnxModel(distill / "text_encoder_int8.onnx", distill / "fm_decoder_int8.onnx", num_thread=threads)
         vocoder = get_vocoder(str(vocos))
         vocoder.eval()

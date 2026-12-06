@@ -6,10 +6,22 @@ import re
 
 from fastapi import HTTPException
 
+from .contracts.errors import EngineError
+from .kokoro_assets import KokoroAssetIntegrityError
+from .text.protection import PINYIN_TAG_RE
+
 
 NO_SYNTHESIZABLE_TEXT_CODE = "NO_SYNTHESIZABLE_TEXT"
 NO_SYNTHESIZABLE_TEXT_MESSAGE = "未检测到可合成的中文或英文文本"
 NO_SYNTHESIZABLE_TEXT_HINT = "当前内容包含代码、数字或符号，暂不适合直接语音合成"
+
+
+def model_load_failure_detail(exc: BaseException) -> dict[str, str] | None:
+    if isinstance(exc, KokoroAssetIntegrityError) or (
+        isinstance(exc, EngineError) and exc.code == "engine_load_failed"
+    ):
+        return {"code": "engine_load_failed", "message": "无法启动模型，请检查模型文件和运行状态"}
+    return None
 
 
 def no_synthesizable_text_detail(*, request_id: str = "", reason: str = "") -> dict[str, str]:
@@ -197,14 +209,28 @@ def prepare_text_for_synthesis(value: object, cfg, *, model_id: str = "", field_
     """返回进入模型前的可合成文本；代码/URL/纯符号返回结构化错误。"""
 
     text = validate_tts_text(value, cfg, field_name=field_name)
-    if not _looks_like_convertible_numeric_text(text) and _looks_like_non_natural_text(text):
+    model = str(model_id or "kokoro").strip().lower()
+    allow_pinyin = model == "kokoro" or model.startswith("zipvoice")
+    speech_text = PINYIN_TAG_RE.sub("音", text) if allow_pinyin else text
+    if _looks_like_non_natural_text(speech_text):
         raise_no_synthesizable_text(request_id=request_id, reason=f"{field_name}: non-natural text")
+    if model == "kokoro" and PINYIN_TAG_RE.search(text):
+        from .text.kokoro_pinyin import pinyin_to_kokoro_phones
+
+        try:
+            for match in PINYIN_TAG_RE.finditer(text):
+                pinyin_to_kokoro_phones(match[0][1:-1])
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail={"code": "INVALID_PINYIN_TAG", "message": str(exc)},
+            ) from exc
     from .text.frontend import normalize_for_model
     from .text_segmenter import normalize_text_for_segmentation
 
     cleaned = normalize_text_for_segmentation(text)
-    cleaned = normalize_for_model(cleaned, cfg, model=str(model_id or "kokoro"), field_name=field_name)
+    cleaned = normalize_for_model(cleaned, cfg, model=model, field_name=field_name)
     cleaned = normalize_text_for_segmentation(cleaned)
-    if not cleaned or _looks_like_non_natural_text(cleaned) or not _has_speech_characters(cleaned):
+    speech_text = PINYIN_TAG_RE.sub("音", cleaned) if allow_pinyin else cleaned
+    if _looks_like_non_natural_text(speech_text) or not _has_speech_characters(speech_text):
         raise_no_synthesizable_text(request_id=request_id, reason=f"{field_name}: no tokenizable speech after normalization")
     return cleaned

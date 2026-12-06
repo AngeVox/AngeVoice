@@ -25,7 +25,7 @@ AngeVoice 默认面向本地、内网或可信环境部署。若要公网暴露�
 
 ```bash
 cp docker/angevoice.local.env.example docker/angevoice.local.env
-# 修改本地文件中的管理员用户名和强密码；不得提交版本库或装入公开证据包。
+# 在本机文件中设置管理员用户名和强密码。请将这个文件保存在本机。
 ```
 
 ## API Key
@@ -37,11 +37,11 @@ KOKORO_API_KEY=auto
 ANGEVOICE_API_KEY_FILE=/app/credentials/.angevoice-api-key
 ```
 
-首次启动自动生成随机 API Key；管理员登录后台后可查看/轮换。不得把完整 API Key 放入日志、截图、GitHub Issue、测试报告或公开交付包。
+首次启动会生成随机 API Key。登录管理后台后可查看或更换。在 GitHub 报告问题或分享日志和截图前，请遮住密钥。
 
 ## 浏览器会话与来源
 
-Studio 通过签名的 HttpOnly、SameSite=Lax Cookie 记住 API Key 访问，HTTPS 下使用 Secure。JavaScript 不持久化原始 key；轮换 key 后旧会话失效。浏览器自动 Cookie/Basic 写请求以及 Cookie WebSocket 校验 Origin，并兼顾 Referer/Fetch Metadata。同源请求可用。反代外部来源通过后台「配置 → 运行配置 → 安全访问」的「浏览器允许来源 / 反代外部地址」配置，也可设置 `KOKORO_BROWSER_ALLOWED_ORIGINS`。多个准确的 `scheme://host[:port]` 用英文逗号分隔，不含路径、凭据或通配符。保存后单进程立即生效并持久化；多进程部署需重启全部 worker 同步配置。显式设置后独立于 CORS；留空时兼容原精确 CORS 来源。遇到 `browser_origin_forbidden` 时先核对浏览器来源和反代设置。
+Studio 通过签名的 HttpOnly、SameSite=Lax Cookie 记住 API Key 访问，HTTPS 下使用 Secure。JavaScript 不持久化原始 key；轮换 key 后旧会话失效。浏览器自动 Cookie/Basic 写请求以及 Cookie WebSocket 校验 Origin，并兼顾 Referer/Fetch Metadata。同源请求可用。反代外部来源通过后台「访问与安全 → 网页访问」的「允许的外部访问地址」配置，也可设置 `KOKORO_BROWSER_ALLOWED_ORIGINS`。多个准确的 `scheme://host[:port]` 用英文逗号分隔，不含路径、凭据或通配符。保存后单进程立即生效并持久化；多进程部署需重启全部 worker 同步配置。显式设置后独立于 CORS；留空时兼容原精确 CORS 来源。遇到 `browser_origin_forbidden` 时先核对浏览器来源和反代设置。
 
 普通业务 API 的有效显式 Bearer/token 客户端保持兼容，管理 API 仍使用 Basic。无浏览器线索的旧客户端仍可调用，因此来源检查不是身份验证的替代品，也不能阻止持有凭据的客户端。生产反向代理的受信范围、外部协议和 Host 必须配置正确，不应无条件信任转发头。
 
@@ -62,7 +62,7 @@ CPU、标准 GPU 与 Legacy GPU 兼容画像统一保留：
 /app/logs         日志/诊断资料
 ```
 
-## 诊断与证据脱敏
+## 安全地分享诊断信息
 
 共享诊断资料或提交问题报告前，检查整个目录和归档中的敏感信息；未经脱敏的配置、日志和截图不得公开。至少不得包含：
 

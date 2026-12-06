@@ -102,7 +102,7 @@ def test_engine_parent_paths_keep_prepared_marker_across_live_worker(worker, mod
         parent._runtime = None
         parent._process_isolated = True
         parent._process_client = worker
-        parent._segment_text = lambda text: [text]
+        parent._segment_text = lambda text, **kw: [text]
 
     pid = worker.pid
     for kwargs in ({"text_prepared": True}, {}, {"text_prepared": True}, {"text_prepared": False}):

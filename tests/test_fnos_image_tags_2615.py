@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
+
+import pytest
+
+from kokoro_tts import __version__
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,8 +55,8 @@ def test_current_compose_files_use_v_prefixed_release_image_tags():
         images = validator.extract_image_references(path.read_text(encoding="utf-8"))
         assert images
         assert not validator.validate_images(images), path
-        assert all(":v2.7.1" in image for image in images if "maxblack777/angevoice-" in image)
-        assert all(":2.7.1" not in image for image in images)
+        assert all(image.endswith(f":v{__version__}") for image in images if "maxblack777/angevoice-" in image)
+        assert all(not image.endswith(f":{__version__}") for image in images)
 
 
 def test_validate_script_cli_reports_current_fnos_images():
@@ -61,9 +66,9 @@ def test_validate_script_cli_reports_current_fnos_images():
         capture_output=True,
         check=True,
     )
-    assert "maxblack777/angevoice-cpu:v2.7.1" in result.stdout
-    assert "maxblack777/angevoice-gpu:v2.7.1" in result.stdout
-    assert "maxblack777/angevoice-legacy-gpu:v2.7.1" in result.stdout
+    assert f"maxblack777/angevoice-cpu:v{__version__}" in result.stdout
+    assert f"maxblack777/angevoice-gpu:v{__version__}" in result.stdout
+    assert f"maxblack777/angevoice-legacy-gpu:v{__version__}" in result.stdout
 
 
 def test_validate_script_reads_nested_fpk_app_tgz(tmp_path):
@@ -84,3 +89,46 @@ def test_validate_script_reads_nested_fpk_app_tgz(tmp_path):
 
     text = validator.read_compose_text(fpk)
     assert validator.extract_image_references(text) == ["maxblack777/angevoice-gpu:v2.7.0"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The FPK builder requires Bash and GNU tar")
+def test_sign_mode_rejects_unsigned_output_without_overwriting_existing_package(tmp_path):
+    fnpack = tmp_path / "fnpack"
+    fnpack.write_text(
+        '#!/usr/bin/env bash\n'
+        '[[ "$1" == build ]] || exit 2\n'
+        'exec tar -czf AngeVoice.fpk --files-from /dev/null\n',
+        encoding="utf-8",
+    )
+    fnpack.chmod(0o755)
+    output = tmp_path / "AngeVoice.fpk"
+    original = b"previous package"
+    output.write_bytes(original)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/build_fnos_release.sh"), "--sign", str(output)],
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "META-INF/signature.json" in result.stderr
+    assert output.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The FPK builder requires Bash and GNU tar")
+def test_sign_mode_rejects_release_tag_mismatch_before_building(tmp_path):
+    fnpack = tmp_path / "fnpack"
+    fnpack.write_text("#!/usr/bin/env bash\nexit 77\n", encoding="utf-8")
+    fnpack.chmod(0o755)
+    output = tmp_path / "AngeVoice.fpk"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/build_fnos_release.sh"), "--sign", str(output)],
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GITHUB_REF_NAME": "v0.0.1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "与镜像标签 v0.0.1 不一致" in result.stderr
+    assert not output.exists()

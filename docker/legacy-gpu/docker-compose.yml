@@ -2,7 +2,7 @@ name: angevoice-legacy-gpu
 
 services:
   angevoice-legacy-gpu:
-    image: maxblack777/angevoice-legacy-gpu:v2.7.1
+    image: maxblack777/angevoice-legacy-gpu:v2.7.2
     container_name: angevoice-legacy-gpu
 
     build:

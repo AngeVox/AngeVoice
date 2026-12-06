@@ -7,11 +7,16 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+
+from .text.protection import PINYIN_TAG_RE
 
 _HARD_PUNCT = set("。！？!?；;")
 _SOFT_PUNCT = set("，,、：:")
 _CLOSERS = set('”’》」』）)]}】〉')
 _OPENERS = set('“‘《「『（([{【〈')
+_PAUSE_PUNCT = _HARD_PUNCT | _SOFT_PUNCT | {".", "…", "—"}
+_CLOSING_MARKS = "".join(_CLOSERS | {'"', "'"})
 
 
 def normalize_text_for_segmentation(text: str) -> str:
@@ -32,6 +37,7 @@ def segment_text_natural(
     segment_length: int,
     single_newline_policy: str = "auto",
     flush_sentence_boundaries: bool = False,
+    preserve_pinyin: bool = False,
 ) -> list[str]:
     """按自然边界切分文本，兼顾中文长句和英文长文本。
 
@@ -46,12 +52,9 @@ def segment_text_natural(
         return []
     limit = max(1, int(max_text_length))
     chunk_size = max(40, int(segment_length))
-    policy = str(single_newline_policy or "auto").strip().lower()
-    if policy not in {"auto", "preserve", "space"}:
-        policy = "auto"
-    normalized = normalized[:limit]
-
-    paragraphs = re.split(r"\n{2,}", normalized)
+    policy = _newline_policy(single_newline_policy)
+    end = _before_pinyin_tag(normalized, limit) if preserve_pinyin else limit
+    paragraphs = _reading_paragraphs(normalized[:end], policy=policy)
     segments: list[str] = []
     current = ""
 
@@ -73,14 +76,10 @@ def segment_text_natural(
             current = (current + " " + unit).strip() if current and _needs_space(current, unit) else current + unit
             return
         flush_current()
-        segments.extend(_split_long_unit(unit, chunk_size))
+        segments.extend(_split_long_unit(unit, chunk_size, preserve_pinyin=preserve_pinyin))
 
     for paragraph in paragraphs:
-        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
-        if not lines:
-            flush_current()
-            continue
-        for logical_line in _logical_lines(lines, policy=policy, chunk_size=chunk_size):
+        for logical_line in paragraph:
             for unit in _sentence_units(logical_line):
                 append_unit(unit)
                 if flush_sentence_boundaries and unit.strip():
@@ -92,11 +91,68 @@ def segment_text_natural(
     return segments or [normalized]
 
 
-def _logical_lines(lines: list[str], *, policy: str, chunk_size: int) -> list[str]:
+def normalize_reading_layout(
+    text: str,
+    normalize: Callable[[str, str], str],
+    *,
+    single_newline_policy: str,
+) -> str:
+    """Resolve soft wraps before TN and preserve semantic breaks across backends."""
+    paragraphs = _reading_paragraphs(
+        normalize_text_for_segmentation(text),
+        policy=_newline_policy(single_newline_policy),
+    )
+    normalized = []
+    for paragraph in paragraphs:
+        values = []
+        previous_line = ""
+        for line in paragraph:
+            value = normalize(line, previous_line).strip()
+            if value:
+                values.append(value)
+            previous_line = line
+        normalized.append(values)
+    normalized = [paragraph for paragraph in normalized if paragraph]
+
+    result: list[str] = []
+    for paragraph_index, paragraph in enumerate(normalized):
+        for line_index, line in enumerate(paragraph):
+            if line_index < len(paragraph) - 1:
+                paragraph[line_index] = _mark_pause(line, paragraph=False)
+            elif paragraph_index < len(normalized) - 1:
+                paragraph[line_index] = _mark_pause(line, paragraph=True)
+        result.append("\n".join(paragraph))
+    return "\n\n".join(result)
+
+
+def _mark_pause(line: str, *, paragraph: bool) -> str:
+    ending = line.rstrip(_CLOSING_MARKS)
+    if ending and ending[-1] in _PAUSE_PUNCT:
+        return line
+    if re.search(r"[\u3400-\u9fff]", line):
+        return line + ("。" if paragraph else "，")
+    return line + ("." if paragraph else ",")
+
+
+def _newline_policy(value: str) -> str:
+    policy = str(value or "auto").strip().lower()
+    return policy if policy in {"auto", "preserve", "space"} else "auto"
+
+
+def _reading_paragraphs(text: str, *, policy: str) -> list[list[str]]:
+    paragraphs = []
+    for paragraph in re.split(r"\n{2,}", text):
+        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+        if lines:
+            paragraphs.append(_logical_lines(lines, policy=policy))
+    return paragraphs
+
+
+def _logical_lines(lines: list[str], *, policy: str) -> list[str]:
     if policy == "preserve":
         return lines
     if policy == "space":
-        return [_join_text_lines(lines)]
+        return [" ".join(lines)]
 
     groups: list[str] = []
     buffer = ""
@@ -113,8 +169,6 @@ def _logical_lines(lines: list[str], *, policy: str, chunk_size: int) -> list[st
             groups.append(line)
             continue
         buffer = _join_text_lines([buffer, line]) if buffer else line
-        if _ends_sentence(line) and len(buffer) >= max(20, int(chunk_size * 0.45)):
-            flush()
     flush()
     return groups or lines
 
@@ -142,7 +196,8 @@ def _looks_like_title(line: str) -> bool:
         return False
     if _ends_sentence(stripped):
         return False
-    return bool(re.search(r"[A-Za-z]", stripped)) or len(stripped) <= 8
+    english_words = re.findall(r"[A-Za-z]+", stripped)
+    return all(word[0].isupper() for word in english_words) if english_words else len(stripped) <= 8
 
 
 def _looks_like_standalone_line(line: str) -> bool:
@@ -150,7 +205,9 @@ def _looks_like_standalone_line(line: str) -> bool:
 
 
 def _ends_sentence(line: str) -> bool:
-    return bool(line) and (line[-1] in _HARD_PUNCT or line[-1] in _CLOSERS or line.endswith("..."))
+    if line.endswith("."):
+        return _is_english_period_boundary(line, len(line) - 1)
+    return bool(line) and (line[-1] in _HARD_PUNCT or line[-1] in _CLOSERS)
 
 
 def _needs_space(left: str, right: str) -> bool:
@@ -212,11 +269,13 @@ def _is_english_period_boundary(text: str, index: int) -> bool:
     return not next_ch or next_ch.isspace() or next_ch in _CLOSERS
 
 
-def _split_long_unit(text: str, chunk_size: int) -> list[str]:
+def _split_long_unit(text: str, chunk_size: int, *, preserve_pinyin: bool) -> list[str]:
     parts: list[str] = []
     remaining = text.strip()
     while len(remaining) > chunk_size:
         split_at = _best_split_index(remaining, chunk_size)
+        if preserve_pinyin:
+            split_at = _before_pinyin_tag(remaining, split_at)
         piece = remaining[:split_at].strip()
         if piece:
             parts.append(piece)
@@ -224,6 +283,13 @@ def _split_long_unit(text: str, chunk_size: int) -> list[str]:
     if remaining:
         parts.append(remaining)
     return parts
+
+
+def _before_pinyin_tag(text: str, index: int) -> int:
+    for match in PINYIN_TAG_RE.finditer(text, max(0, index - 9), index + 9):
+        if match.start() < index < match.end():
+            return match.start()
+    return index
 
 
 def _best_split_index(text: str, chunk_size: int) -> int:

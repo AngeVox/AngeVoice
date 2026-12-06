@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+import subprocess
 import sys
 import types
 
@@ -9,6 +11,39 @@ from kokoro_tts.config import TTSConfig, load_config
 from kokoro_tts.text.frontend import normalize_for_model
 from kokoro_tts.text.tn import reset_tn_caches
 from kokoro_tts.validation import prepare_text_for_synthesis
+
+
+def test_chinese_rules_import_before_text_frontend_in_fresh_process():
+    source_dir = Path(__file__).resolve().parents[1] / "src"
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import sys
+sys.path.insert(0, sys.argv[1])
+from kokoro_tts.zh_rules import normalize_chinese_rules
+from kokoro_tts.text import normalize_for_model
+from kokoro_tts.text.frontend import normalize_for_model as frontend
+assert normalize_chinese_rules("你好") == "你好"
+assert normalize_for_model is frontend
+""",
+            str(source_dir),
+        ],
+        check=True,
+        timeout=15,
+    )
+
+
+def test_chinese_pause_rule_preserves_long_unpunctuated_sentences():
+    from kokoro_tts.zh_rules import apply_auto_punctuation
+
+    sentence = "如果两个模型同时在队列里运行就先等待前一个任务结束然后重新加载目标模型继续合成"
+    assert apply_auto_punctuation(sentence) == sentence
+    assert apply_auto_punctuation(f"请先阅读。\r\n{sentence}\n\n最后保存。") == (
+        f"请先阅读。{sentence}，最后保存。"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +59,74 @@ def _install_fake_wetext(monkeypatch, normalizer_cls):
     wetext_mod.Normalizer = normalizer_cls
     monkeypatch.setitem(sys.modules, "wetext", wetext_mod)
     reset_tn_caches()
+
+
+@pytest.mark.parametrize("engine", ["wetext", "legacy", "off"])
+@pytest.mark.parametrize(
+    ("policy", "joining"),
+    [("auto", ""), ("preserve", "，\n"), ("space", " ")],
+)
+def test_request_preparation_honors_newline_policy_and_paragraphs(monkeypatch, engine, policy, joining):
+    class FakeNormalizer:
+        def normalize(self, text):
+            return text.replace("\n", "")
+
+    _install_fake_wetext(monkeypatch, FakeNormalizer)
+    cfg = TTSConfig(angevoice_tn_engine=engine, text_single_newline_policy=policy)
+    left = "我们从文档复制出来的这段文字"
+    right = "原本应该连着读下去。"
+    final = "这一段介绍 CUDA 12.6。"
+    text = f"{left}\r\n{right}\n\n{final}"
+
+    for model in ("kokoro", "moss", "zipvoice"):
+        assert prepare_text_for_synthesis(text, cfg, model_id=model) == f"{left}{joining}{right}\n\n{final}"
+
+
+def test_english_wrap_and_blank_line_survive_normalization(monkeypatch):
+    class FakeNormalizer:
+        def normalize(self, text):
+            return text.replace("\n", "")
+
+    _install_fake_wetext(monkeypatch, FakeNormalizer)
+    cfg = TTSConfig()
+    text = "The report lists\nGPU model names.\n\nThe second section has API examples."
+    assert prepare_text_for_synthesis(text, cfg) == (
+        "The report lists GPU model names.\n\nThe second section has API examples."
+    )
+
+
+@pytest.mark.parametrize("engine", ["wetext", "legacy"])
+@pytest.mark.parametrize(
+    ("separator", "policy", "boundary", "reading"),
+    [
+        ("\n", "auto", "", "二千零二十六"),
+        ("\n", "preserve", "，\n", "二千零二十六"),
+        ("\n", "space", " ", "二千零二十六"),
+        ("\n\n", "preserve", "。\n\n", "二零二六"),
+    ],
+)
+def test_wrap_keeps_duration_context_within_paragraph(monkeypatch, engine, separator, policy, boundary, reading):
+    class FakeNormalizer:
+        def normalize(self, text):
+            return text
+
+    _install_fake_wetext(monkeypatch, FakeNormalizer)
+    cfg = TTSConfig(angevoice_tn_engine=engine, text_single_newline_policy=policy)
+    text = f"请先核对录音到底长达{separator}2026年，再保存结果。"
+    assert prepare_text_for_synthesis(text, cfg, model_id="zipvoice") == (
+        f"请先核对录音到底长达{boundary}{reading}年，再保存结果。"
+    )
+
+
+def test_moss_keeps_prepared_line_pauses_in_same_inference_context():
+    from kokoro_tts.moss_engine import MossNanoEngine
+
+    cfg = TTSConfig(angevoice_tn_engine="off", text_single_newline_policy="preserve")
+    engine = MossNanoEngine(cfg)
+    text = "请先阅读原文\n再打开第二页。\n\n这一段用于复查。"
+    prepared = prepare_text_for_synthesis(text, cfg, model_id="moss")
+
+    assert engine._segment_text(prepared, text_prepared=True) == ["请先阅读原文， 再打开第二页。", "这一段用于复查。"]
 
 
 # ── pyproject.toml contract ────────────────────────────────────────────
@@ -153,6 +256,22 @@ def test_model_proxy_is_isolated_to_kokoro():
     assert prepare_text_for_synthesis("银行行长", cfg, model_id="zipvoice") == "银行行长"
 
 
+@pytest.mark.parametrize(("model", "field_name"), [("kokoro", "text"), ("zipvoice", "text"), ("zipvoice", "prompt_text")])
+def test_manual_pinyin_tags_survive_wetext_and_validation(monkeypatch, model, field_name):
+    class AggressiveNormalizer:
+        def normalize(self, text):
+            return text.replace("2", "二").replace("3", "三").replace("7", "七")
+
+    _install_fake_wetext(monkeypatch, AggressiveNormalizer)
+    monkeypatch.setattr("kokoro_tts.text.kokoro_pinyin.pinyin_to_kokoro_phones", lambda syllable: syllable)
+    cfg = TTSConfig(angevoice_tn_engine="wetext")
+    text = "时<chang2>约7秒; 校<zhang3>朗读。"
+    assert prepare_text_for_synthesis(text, cfg, model_id=model, field_name=field_name) == (
+        "时<chang2>约七秒; 校<zhang3>朗读。"
+    )
+    assert normalize_for_model("时<chang2>", cfg, model="moss") == "时<chang二>"
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -210,11 +329,34 @@ def test_golden_cases_protection(monkeypatch, source, expected_substring):
     assert expected_substring in result
 
 
-def test_golden_calendar_date_via_wetext(monkeypatch):
-    """Date '2026年' is handled by the calendar date normalizer."""
-    cfg = TTSConfig(angevoice_tn_engine="legacy")
-    result = normalize_for_model("2026年", cfg, model="kokoro")
-    assert "年" in result and "2026" not in result
+@pytest.mark.parametrize("model", ["kokoro", "moss", "zipvoice"])
+@pytest.mark.parametrize("source", ["预计2026年发布", "预计2026 年发布", "预计２０２６年发布"])
+def test_calendar_year_is_spelled_before_wetext(monkeypatch, model, source):
+    class CardinalNumberNormalizer:
+        def normalize(self, text):
+            return text.replace("2026", "两千零二十六")
+
+    _install_fake_wetext(monkeypatch, CardinalNumberNormalizer)
+    cfg = TTSConfig(angevoice_tn_engine="wetext")
+    assert prepare_text_for_synthesis(source, cfg, model_id=model) == "预计二零二六年发布"
+
+
+def test_calendar_year_uses_existing_protection_and_off_mode():
+    legacy = TTSConfig(angevoice_tn_engine="legacy")
+    disabled = TTSConfig(angevoice_tn_engine="off")
+    assert normalize_for_model("网址 https://example.com/2026年", legacy) == "网址 https://example.com/2026年"
+    assert normalize_for_model("预计2026年发布", disabled) == "预计2026年发布"
+
+
+@pytest.mark.parametrize("source, prefix", [("长达2026年", "长达"), ("为期 2026 年", "为期 "), ("历时２０２６年", "历时")])
+def test_explicit_duration_is_read_as_a_quantity_before_wetext(monkeypatch, source, prefix):
+    class YearNormalizer:
+        def normalize(self, text):
+            return text.replace("2026年", "二零二六年")
+
+    _install_fake_wetext(monkeypatch, YearNormalizer)
+    cfg = TTSConfig(angevoice_tn_engine="wetext")
+    assert normalize_for_model(source, cfg) == prefix + "二千零二十六年"
 
 
 def test_golden_date_with_wetext_engine(monkeypatch):

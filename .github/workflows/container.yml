@@ -85,6 +85,10 @@ jobs:
           print(tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])
           PY
           )
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v${VERSION}" ]]; then
+            echo "Release tag must match pyproject.toml: v${VERSION}" >&2
+            exit 1
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "v_version=v${VERSION}" >> "$GITHUB_OUTPUT"
 

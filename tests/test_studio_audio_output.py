@@ -145,7 +145,7 @@ def test_source_begin_replace_stop_and_event_ownership() -> None:
         const begun = controller.beginResult();
         const afterBegin = {{
           src: h.audio.src, blob: controller.blob.name,
-          downloadable: controller.downloadableBlob,
+          downloadable: controller.downloadableBlob?.name ?? null,
           revoked: [...h.revoked], hasSource: controller.hasSource,
         }};
         const second = controller.setBlob(b, {{ autoplay: false }});
@@ -181,7 +181,7 @@ def test_source_begin_replace_stop_and_event_ownership() -> None:
     assert result["afterBegin"] == {
         "src": "blob:1:A",
         "blob": "A",
-        "downloadable": None,
+        "downloadable": "A",
         "revoked": [],
         "hasSource": True,
     }
@@ -407,7 +407,7 @@ def test_module_is_pure_esm_and_app_is_only_the_composition_root() -> None:
     assert "audioOutputController.beginResult();" in app
     assert app.count("audioOutputController.setBlob(") == 2
     assert "audioOutputController.stopPlayback();" in app
-    assert "audioOutputController.downloadableBlob || streamSynthesisController.player?.buildWavBlob()" in app
+    assert "const lastResult = audioOutputController.downloadableBlob;" in app
     assert "audioOutputController?.dispose();" in app
     assert "state.streamPlaying" not in app
     assert "Boolean(streamSynthesisController?.player?.playing)" in app

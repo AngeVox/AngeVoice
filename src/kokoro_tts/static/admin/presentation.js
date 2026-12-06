@@ -35,6 +35,7 @@ export function bytesToMiB(value) {
 }
 
 export function miBToBytes(value) {
+  if (!String(value ?? '').trim()) return NaN;
   const bytes = Number(value) * MIB;
   return Number.isFinite(bytes) ? Math.round(bytes) : bytes;
 }
@@ -170,13 +171,28 @@ export function configFieldHtml(field, value, copy) {
   </label>`;
 }
 
+// These groups have dedicated pages in the admin navigation.
+const configSections = ['service', 'audio', 'security'];
+const webAccessFields = new Set(['browser_allowed_origins', 'public_status_endpoints', 'trust_proxy_headers']);
+
 export function configTabsPresentation(schema, requestedGroup) {
-  const tabs = (schema.groups || []).filter(group => !['advanced', 'text'].includes(group.key));
+  const tabs = (schema.groups || []).filter(group => !['advanced', 'text', ...configSections].includes(group.key));
   const activeGroup = tabs.some(group => group.key === requestedGroup) ? requestedGroup : (tabs[0]?.key || 'kokoro');
-  const html = tabs.map(group => (
-    `<button class="${group.key === activeGroup ? 'active' : ''}" data-config-group="${escapeHtml(group.key)}" type="button">${escapeHtml(group.label)}</button>`
-  )).join('');
+  const html = tabs.map(group => {
+    const selected = group.key === activeGroup;
+    return `<button class="${selected ? 'active' : ''}" aria-pressed="${selected}" data-config-group="${escapeHtml(group.key)}" type="button">${escapeHtml(group.label)}</button>`;
+  }).join('');
   return frozen({ html, activeGroup });
+}
+
+function configGroupPresentation(fields, renderField) {
+  const standard = fields.filter(field => !field.advanced);
+  const advanced = fields.filter(field => field.advanced);
+  return frozen({
+    standardHtml: standard.map(renderField).join(''),
+    advancedHtml: advanced.map(renderField).join(''),
+    hasAdvanced: advanced.length > 0,
+  });
 }
 
 export function configPresentation(payload, requestedGroup, copy) {
@@ -184,25 +200,28 @@ export function configPresentation(payload, requestedGroup, copy) {
   const values = payload.values || {};
   const tabs = configTabsPresentation(schema, requestedGroup);
   const fields = schema.fields || [];
-  const standardHtml = fields
-    .filter(field => !field.advanced && field.group === tabs.activeGroup)
-    .map(field => configFieldHtml(field, values[field.key] ?? field.default, copy))
-    .join('');
-  const advancedFields = fields.filter(field => field.advanced && field.group === tabs.activeGroup);
-  const advancedHtml = advancedFields
-    .map(field => configFieldHtml(field, values[field.key] ?? field.default, copy))
-    .join('');
-  const textHtml = fields
-    .filter(field => field.group === 'text')
-    .map(field => configFieldHtml(field, values[field.key] ?? field.default, copy))
-    .join('');
+  const renderField = field => configFieldHtml(field, values[field.key] ?? field.default, copy);
+  const groups = new Map();
+  fields.forEach(field => {
+    const group = field.key === 'model_source' ? 'service' : field.group;
+    if (!groups.has(group)) groups.set(group, []);
+    const advancedAccessField = group === 'security' && !webAccessFields.has(field.key);
+    groups.get(group).push(advancedAccessField ? { ...field, advanced: true } : field);
+  });
+
+  const security = groups.get('security') || [];
+  // Put the address users need to configure for reverse proxies first.
+  const addressIndex = security.findIndex(field => field.key === 'browser_allowed_origins');
+  if (addressIndex > 0) security.unshift(...security.splice(addressIndex, 1));
+
   return frozen({
     tabsHtml: tabs.html,
     activeGroup: tabs.activeGroup,
-    standardHtml,
-    advancedHtml,
-    textHtml,
-    hasAdvanced: advancedFields.length > 0,
+    ...configGroupPresentation(groups.get(tabs.activeGroup) || [], renderField),
+    textHtml: (groups.get('text') || []).map(renderField).join(''),
+    sections: frozen(Object.fromEntries(configSections.map(group => [
+      group, configGroupPresentation(groups.get(group) || [], renderField),
+    ]))),
   });
 }
 
@@ -276,7 +295,8 @@ export function requestsHtml(data, copy) {
     .sort((left, right) => Number(right.updated_at || 0) - Number(left.updated_at || 0))
     .slice(0, 6);
   return requests.map(request => {
-    const label = request.error ? `${request.status} · ${request.error}` : request.status;
+    const status = copy.requestStatuses?.[request.status] || request.status;
+    const label = request.error ? `${status} · ${request.error}` : status;
     return `<article class="request-item">
       <b>${escapeHtml(request.model || '-')} · ${escapeHtml(request.voice || '-')}</b>
       <span>${escapeHtml(label || '-')}</span>

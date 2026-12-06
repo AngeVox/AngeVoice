@@ -130,7 +130,7 @@ class MossStreamingMixin:
             return
 
         prepared_text = self._clean_text(text, text_prepared=text_prepared)
-        segments = self._segment_text(prepared_text)
+        segments = self._segment_text(prepared_text, text_prepared=text_prepared)
         prompt_audio = prompt_audio_path or (
             str(self.config.moss_prompt_audio_path) if self.config.moss_prompt_audio_path else None
         )

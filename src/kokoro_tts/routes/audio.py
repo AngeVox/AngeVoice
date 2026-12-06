@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from ..api_models import TTSRequest
 from ..http_input import limited_form
 from ..prompt_audio import delete_prompt_audio_path, save_prompt_audio_upload, validate_reference_audio_duration
-from ..validation import is_no_synthesizable_text_error, no_synthesizable_text_detail
+from ..validation import is_no_synthesizable_text_error, model_load_failure_detail, no_synthesizable_text_detail
 from ..service_state import ServiceState
 
 logger = logging.getLogger(__name__)
@@ -166,9 +166,9 @@ async def _run_tts_call(callable_, request_id: str):
         logger.exception("TTS 请求失败", extra={"request_id": request_id})
         raise HTTPException(
             status_code=500,
-            detail=f"合成失败，请检查参数（请求 ID: {request_id}）",
+            detail=model_load_failure_detail(exc) or f"合成失败，请检查参数（请求 ID: {request_id}）",
             headers={"X-Request-ID": request_id},
-        )
+        ) from exc
 
 async def _save_prompt_audio_upload(upload, request_id: str, max_bytes: int) -> tuple[str | None, str]:
     if not upload or not getattr(upload, "filename", "") or not callable(getattr(upload, "read", None)):
@@ -192,7 +192,7 @@ async def _parse_json_tts_parameters(request: Request, cfg) -> dict:
     data = await _read_limited_json(request, cfg.tts_request_max_bytes)
     return {
         "text": data.get("text") or data.get("input") or data.get("prompt"),
-        "voice": data.get("voice") or data.get("speaker") or cfg.default_voice,
+        "voice": data.get("voice") or data.get("speaker") or "",
         "speed": data.get("speed", data.get("rate", cfg.default_speed)),
         "fmt": data.get("response_format", data.get("format", "wav")),
         "response_encoding": data.get("response_encoding", data.get("encoding", "binary")),
@@ -210,8 +210,8 @@ async def _parse_form_tts_parameters(request: Request, state: ServiceState, requ
     async with limited_form(request, cfg.tts_request_max_bytes) as form:
         # 先验证请求参数，避免错误类型在参考音频落盘后中断返回，留下临时文件。
         text_normalization = _text_normalization_from(form)
-        model = form.get("model")
-        upload_model = state.model_manager.normalize_model_id(model)
+        selection = state.model_manager.resolve_enabled_model(form.get("model"))
+        upload_model = selection.canonical_id
         upload = form.get("prompt_audio") or form.get("reference_audio")
         max_upload = state.voice_profiles.upload_limit_bytes(upload_model)
         prompt_audio_path, prompt_audio_id = await _save_prompt_audio_upload(upload, request_id, max_upload)
@@ -225,12 +225,12 @@ async def _parse_form_tts_parameters(request: Request, state: ServiceState, requ
                 prompt_audio_path = None
                 raise
         return {
-            "text": form.get("text"),
-            "voice": form.get("voice", "" if upload_model == "zipvoice" else cfg.default_voice),
+            "text": form.get("text") or form.get("input") or form.get("prompt"),
+            "voice": form.get("voice") or form.get("speaker") or "",
             "speed": form.get("speed", cfg.default_speed),
             "fmt": form.get("response_format", form.get("format", "wav")),
             "response_encoding": form.get("response_encoding", form.get("encoding", "binary")),
-            "model": model,
+            "model": selection.runtime_id,
             "prompt_text": str(form.get("prompt_text") or ""),
             "prompt_audio_path": prompt_audio_path,
             "prompt_audio_id": prompt_audio_id,
@@ -314,7 +314,7 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
                 media_type=media_type,
                 request_id=request_id,
                 model_id=model,
-                voice=params["voice"],
+                voice=internal_request.voice,
                 response_format=params["fmt"],
                 state=state,
             )
@@ -323,7 +323,7 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
     @router.get("/api/tts")
     async def tts_get(
         text: str,
-        voice: str = "zm_010",
+        voice: str = "",
         speed: float = 1.0,
         response_format: str = "wav",
         response_encoding: str = "binary",
@@ -353,7 +353,7 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
                 media_type=media_type,
                 request_id=request_id,
                 model_id=model,
-                voice=voice,
+                voice=internal_request.voice,
                 response_format=response_format,
                 state=state,
             )

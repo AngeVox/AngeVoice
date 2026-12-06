@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from kokoro_tts import __version__
+
 
 ROOT = Path(__file__).resolve().parents[1]
 # 覆盖所有第一方公开说明；vendor 上游快照保留其原始文档，不套用项目文案规则。
@@ -54,10 +56,11 @@ def test_runtime_templates_use_versioned_images_and_fnos_uses_verified_profile_r
         assert "maxblack777/angevoice-" in text
         for line in text.splitlines():
             if "image:" in line and "maxblack777/angevoice-" in line:
-                assert ":v2.7.1" in line, f"{path.relative_to(ROOT)}: {line}"
+                assert line.strip().endswith(f":v{__version__}"), f"{path.relative_to(ROOT)}: {line}"
     compose = (ROOT / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
-    assert "angevoice-cpu:v2.7.1" in compose and "angevoice-gpu:v2.7.1" in compose and "angevoice-legacy-gpu:v2.7.1" in compose
+    for profile in ("cpu", "gpu", "legacy-gpu"):
+        assert f"angevoice-{profile}:v{__version__}" in compose
     install = (ROOT / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8")
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert not (ROOT / "packaging/fnos/AngeVoice/app/docker/.env").exists()

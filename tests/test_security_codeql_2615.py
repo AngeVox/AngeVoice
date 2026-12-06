@@ -144,5 +144,5 @@ def test_2615_studio_token_is_session_only_and_legacy_storage_is_cleared():
     assert "localStorage.removeItem('angevoice.apiToken.v1')" in app_js
     assert "token: ''," in app_js
     assert "HttpOnly" not in app_js
-    assert "HttpOnly" in _catalog("en")["settings.session_notice"]
+    assert "This browser remembers access" in _catalog("en")["settings.session_notice"]
     assert "/v1/auth/session" in app_js

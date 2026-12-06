@@ -397,7 +397,7 @@ def test_static_accessibility_copy_uses_catalogued_safe_dom_sinks() -> None:
     assert "t('toast.close')" in app_source
     assert 'aria-label="关闭通知"' not in app_source
     assert "toast.innerHTML" not in app_source
-    assert 'data-i18n-aria-label="text_tools.eyebrow"' in html
+    assert 'data-i18n-aria-label="compose.placeholder"' in html
 
 
 def test_locale_change_rerenders_dynamic_studio_copy_without_overwriting_edited_text() -> None:
@@ -425,17 +425,12 @@ def test_locale_change_rerenders_dynamic_studio_copy_without_overwriting_edited_
     assert '>你好，欢迎使用 AngeVoice。</textarea>' not in INDEX.read_text(encoding="utf-8")
 
 
-def test_model_wake_and_switch_failures_preserve_backend_presentations_with_local_fallbacks() -> None:
+def test_model_selection_does_not_use_the_shared_switch_route() -> None:
     source = APP.read_text(encoding="utf-8")
-    wake = re.search(r"async function wakeCurrentModel\(\) \{(?P<body>.*?)\n\}", source, re.DOTALL)
-    switch = re.search(r"async function switchModel\(modelId\) \{(?P<body>.*?)\n\}", source, re.DOTALL)
-    assert wake and switch
-    assert "throw presentationError(await readError(response))" in wake.group("body")
-    assert "showPresentationError(error, descriptor('studio.error.model_wake_failed'))" in wake.group("body")
-    assert "throw presentationError(await readError(response))" in switch.group("body")
-    assert "showPresentationError(error, descriptor('studio.error.model_switch_failed'))" in switch.group("body")
-    assert "error.message || '模型唤醒失败'" not in source
-    assert "error.message || '模型切换失败'" not in source
+    assert "/v1/models/switch" not in source
+    assert "selectModel(event.target.value)" in source
+    assert "models.some(model => model.id === previous)" in source
+    assert source.count("model: state.selectedModel,") == 2
 
 
 def test_translated_transient_copy_retains_key_and_params_for_locale_changes() -> None:

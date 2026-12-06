@@ -10,7 +10,7 @@ from contextlib import suppress
 from typing import Any
 
 from fastapi import HTTPException, WebSocket
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 from starlette.concurrency import run_in_threadpool
 
 from ..contracts import StreamingRequest
@@ -143,11 +143,12 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             return None
 
         try:
-            model = self.state.model_manager.normalize_model_id(msg.get("model"))
+            selection = self.state.model_manager.resolve_enabled_model(msg.get("model"))
+            model = selection.canonical_id
             target_engine = await run_in_threadpool(self.state.model_manager.get_engine, model, load=False)
             if not await self._prepare_reference_audio(msg, model=model, target_engine=target_engine):
                 return None
-            return self._build_streaming_request(msg, model=model, target_engine=target_engine)
+            return self._build_streaming_request(msg, model=selection.runtime_id, target_engine=target_engine)
         except HTTPException as exc:
             await self.websocket.send_json(websocket_error_frame_from_http(exc, request_id=self.request_id))
             return None
@@ -187,7 +188,9 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
 
     def _build_streaming_request(self, msg: dict, *, model: str, target_engine) -> StreamingRequest:
         """Project WS aliases into the existing service request boundary."""
-        voice = msg.get("voice") or getattr(target_engine, "default_voice", self.cfg.default_voice)
+        voice = str(msg.get("voice") or "").strip()
+        if not voice and not (model == "zipvoice" and self.prompt_audio_path):
+            voice = getattr(target_engine, "default_voice", self.cfg.default_voice)
         fmt = msg.get("format", self.cfg.stream_format)
         binary = bool(msg.get("binary", False)) and self.cfg.stream_binary_enabled
 
@@ -224,17 +227,33 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             voice_condition=request.condition.as_dict(),
         )
 
-        async with self.state.tts_semaphore:
-            if self.state.is_cancelled(self.request_id):
-                self.state.finish_request(self.request_id, "cancelled")
-                return
-            self._transition(WsSessionState.RUNNING, model=request.model_id)
-            self.state.mark_request(self.request_id, "running")
-            self.control_task = asyncio.create_task(self._control_listener())
-            self.producer_task = asyncio.create_task(asyncio.to_thread(self._producer, request))
+        if self.state.is_cancelled(self.request_id):
+            self._finish(start)
+            return
+
+        semaphore = self.state.tts_semaphore
+        slot_task = asyncio.create_task(semaphore.acquire())
+        self.control_task = asyncio.create_task(self._control_listener())
+        try:
+            await asyncio.wait((slot_task, self.control_task), return_when=asyncio.FIRST_COMPLETED)
+            if self.cancelled_by_client:
+                slot_task.cancel()
+                if self.websocket.client_state != WebSocketState.DISCONNECTED:
+                    await self._send_loop(binary=request.binary)
+            else:
+                await slot_task
+                if not self.state.is_cancelled(self.request_id):
+                    self._transition(WsSessionState.RUNNING, model=request.model_id)
+                    self.state.mark_request(self.request_id, "running")
+                    self.producer_task = asyncio.create_task(asyncio.to_thread(self._producer, request))
+                    await self._send_loop(binary=request.binary)
+        finally:
+            slot_task.cancel()
             try:
-                await self._send_loop(binary=request.binary)
-            finally:
                 await self._cancel_background_tasks()
+            finally:
+                with suppress(asyncio.CancelledError):
+                    if await slot_task:
+                        semaphore.release()
 
         self._finish(start)

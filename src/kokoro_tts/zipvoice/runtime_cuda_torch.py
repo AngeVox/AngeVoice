@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..audio import normalize_wav_to_pcm16_bytes
 from .assets import ZipVoiceAssetManager
+from .pronunciation import create_tokenizer
 from .runtime_common import generation_metrics, generation_settings, prepare_reference, temporary_output, upstream_path
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,7 @@ class ZipVoiceTorchCudaRuntime:
         vocos = Path(getattr(self.cfg, "zipvoice_vocos_dir", asset_status["vocos_dir"]))
         model_config = json.loads((distill / "model.json").read_text(encoding="utf-8"))
         sample_rate = int(model_config["feature"]["sampling_rate"])
-        tokenizer = EmiliaTokenizer(token_file=distill / "tokens.txt")
+        tokenizer = create_tokenizer(EmiliaTokenizer, token_file=distill / "tokens.txt")
         tokenizer_config = {"vocab_size": tokenizer.vocab_size, "pad_id": tokenizer.pad_id}
         model = ZipVoiceDistill(**model_config["model"], **tokenizer_config)
         load_checkpoint(filename=distill / "model.pt", model=model, strict=True)
