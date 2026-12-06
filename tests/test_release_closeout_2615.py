@@ -30,7 +30,10 @@ def test_package_and_manifest_versions_match_pyproject():
 
     manifest = (ROOT / "packaging/fnos/AngeVoice/manifest").read_text(encoding="utf-8")
     assert f"version               = {VERSION}" in manifest
-    assert f"v{VERSION}" in manifest
+    assert "${app.changelog}" in manifest
+    for locale in ("zh-CN", "en-US"):
+        catalog = (ROOT / "packaging/fnos/AngeVoice/i18n" / locale).read_text(encoding="utf-8")
+        assert f'changelog="v{VERSION}' in catalog
 
 
 def test_release_docker_and_fnos_templates_use_v_prefixed_version_tags():

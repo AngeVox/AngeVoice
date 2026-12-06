@@ -1,6 +1,8 @@
-# 在飞牛 fnOS 上安装 AngeVoice
+# 在飞牛 fnOS 和 FygoOS 上安装 AngeVoice
 
-## 飞牛上第一次使用
+同一个签名 FPK 可在 fnOS 和 FygoOS 手动安装。应用介绍和安装、设置、升级、卸载向导按系统界面语言显示简体中文或英文。
+
+## 第一次使用
 
 1. 在 fnOS 应用中心选择 AngeVoice。手动安装时，使用维护者提供的已签名 FPK。
 2. 安装向导中，没有 NVIDIA 显卡选 **CPU**，有 NVIDIA 显卡先选 **NVIDIA GPU**。只有标准 GPU 模式无法运行时才选 **Legacy GPU**。

@@ -1,0 +1,54 @@
+[app]
+desc="Generate speech and clone voices on your NAS with Kokoro, MOSS-TTS-Nano, or ZipVoice. Includes a web studio and an OpenAI-compatible API."
+changelog="v2.7.2: Improves reverse proxy access, upgrades, and synthesis. Adds inline pinyin and English and Simplified Chinese setup."
+
+[setup]
+port="Service port"
+portRequired="Enter a port number"
+portFormat="Enter a port number with 2 to 5 digits"
+mode="Run mode"
+cpu="CPU (for ARM64 or systems without an NVIDIA GPU)"
+gpu="NVIDIA GPU (recommended if available)"
+legacyGpu="Legacy NVIDIA GPU (if standard mode cannot run)"
+modeRequired="Choose a run mode"
+modelSource="Model download source"
+modelscope="ModelScope (for networks in mainland China)"
+auto="Choose automatically"
+huggingface="Hugging Face (for networks outside mainland China)"
+sourceRequired="Choose a model download source"
+transcoding="Audio conversion"
+transcodingOff="Off (output WAV or PCM)"
+transcodingOn="On (MP3, M4A, or Ogg Opus for non-streaming downloads)"
+transcodingRequired="Choose whether to enable audio conversion"
+username="Initial username"
+usernameRequired="Enter an administrator username"
+usernameLength="The username must have 2 to 64 characters"
+password="Initial password"
+passwordRequired="Enter an administrator password"
+passwordLength="The password must have 8 to 128 characters"
+
+[install]
+title="Installation settings"
+description="Models download on first use. We recommend a 4-core CPU and 8 GB of memory. On a lower-spec NAS, start with Kokoro."
+adminTitle="Administrator sign-in"
+adminDescription="The default username is admin and the password is admin123. Change the password after signing in and before allowing public access."
+
+[config]
+title="AngeVoice settings"
+description="Change the service port, run mode, model source, and audio conversion. Saved runtime settings and sign-in credentials remain in effect."
+adminTitle="Initial sign-in credentials"
+adminDescription="These values are used for initial setup. If you already changed the password in Admin, continue using the saved credentials."
+
+[upgrade]
+title="Upgrade settings"
+description="The upgrade keeps models, saved voices, generated audio, access keys, credentials, and settings. Confirm the run mode matches this NAS."
+adminTitle="Administrator credentials"
+adminDescription="Your saved administrator credentials remain valid after upgrading."
+
+[uninstall]
+title="Uninstall AngeVoice"
+description="Keep models, voices, generated audio, settings, and credentials if you plan to reinstall."
+data="Data handling"
+keep="Keep application data (recommended)"
+delete="Permanently delete application data"
+required="Choose whether to keep application data"

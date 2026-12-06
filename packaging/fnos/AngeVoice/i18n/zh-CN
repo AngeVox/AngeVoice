@@ -1,0 +1,54 @@
+[app]
+desc="在 NAS 上生成语音和克隆音色。支持 Kokoro、MOSS-TTS-Nano 和 ZipVoice，提供语音工作台与 OpenAI 兼容 API。"
+changelog="v2.7.2：改进反向代理、安装升级和合成体验，支持手动标注拼音，提供中英文安装向导。"
+
+[setup]
+port="服务端口"
+portRequired="请输入端口号"
+portFormat="端口号须为 2 至 5 位数字"
+mode="运行模式"
+cpu="CPU（适合无 NVIDIA 显卡或 ARM64 的 NAS）"
+gpu="NVIDIA GPU（有 NVIDIA 显卡时优先选择）"
+legacyGpu="旧版 NVIDIA GPU（标准模式无法运行时使用）"
+modeRequired="请选择运行模式"
+modelSource="模型下载源"
+modelscope="ModelScope（适合中国大陆网络）"
+auto="自动选择"
+huggingface="Hugging Face（适合海外网络）"
+sourceRequired="请选择模型下载源"
+transcoding="音频转码"
+transcodingOff="关闭（输出 WAV 或 PCM）"
+transcodingOn="开启（非流式下载可选 MP3、M4A 或 Ogg Opus）"
+transcodingRequired="请选择是否开启音频转码"
+username="首次登录用户名"
+usernameRequired="请输入管理员用户名"
+usernameLength="用户名长度须为 2 至 64 个字符"
+password="首次登录密码"
+passwordRequired="请输入管理员密码"
+passwordLength="密码长度须为 8 至 128 个字符"
+
+[install]
+title="安装设置"
+description="模型会在首次使用时下载。建议使用 4 核 CPU 和 8 GB 内存，低配置设备可以从 Kokoro 开始。"
+adminTitle="管理员登录"
+adminDescription="默认账号为 admin，密码为 admin123。首次登录后请修改密码，公网访问前必须完成修改。"
+
+[config]
+title="AngeVoice 设置"
+description="更改服务端口、运行模式、模型来源和转码设置。已保存的运行配置与登录凭据继续有效。"
+adminTitle="首次登录凭据"
+adminDescription="这些值仅用于初始化。已在后台修改密码时，继续使用已保存的凭据。"
+
+[upgrade]
+title="升级设置"
+description="升级会保留模型、音色、输出、访问密钥、凭据和配置。请确认运行模式与当前设备匹配。"
+adminTitle="管理员凭据"
+adminDescription="已保存的管理员凭据会在升级后继续使用。"
+
+[uninstall]
+title="卸载 AngeVoice"
+description="卸载后可以保留模型、音色、输出、配置和凭据，便于重新安装。"
+data="卸载时如何处理数据"
+keep="保留数据（推荐）"
+delete="永久删除应用数据"
+required="请选择是否保留数据"

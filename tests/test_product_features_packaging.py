@@ -116,6 +116,10 @@ def test_fnos_fpk_preserves_release_licenses_and_app_checksum(tmp_path):
             member = archive.extractfile("./" + name)
             assert member is not None
             assert member.read() == (root / name).read_bytes()
+        for locale in ("zh-CN", "en-US"):
+            entry = f"i18n/{locale}"
+            expected = root / "packaging/fnos/AngeVoice" / entry
+            assert archive.extractfile("./" + entry).read() == expected.read_bytes()
         manifest = archive.extractfile("./manifest").read().decode("utf-8")
         payload = archive.extractfile("./app.tgz").read()
         fields = dict(line.split("=", 1) for line in manifest.splitlines() if "=" in line)
@@ -350,9 +354,12 @@ def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default
     root = Path(__file__).resolve().parents[1]
     install = json.loads((root / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8"))
     text = json.dumps(install, ensure_ascii=False)
-    assert "NVIDIA GPU" in text and "legacy-gpu" in text and "CPU" in text
+    mode = next(item for item in install[0]["items"] if item["field"] == "COMPOSE_PROFILES")
+    assert [option["value"] for option in mode["options"]] == ["cpu", "gpu", "legacy-gpu"]
     assert "COMPOSE_PROFILES" in text and "wizard_run_mode" not in text and "wizard_container_runtime" not in text
-    assert "admin123" in text and "公网暴露前必须完成修改" in text
+    assert "admin123" in text and "${install.adminDescription}" in text
+    cn_catalog = (root / "packaging/fnos/AngeVoice/i18n/zh-CN").read_text(encoding="utf-8")
+    assert "公网访问前必须完成修改" in cn_catalog
     compose = (root / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     assert 'profiles: ["cpu"]' in compose and 'profiles: ["gpu"]' in compose and 'profiles: ["legacy-gpu"]' in compose
