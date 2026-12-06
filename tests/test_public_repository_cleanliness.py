@@ -26,7 +26,8 @@ def test_public_repository_contains_only_public_documentation():
     disallowed = re.compile(
         r"发布候选|release candidate|待验收|待审核|正式发布前|推送正式标签|"
         r"Architecture Closure|CPU RC|Final Candidate|DEFERRED|交接|审查|FOR_CC|"
-        r"AV-D\d{3}|ARCHITECTURE_DEBT\.md|D:[/\\]AI[/\\]codex-final|冻结合同|P2A1"
+        r"AV-D\d{3}|ARCHITECTURE_DEBT\.md|D:[/\\]AI[/\\]codex-final|冻结合同|P2A1|"
+        r"(?m:^#{1,6}[ \t]+本地打包[ \t]*$)|scripts/build_fnos_release\.sh[ \t]+--sign"
     )
     for path in PUBLIC_DOCS:
         assert not disallowed.search(path.read_text(encoding="utf-8")), path.name
