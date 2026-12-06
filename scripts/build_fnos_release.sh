@@ -46,12 +46,24 @@ mkdir -p "$OUT_DIR"
   echo "fnOS 打包目录不完整" >&2
   exit 1
 }
-VERSION="$VERSION" IMAGE_TAG="$IMAGE_TAG" python3 - "$PKG" <<'PYVALIDATE'
-import json, os, sys
+python3 - "$PKG" <<'PYVALIDATE'
+from configparser import ConfigParser
+import json, re, sys
 from pathlib import Path
 p = Path(sys.argv[1])
-version = os.environ['VERSION']
-image_tag = os.environ['IMAGE_TAG']
+localized_files = [p / 'manifest', *(p / 'wizard' / name for name in ('install', 'config', 'upgrade', 'uninstall'))]
+references = set()
+for path in localized_files:
+    references.update(re.findall(r'\$\{(\w+\.\w+)\}', path.read_text(encoding='utf-8')))
+assert {'app.desc', 'app.changelog'} <= references
+for locale in ('zh-CN', 'en-US'):
+    catalog = ConfigParser(interpolation=None)
+    catalog.optionxform = str
+    with (p / 'i18n' / locale).open(encoding='utf-8') as source:
+        catalog.read_file(source)
+    entries = {f'{section}.{key}' for section in catalog.sections()
+               for key, value in catalog[section].items() if value.strip('" ')}
+    assert entries == references, (locale, sorted(references - entries), sorted(entries - references))
 for name in ('install', 'config', 'upgrade', 'uninstall'):
     data = json.loads((p / 'wizard' / name).read_text(encoding='utf-8'))
     text = json.dumps(data, ensure_ascii=False)
@@ -127,7 +139,7 @@ checksum_line = f'checksum                   = {checksum}' if checksum else ''
 text = re.sub(r'^checksum[ \t]*=.*$', checksum_line, text, flags=re.M)
 out.write_text(text, encoding='utf-8')
 PYMANIFEST
-for item in ICON.PNG ICON_256.PNG cmd config wizard; do
+for item in ICON.PNG ICON_256.PNG cmd config i18n wizard; do
   cp -a "$PKG/$item" "$STAGE/root/"
 done
 # fnpack 只保留包根的标准文件，完整许可文件放在应用载荷内。
@@ -173,6 +185,12 @@ if [[ "$SIGN" == true ]]; then
     fi
   done
 fi
+for entry in i18n/{zh-CN,en-US}; do
+  if ! grep -Fxq -e "$entry" -e "./$entry" "$CANDIDATE.contents.txt"; then
+    echo "FPK 缺少安装语言文件：$entry" >&2
+    exit 1
+  fi
+done
 python3 "$ROOT/scripts/validate_fnos_package_images.py" "$CANDIDATE" --no-remote >/dev/null
 (cd "$STAGE/result" && sha256sum -- "$OUT_NAME" > "$OUT_NAME.sha256")
 mv -fT -- "$CANDIDATE" "$OUT"

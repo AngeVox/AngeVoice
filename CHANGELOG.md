@@ -1,5 +1,6 @@
 ## [2.7.2]
 
+- fnOS 和 FygoOS 共用同一个签名 FPK，安装向导随系统界面语言显示简体中文或英文。
 - 修复重新运行安装器可能清理凭据、模型和本地配置的问题。查看状态、停止或重启容器时会保留现有源码。更新遇到 Git 冲突会停止并保留本地文件。
 - Python 扩展可迁移到 `kokoro_tts.admin_config` 和 `workers.EngineProcessClient`。旧配置和 MOSS 进程接口最早在 2.8.0 移除。[升级与接口迁移](docs/COMPATIBILITY_LEDGER.md)
 - 支持在「访问与安全 → 网页访问」添加精确的浏览器外部来源，修复 HTTPS 反代改写 Host 时 Cookie/Basic 写请求和 Cookie WebSocket 的误拒绝。来源拒绝提供本地化错误提示。
