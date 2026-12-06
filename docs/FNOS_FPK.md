@@ -4,7 +4,7 @@
 
 ## 第一次使用
 
-1. 在 fnOS 应用中心选择 AngeVoice。手动安装时，使用维护者提供的已签名 FPK。
+1. 在 [GitHub 发行页](https://github.com/AngeVox/AngeVoice/releases/latest) 下载已签名的 FPK，再到应用中心选择「手动安装」。
 2. 安装向导中，没有 NVIDIA 显卡选 **CPU**，有 NVIDIA 显卡先选 **NVIDIA GPU**。只有标准 GPU 模式无法运行时才选 **Legacy GPU**。
 3. 安装完成后从 fnOS 应用入口打开语音工作台。页面要求访问密钥时，从后台的「访问与安全 → 登录与密钥」获取。
 4. 保留 Kokoro 和示例文字，点「立即生成」。第一次可能要下载模型。生成完成后点击「下载」，保存一段 WAV。
@@ -72,13 +72,3 @@ ANGEVOICE_AUDIO_AAC_BITRATE=96k
 升级或重新创建容器时，必须保留上述目录。模型不包含在 FPK 内；首次使用某个模型时可能需要下载资产并等待 Worker 加载。
 
 升级前请备份上表目录和本地覆盖配置。升级会清理旧版生成的临时文件 `${TRIM_PKGVAR}/docker/.env`、`${TRIM_PKGVAR}/app/docker/.env` 和 `${TRIM_PKGVAR}/cmd/_mode_env.sh`。若曾手动编辑过这些文件，请先备份修改，升级后通过向导或管理后台重新设置。[安全说明](SECURITY.md)
-
-## 本地打包
-
-检出要打包的版本标签，再运行以下命令。
-
-```bash
-bash scripts/build_fnos_release.sh --sign dist/AngeVoice.fpk
-```
-
-签名模式需要支持签名的 `fnpack`，并使用它在本机已配置的开发者证书。若环境中指定了发行标签，标签须与应用版本一致。省略 `--sign` 可构建本地调试用的无签名包。两种模式都生成 FPK、文件清单和 SHA-256 校验文件。安装前确认包内引用的同版本镜像已发布，并在测试设备验证最终包的安装或升级。 [飞牛应用签名](https://developer.fnnas.com/docs/quick-started/app-signing)
