@@ -76,7 +76,8 @@ def test_promotion_checks_entire_matrix_before_first_write(monkeypatch, tmp_path
             return SimpleNamespace(returncode=0)
         assert cmd[3] == "inspect"
         profile = ref.split("angevoice-")[-1].split("@")[0].split(":")[0]
-        final = profile == "legacy-gpu" and ref.startswith("ghcr.io/")
+        repository = ref.partition("@")[0].partition(":")[0]
+        final = repository == "ghcr.io/example/angevoice-legacy-gpu"
         if ref.endswith(lock["tag"]) and ref not in writes:
             if fault == "version-conflict" and final:
                 return SimpleNamespace(returncode=0, stdout='{"digest":"different"}')
