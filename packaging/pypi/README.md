@@ -6,7 +6,7 @@ Those packages include runtime components that a Python wheel does not.
 
 ## Python distribution
 
-Use a fresh CPython 3.12 environment. Install the wheel or source distribution with its
+This is a build profile, not a PyPI release. Use a fresh CPython 3.12 environment. Install the wheel or source distribution with its
 dependencies, not with `--no-deps`. Run `angevoice --version`, then `angevoice serve --help`.
 Weights and voice assets are downloaded or supplied separately. Running the command
 line alone does not verify synthesis.
@@ -24,7 +24,8 @@ even on a CPU host. For a NAS or a limited connection, prefer the CPU Docker ima
   [piper-phonemize-fix 1.2.2](https://pypi.org/project/piper-phonemize-fix/1.2.2/)
   rather than Git/Docker's Piper 1.3.0 wheels. Do not install both in one environment:
   they provide the same `piper_phonemize` module. Wheel availability varies by platform.
-- CosyVoice 3 and Ming-Omni require matching audio.cpp native libraries and model files.
+- CosyVoice 3 and Ming-Omni require matching audio.cpp libraries and GGUF weights.
+  Ming-Omni also needs the matching `ming_omni_tts.json`.
   The wheel does not supply them, system media libraries or GPU drivers. Prefer the
   corresponding Docker image if you want a ready-made runtime.
 

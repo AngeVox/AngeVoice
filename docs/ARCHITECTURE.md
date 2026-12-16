@@ -15,6 +15,7 @@
 | `engines/` | 产品 ID、能力、Provider policy、参数 schema 与 Adapter | `capabilities.py` 统一提供静态能力；Registry 负责解析和按需构造，引擎不回指 Registry |
 | `workers/` | 通用子进程调度、队列、取消、超时和退出诊断 | 通过可信 `EngineWorkerSpec.factory` 构造；不导入具体引擎 |
 | `engine.py`、`moss_engine*`、`zipvoice/` | 模型专属加载、推理、设备和资源生命周期 | 不让公共路由承担具体模型实现 |
+| `engines/adapters/cosyvoice3.py`、`engines/adapters/ming_omni.py` | 调用各自的 audio.cpp 运行库，读取匹配的 GGUF 文件 | Ming-Omni 还要加载模型规格 JSON；两种 GPU 镜像都不含这两个模型的 CPU 运行库 |
 | `config.py`、`config_env*`、配置字段定义 | 读取配置并处理环境变量 | 管理后台和环境变量共享字段定义 |
 | `model_sources.py`、`model_source_probe.py` | 下载来源策略与 HTTP 探测传输 | 保留 offline/revision/fallback；共享 URL 与重定向校验 |
 | `security.py`、`admin_auth.py` | API 会话与来源校验、管理员凭据认证 | Admin 使用 Basic；API 使用 key、token 或签名 Cookie |
@@ -47,7 +48,7 @@ Manager 在同一锁域中管理加载、失败重建、provider 替换与借用
 
 Docker/fnOS 默认开放五个模型并关闭启动预载。Kokoro、MOSS 和 ZipVoice 默认启用各自的进程隔离开关。CosyVoice 3 和 Ming-Omni 通过独立工作进程调用原生库。首次生成唤醒模型；单个 Manager 只允许一个热模型，切换、空闲卸载和显式释放结束相应 worker。库级调用仍可关闭隔离。应用 lifespan 关闭时停止新借用、取消或等待活动请求、释放资源；失败的释放保留可诊断或重试边界。
 
-**普通取消保留已加载模型。** 请求取消代次和 request_id 防止旧帧污染下一请求；取消排空截止不主动 kill。原生 ONNX/CUDA 任务可能继续运行，消费者结束不等于推理线程已退出。故障超时、显式 force、空闲卸载独立处理；故障恢复重建队列，不复用被强杀进程的旧队列。
+**取消处理因模型而异。** 一般情况下，取消请求保留已加载的模型。请求取消代次和 `request_id` 防止旧帧污染下一请求。Ming-Omni 原生流式启用 `terminate_on_cancel`，取消时可结束工作进程，下一次请求再加载。原生 ONNX/CUDA 任务可能继续运行，消费者结束不等于推理线程已退出。故障超时、显式 force、空闲卸载独立处理；故障恢复重建队列，不复用被强杀进程的旧队列。
 
 Kokoro 的同步 executor 归引擎实例持有，卸载阻止新提交并等待已接收工作退出；等待不持模型锁。MOSS producer 在实际退出前保持 runtime 锁，codec 清理不覆盖主异常。Kokoro 与 ZipVoice 加载先局部构造，成功后发布实例引用；失败可重试，但不保证原生分配器或异常 traceback 立即释放内存。
 
@@ -75,4 +76,4 @@ Admin 分别更新服务状态和运行配置。每个资源独立取消旧读�
 
 ## 部署与测试范围
 
-运行多个服务实例时，请分别管理配置和模型资源。模型文件按文件更新，升级前应保存现有配置和资产。行为与资源测试见 [运行测试](TESTING.md)，已经测试过的模型和硬件见 [依赖版本与硬件兼容性](DEPENDENCY_SECURITY.md)。
+运行多个服务实例时，请分别管理配置和模型资源。模型文件按文件更新，升级前应保存现有配置和资产。行为与资源测试见 [运行测试](TESTING.md)，设备选择见[依赖版本与硬件兼容性](DEPENDENCY_SECURITY.md)，速度对比见[不同设备的合成速度](NATIVE_TTS_BENCHMARK.md)。

@@ -65,23 +65,12 @@ fi
 
 ## 装入发行镜像
 
-手动触发 GitHub Actions 的 **Build pinned native runtime inputs**。它生成 CPU amd64、CPU arm64、CUDA 11.8 和标准 CUDA 12.6 的库与 `manifest.json`，不会发布镜像。检查构建记录和实卡结果，再把该运行 ID 和已审核的清单 SHA-256 分别设置为仓库变量 `ANGEVOICE_NATIVE_BUNDLE_RUN_ID` 和 `ANGEVOICE_NATIVE_MANIFEST_SHA256`。容器发布流程在任何推送前先检查四套输入。分支 CI 可不带运行库；它不是发行镜像。版本构建先按摘要暂存，完整镜像和四组实机证据通过后再晋级，详见[镜像与音频发布门禁](RELEASE_GATE.md)。
+手动触发 GitHub Actions 的 **Build pinned native runtime inputs**。它生成 CPU amd64、CPU arm64、CUDA 11.8 和标准 CUDA 12.6 的库与 `manifest.json`，不会发布镜像。检查构建记录和实卡结果，再把该运行 ID 和已审核的清单 SHA-256 分别设置为仓库变量 `ANGEVOICE_NATIVE_BUNDLE_RUN_ID` 和 `ANGEVOICE_NATIVE_MANIFEST_SHA256`。容器发布流程在任何推送前先检查四套输入。分支 CI 可不带运行库；它不是发行镜像。
 
 维护者本地可把同一份审核过的制品解包到 `docker/native-bundle/`，构建时显式传入 `NATIVE_BUNDLE_REQUIRED=1` 与 `NATIVE_MANIFEST_SHA256`。Legacy 镜像只装入 `cu118-amd64`，标准 GPU 镜像只装入 `cu126-amd64`。镜像内的运行库与配置位于 `/opt/angevoice/native`，发行来源和摘要随镜像可查；权重仍在独立数据卷。
 
-## 实卡验证
+## 部署后确认设备
 
-1. 在隔离环境只映射一张卡。用 `nvidia-smi --query-gpu=name,uuid,compute_cap,driver_version --format=csv` 记录实卡、驱动，另记运行镜像摘要、工具链、构建物和权重哈希。不要把 `nvidia-smi` 顶部的 CUDA 版本当容器工具链版本。
-2. 依照[模型配置](MODEL_RUNTIME.md)启用两个模型。将 `COSYVOICE3_LIBRARY_PATH` 和 `MING_OMNI_LIBRARY` 分别指向同档位、只读挂载的两份新库，配置匹配权重、Ming JSON，设置 `COSYVOICE3_EXECUTION_PROVIDER=cuda`、`MING_OMNI_PROVIDER=cuda`、`MING_OMNI_STREAMING_ENABLED=true`。关闭合成缓存，在服务进程设置 `CUDA_DISABLE_PTX_JIT=1`，不要设置 `CUDA_FORCE_PTX_JIT`。
-3. 在同次启动的目标容器内对两份库执行 `ldd`、`sha256sum`。不允许缺依赖、加载构建机 stub 或哈希与构建清单不符。分别合成时核对工作进程 `/proc/<pid>/maps` 的实际库路径和设备占用。记录与下面音频报告绑定，不复用别轮记录。
-4. 配置本次测试服务的 `BASE_URL`、临时 `API_KEY` 和已获授权的 `SHARED_SMOKE_VOICE`，只通过环境传入，不写入报告。选择未使用过的输出目录：
-
-```bash
-export OUT_DIR="$(mktemp -d)/audio"
-python3 scripts/speech_matrix.py --gate --models cosyvoice3,ming-omni --stream
-python3 scripts/check_native_cuda.py --audio "$OUT_DIR"
-```
-
-检查覆盖无缓存短句、长句和 WebSocket，两模型均需实际 CUDA 且无 CPU 回退。CosyVoice 3 接受分句流；Ming-Omni 本轮要求原生多包，不以分句回退代替。另测一次取消后重试、空闲卸载后重载、长文尾句与显存峰值；OOM、缺音和错误设备都不通过。验证后恢复常规 JIT 设置。**没有对应设备的结果只能标为未测试。** 回滚时恢复原镜像、运行库路径和环境配置，不改动权重及音色。
+合成一次，在管理后台查看请求设备、实际设备和回退状态。只有实际使用 CUDA 才能证明该模型在本机启用了显卡加速；有对应编译目标不保证驱动、显存或算子兼容。为减小镜像体积，标准 CUDA 12.6 和 Legacy CUDA 11.8 镜像都不额外打包这两套 CPU 运行库。CosyVoice 3 与 Ming-Omni 在 GPU 镜像中不会自动改跑 CPU。需要 CPU 合成时请选 CPU 镜像，或在开发环境中显式挂载匹配的 CPU 库并选择 CPU。
 
 依据：[当前显卡算力](https://developer.nvidia.com/cuda/gpus) · [旧显卡算力](https://developer.nvidia.com/cuda/gpus/legacy) · [12.6 编译目标](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-compiler-driver-nvcc/index.html) · [Linux 驱动表](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-toolkit-release-notes/index.html) · [13.0 架构变动](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/index.html) · [Blackwell 兼容性](https://docs.nvidia.com/cuda/blackwell-compatibility-guide/index.html)。

@@ -1,6 +1,6 @@
 # 故障排查
 
-先核对实际版本、部署画像和已保存配置。本文示例使用 GPU 端口 8101；CPU/legacy 默认分别为 8100/8102。认证、字段与响应见 [API 参考](API_REFERENCE.md)。
+先核对版本、运行模式和已保存的设置。以下命令以 Docker 标准 GPU 端口 8101 为例；Docker 的 CPU 和 Legacy GPU 端口默认分别为 8100 和 8102。飞牛各模式默认都是 8101，请以安装时填写的端口为准。认证、字段与响应见 [API 参考](API_REFERENCE.md)。
 
 如果启动预加载失败、管理凭据文件不可读，或升级后找不到新保存的音频，先看 [数据保留与恢复](RECOVERY.md)。
 
@@ -22,7 +22,7 @@ curl http://127.0.0.1:8101/health
 
 从 `v2.7.2` 起，可使用 `/livez` 单独检查 HTTP 进程是否响应，例如 `curl http://127.0.0.1:8101/livez`。`v2.7.1` 镜像使用 `/health`。
 
-宿主机访问映射端口 8101，不是容器内部 8000。反向代理须支持 WebSocket Upgrade、正确外部协议和 Host，信任转发头时必须限制直连后端；`KOKORO_TRUST_PROXY_HEADERS` 只用于限流地址判断，不替代 ASGI 代理信任配置。
+从宿主机访问时，请用映射端口（本例为 8101），不要用容器内部的 8000。反向代理须支持 WebSocket Upgrade、正确外部协议和 Host，信任转发头时必须限制直连后端；`KOKORO_TRUST_PROXY_HEADERS` 只用于限流地址判断，不替代 ASGI 代理信任配置。
 
 ## HTTPS 反代下浏览器请求 403
 
@@ -95,15 +95,17 @@ hf download hexgrad/Kokoro-82M-v1.1-zh \
 - 用 `GET /v1/models` 核对该服务器实际提供的模型 ID 和可用状态；没列出来时，检查部署配置是否启用了该模型。
 - MOSS 不可用时检查官方 `onnx_tts_runtime` 安装及 `MOSS_TTS_NANO_PATH`；仅复制 AngeVoice 源码不提供该 runtime。
 - x86-64 NVIDIA 主机先用标准 GPU。ARM64 使用 CPU 镜像。标准 MOSS 的 ONNX Runtime/CUDA/cuDNN 必须成套匹配，缺 cuDNN 9 时可能回退 CPU；不要单独降级某个库消除错误。
-- Legacy 下，MOSS 和 ZipVoice 优先使用 CUDA。升级前若只缓存了 ZipVoice 的 CPU 文件，先联网准备 CUDA 权重，或按[兼容模式说明](../docker/legacy-gpu/README.md)保留 CPU。生成后到模型管理查看实际设备和回退原因。CosyVoice 3、Ming-Omni 需要对应的 CUDA 11.8 运行库。
+- 标准 GPU 和 Legacy GPU 都会先为 MOSS 和 ZipVoice 请求 CUDA，失败时可按配置改用 CPU。若只缓存了 ZipVoice 的 CPU 文件，升级前先联网准备 CUDA 权重，或按[兼容模式说明](../docker/legacy-gpu/README.md)保留 CPU。
+- **CosyVoice 3 和 Ming-Omni 能不能用 CPU？** 能，请选 CPU 镜像。为减小镜像体积，标准 CUDA 12.6 和 Legacy CUDA 11.8 镜像都没有额外内置这两套 CPU 运行库，显卡不可用时不会自动改用 CPU。要切换，请先备份数据，再从原安装入口选择 CPU 模式。只改环境变量不能补上缺少的运行库。
+- **升级后少了两个模型？** 先检查飞牛向导中的模型选项，或 Docker 的 `docker/angevoice.local.env` 是否还限制着 `ANGEVOICE_ENABLED_MODELS`。如果模型已列出但无法使用，按[模型说明](MODEL_RUNTIME.md#按需下载权重)核对权重、运行库和模型配置。
 
-OOM 时保持单 worker/单并发，核对其他 GPU 进程，缩短参考录音或文本段。不要以切 CPU 后成功证明 CUDA 已恢复。依赖组合、Tesla P4 范围及旧 GPU 风险见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
+OOM 时保持单 worker/单并发，核对其他 GPU 进程，缩短参考录音或文本段。不要以切 CPU 后成功证明 CUDA 已恢复。可查看[依赖组合和旧显卡风险](DEPENDENCY_SECURITY.md)以及[不同设备的合成速度](NATIVE_TTS_BENCHMARK.md)。
 
 ## 克隆路径、输入与音质
 
 MOSS 参考录音通过 `/api/tts` multipart `prompt_audio`，或 WS 首包 `prompt_audio.data` 上传；它不是 Kokoro `.pt` 音色。服务端固定默认录音使用可读取的 `MOSS_PROMPT_AUDIO_PATH`。上传同时受总 HTTP 请求体限制和音频单文件限制，20 MiB 单文件上限不代表默认 2 MiB HTTP 请求允许 20 MiB 上传。
 
-ZipVoice 还需录音对应的 `prompt_text`，或保存 Profile。临时参考条件不会覆盖已经选择的有效 Profile。ZipVoice 官方建议短参考，服务最长 15 秒且不自动裁剪；MOSS 默认裁剪至 8 秒。网页录音须 HTTPS 或 localhost。
+ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆要同时提供录音和 `prompt_text`，不要再指定保存音色。使用已保存的音色时则无需上传录音。ZipVoice 和 CosyVoice 3 默认最长 15 秒，Ming-Omni 最长 8 秒；MOSS 默认裁剪至 8 秒。跨模型复用建议录 3–7 秒。网页录音需要 HTTPS 或 localhost。
 
 中英混合、音色相似度、吞字等需人工试听。先固定输入/种子，再小步改变分段和帧预算；网页卡顿但 WAV 正常时对照预缓冲。MOSS 已知混合语言限制及参数见 [音频调优](MOSS_AUDIO_QUALITY.md)。
 
@@ -112,6 +114,8 @@ URL、代码、日志、纯符号会被自然语言校验拒绝。数字与日�
 ## WS 无音频、停止后仍忙
 
 首包必须使用 `text`、正确音色和 `format:"pcm_s16le"` 或 `wav`，不要把 HTTP 的 `input` 当作 WS 文本字段。binary 模式先接 audio 元数据再接字节；PCM 按返回的采样率/声道解码。
+
+Ming-Omni 显示「已切换为分句播放」时，只是从原生流式改成按句发送，**没有切换到 CPU**。等待第一句完成即可。音乐、音效和带背景的语音不支持 WebSocket，请改用 HTTP 等待整段音频。
 
 普通 `cancel`/`stop` 不等于显式卸载。取消确认不代表底层线程已退出；有些独立进程会在中止任务时退出，下一次生成需要重新加载。请查看请求状态与实际 worker。反复失败先保存日志和状态，再重启，避免重启抹掉定位证据。
 

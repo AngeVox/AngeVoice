@@ -83,7 +83,9 @@ Object.assign(globalThis, {
         const {method, credentials, body} = options;
         writes.push([method, url, credentials, body]);
         if (method === 'DELETE') return Response.json({deleted: true});
-        if (method === 'POST') profile = {voice_id: body.get('voice_id'), name: body.get('name')};
+        if (method === 'POST') profile = {
+          voice_id: body.get('voice_id'), name: body.get('name') ?? profile?.name, edit_version: 'v' + writes.length,
+        };
         if (method === 'PATCH') profile.name = JSON.parse(body).name;
         return Response.json({profile});
       }
@@ -146,9 +148,32 @@ if (scenario === 'profiles') {
   assert.equal(writes[0][3].get('prompt_text'), 'Hello.');
   assert.equal(el('voice').value, 'demo');
   assert.equal(name.value, 'Original');
+  const id = el('zipvoice-profile-id');
+  assert.equal(id.value, '');
+  assert(!writes[0][3].has('replace_version'));
+  name.value = 'Another';
+  await click('zipvoice-save-profile'); // Changing just the name must not overwrite the last voice.
+  id.value = 'demo';
+  id.dispatchEvent(new Event('input'));
+  assert.equal(el('zipvoice-replace-profile').hidden, false);
+  await click('zipvoice-save-profile'); // Even a retyped ID is not consent.
+  let confirmCount = 0;
+  globalThis.confirm = message => { assert.match(message, /demo/); return ++confirmCount === 2; };
+  await click('zipvoice-replace-profile');
+  assert.equal(confirmCount, 0); // No replacement from a hidden draft.
+  el('zipvoice-profile-select').value = '';
+  el('zipvoice-profile-select').dispatchEvent(new Event('change'));
+  await click('zipvoice-replace-profile');
+  assert.equal(confirmCount, 1);
+  assert.equal(writes.length, 1);
+  assert.equal(id.value, 'demo');
+  await click('zipvoice-replace-profile');
+  assert.equal(writes[1][3].get('replace_version'), 'v1');
+  assert.equal(id.value, '');
+  assert.equal(el('zipvoice-replace-profile').hidden, true);
   await click('zipvoice-delete-profile');
   assert.equal(remove.dataset.confirming, 'demo');
-  assert.equal(writes.length, 1);
+  assert.equal(writes.length, 2);
   name.value = 'Updated';
   await click('zipvoice-update-profile');
   assert.equal(el('zipvoice-profile-select').options[1].textContent, 'Updated');
@@ -161,16 +186,17 @@ if (scenario === 'profiles') {
   await click('zipvoice-save-profile');
   await click('zipvoice-delete-profile');
   assert.equal(prompts, 2);
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
   assert.equal(remove.dataset.confirming, '');
   el('api-token').value = 'test-session';
   submitAccess();
   await settle();
   await click('zipvoice-delete-profile');
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
   await click('zipvoice-delete-profile');
   assert.equal(el('voice').value, '');
   assert.deepEqual(writes.map(entry => entry.slice(0, 3)), [
+    ['POST', '/v1/voice-profiles/zipvoice', 'same-origin'],
     ['POST', '/v1/voice-profiles/zipvoice', 'same-origin'],
     ['PATCH', '/v1/voice-profiles/zipvoice/demo', 'same-origin'],
     ['DELETE', '/v1/voice-profiles/zipvoice/demo', 'same-origin'],

@@ -4,7 +4,7 @@ AngeVoice 暂缓在 PyPI 发布。现有安装方式见 [安装与启动](../REA
 
 ## 发布条件
 
-PyPI 要求发行包的所有依赖都能通过索引解析，包括可选依赖。源码安装使用 GitHub 上的 Kokoro、Misaki 和 Piper Phonemize。发布前需确认公共索引中的版本适用于目标系统，并从实际构建的 wheel 验证三种模型的合成。[Python 直接 URL 依赖规则](https://setuptools.pypa.io/en/latest/userguide/dependency_management.html#direct-url-dependencies)
+PyPI 要求发行包的所有依赖都能通过索引解析，包括可选依赖。源码安装使用 GitHub 上的 Kokoro、Misaki 和 Piper Phonemize。发布前需确认公共索引中的版本适用于目标系统，从实际构建的 wheel 安装基础包，验证 Kokoro 合成，再为其他模型分别准备运行组件和权重，逐一验证。[Python 直接 URL 依赖规则](https://setuptools.pypa.io/en/latest/userguide/dependency_management.html#direct-url-dependencies)
 
 ## 构建并检查发行包
 
@@ -19,7 +19,7 @@ python scripts/check_pypi_dist.py dist
 
 检查脚本验证包名、版本、依赖和 `Requires-Python: ==3.12.*`。正式发布时传入与版本号匹配的 `--tag`。**PyPI Package** 工作流检查 Linux 和 Windows 的 Python 3.12 依赖解析、Piper 原生模块和命令行入口。不把这些检查当成真实合成；还需用同一份 wheel 在两个系统的空环境安装并合成，核对音频、许可证和模型依赖。PyPI 暂不发布，不影响 Docker 和 fnOS。
 
-从 wheel 验证 MOSS 时，安装官方 ONNX 运行组件，或将 `MOSS_TTS_NANO_PATH` 指向 OpenMOSS 源码。验证 ZipVoice 时，将 `ZIPVOICE_REPO_PATH` 指向包含 `zipvoice/` 的源码根目录。验证 Kokoro 英文语音时，在同一 Python 环境准备 `en_core_web_sm`，并选择已经下载的英文音色。[spaCy 英文模型](https://spacy.io/models/en#en_core_web_sm)
+从 wheel 验证 MOSS 时，安装官方 ONNX 运行组件，或将 `MOSS_TTS_NANO_PATH` 指向 OpenMOSS 源码。验证 ZipVoice 时，将 `ZIPVOICE_REPO_PATH` 指向包含 `zipvoice/` 的源码根目录。CosyVoice 3 和 Ming-Omni 需另备各自的 audio.cpp 运行库及 GGUF 权重，Ming-Omni 还需配套的 `ming_omni_tts.json`。验证 Kokoro 英文语音时，在同一 Python 环境准备 `en_core_web_sm`，并选择已经下载的英文音色。[spaCy 英文模型](https://spacy.io/models/en#en_core_web_sm)
 
 ## 使用 GitHub Trusted Publishing
 

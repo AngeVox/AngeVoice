@@ -22,7 +22,9 @@
 
 本服务的其他用户也能使用共用库里的录音和原文，请先取得授权。MOSS 自己合成不用原文，但保存时仍要填写，其他模型才用得上。能否使用某条录音，以当前模型的时长上限为准。Kokoro 只用预置音色。
 
-原有 ZipVoice 和 CosyVoice 3 的模型专用音色不会迁移或覆盖，仍可用原来的入口选择。删除共用音色后，所有模型都不能再引用它。
+原有 ZipVoice 和 CosyVoice 3 的模型专用音色不会自动迁移或覆盖，仍可用原来的入口选择。删除共用音色后，所有模型都不能再引用它。
+
+要更新模型专用音色的录音，先记下要替换的音色 ID。切到「临时克隆」，上传或录制新的 WAV，填入录音原文和原音色 ID，再点「替换录音」并确认。名称不变；被替换的录音和原文无法在工作台恢复。如果提示音色已变更，先刷新列表、核对后再试。只想改名就点「更新名称」。共用库不支持替换录音。
 
 ## CPU 与空闲回收
 
@@ -49,18 +51,20 @@
 
 - **MOSS-TTS-Nano**：上传录音后即可生成，参考录音的默认裁剪上限为 8 秒。[MOSS 音频调优](MOSS_AUDIO_QUALITY.md)
 - **ZipVoice**：上传录音后，在「录音里念的文字」填写完全对应的原文。想在下次直接使用这组录音和原文，可以将它们保存为音色。
+- **CosyVoice 3**：上传录音并填写原文，最长 15 秒。也可以直接选已保存的音色。
+- **Ming-Omni**：先选「克隆」，再上传录音并填写原文，最长 8 秒。也可以选共用音色。不要同时填写「音色描述」。
 
 想缩短 ZipVoice 的合成等待，可用少于 3 秒的单人录音。AngeVoice 默认接受最长 15 秒的参考录音，并保留上传录音的完整时长。管理员可在后台调整上传上限。[ZipVoice 参考录音建议](https://github.com/k2-fsa/ZipVoice#31-prompt-length)
 
 ## 试用 CosyVoice 3
 
-上传一段最长 15 秒的参考录音并填写对应原文，或选择已保存的音色。参考录音须为单声道或双声道，采样率为 8–192 kHz。保存音色时请上传 WAV 文件。打开「边生成边播放」后，第一句生成完即可开始播放，后续句子依次生成。关闭后，等整段生成完成再播放。只用 CPU 时，建议关闭「边生成边播放」，等整段合成完成再听；这是离线合成，不是关闭网络。两模型的设备实测见 [CPU / GPU 合成速度](NATIVE_TTS_BENCHMARK.md)。
+上传一段最长 15 秒的参考录音并填写对应原文，或选择已保存的音色。参考录音须为单声道或双声道，采样率为 8–192 kHz。保存音色时请上传 WAV 文件。打开「边生成边播放」后，第一句生成完即可开始播放，后续句子依次生成。关闭后，等整段生成完成再播放。只用 CPU 时，建议关闭「边生成边播放」，等整段合成完成再听；这是离线合成，不是关闭网络。设备选择见 [CPU / GPU 合成方式](NATIVE_TTS_BENCHMARK.md)。
 
 正式 Docker 和飞牛镜像已内置运行库，先[下载权重](#按需下载权重)即可。**仅自行从源码运行或手动覆盖运行库时**，管理员才需准备与设备匹配的 audio.cpp 共享库和 [Fun-CosyVoice3-0.5B-2512 Q8_0 GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/e6b3a235765c7ded60d53f3bd40429cec9157c31/CosyVoice3-GGUF)，按下面的设置重启服务。
 
 - 在 `ANGEVOICE_ENABLED_MODELS` 的逗号分隔列表中加上 `cosyvoice3`。
 - 将 `COSYVOICE3_LIBRARY_PATH` 和 `COSYVOICE3_WEIGHTS_PATH` 分别指向共享库和权重文件。Docker 环境填写容器内可读取的路径。
-- 将 `COSYVOICE3_EXECUTION_PROVIDER` 设为 `cuda` 或 `cpu`，省略时使用 CPU。如需自定义参考音色存放位置，设置 `COSYVOICE3_PROFILES_DIR`。
+- 按运行库类型将 `COSYVOICE3_EXECUTION_PROVIDER` 设为 `cuda` 或 `cpu`。源码环境未指定内置运行库时默认使用 CPU；正式镜像则跟随[所选模式](#查看正在使用-cpu-还是-gpu)。需要自定义音色存放位置时，设置 `COSYVOICE3_PROFILES_DIR`。
 
 通过 API 上传临时参考时，使用 `POST /api/tts` 的表单，传入 `model=cosyvoice3`、`text`、`prompt_audio` 和 `prompt_text`。复用保存音色时，可以向 `POST /v1/audio/speech` 提交 JSON，填写模型、`input` 和音色 ID（`voice`）。若要逐句接收音频，使用 `/ws/v1/tts`。[API 参考](API_REFERENCE.md)
 
@@ -83,19 +87,21 @@
 
 ### 管理员安装 Ming-Omni
 
-正式 2.7.3 镜像内置与所选画像匹配的运行库和 Ming 模型配置，不必手动下载 `libaudiocpp.so` 或 JSON。两种模型的权重仍按需下载。自行从源码开发或手动覆盖库时，才需另备匹配的共享库和配置；[上游构建与校验](NATIVE_CUDA_RELEASE.md)有对应的固定版本。
+正式 2.7.3 镜像已包含运行库和 Ming 模型配置，不必手动下载 `libaudiocpp.so` 或 JSON。只需[准备 Ming-Omni 权重](#按需下载权重)。请选择 `orig` 版 GGUF，不要用 CosyVoice 3 的 `Q8_0` 文件或上游的 Python 权重代替。
 
-## 在 Docker 中启用可选模型
+自行从源码运行时，在 `ANGEVOICE_ENABLED_MODELS` 中加上 `ming-omni`。用 `MING_OMNI_LIBRARY` 指向[带兼容补丁的运行库](NATIVE_CUDA_RELEASE.md)，`MING_OMNI_MODEL_SPEC` 指向配套的 `ming_omni_tts.json`，`MING_OMNI_WEIGHTS` 指向 `Ming-Omni-TTS-0.5B-orig.gguf`。按运行库类型将 `MING_OMNI_PROVIDER` 设为 `cpu` 或 `cuda`，再启动服务。
+
+## 在 Docker 中使用 CosyVoice 3 和 Ming-Omni
 
 1. 进入原 Compose 部署目录，启动包含原生运行库的正式镜像。CPU 镜像使用 CPU，两种 GPU 镜像均默认使用 CUDA。
 2. 正式 2.7.3 Docker 和飞牛 FPK 已默认开放五个模型。只有早前在 `docker/angevoice.local.env` 明确限制了模型时，才需要保留旧名单并补上 `cosyvoice3` / `ming-omni`，再用原入口重建容器。手动 Compose 用户在原目录带上原配置运行 `docker compose up -d`；一键安装和飞牛用户[不要直接改用手动 Compose](DEPLOYMENT_PROFILES.md#cpu-配额与重启)。
-3. 按下面的命令准备权重，在「管理后台 → 模型管理」检查文件和实际运行设备，再在 Studio 生成一句短语音。长文可先关闭「边生成边播放」。在两种 GPU 镜像中均可设置 `MING_OMNI_STREAMING_ENABLED=true` 使用原生流式；未启用时按分句播放。
+3. 按下面的命令准备权重，在「管理后台 → 模型管理」检查文件。在 Studio 生成一句短语音，再回到后台查看实际运行设备。长文可先关闭「边生成边播放」。
 
 运行库和 Ming JSON 位于镜像的 `/opt/angevoice/native/`，不会被 `/app/models` 挂载覆盖。权重、音色仍和以前一样留在数据目录。自带库仅适用于受支持的正式镜像；普通分支开发镜像可以不打入运行库。飞牛用户参见[安装向导](FNOS_FPK.md)。
 
 ### 按需下载权重
 
-在「管理后台 → 模型管理」查看可选模型缺少的文件和配置。放好文件后点「检测模型文件」，即可更新模型状态。修改部署环境变量后，需要让服务重新读取配置。
+在「管理后台 → 模型管理」查看所选模型缺少的文件和配置。放好文件后点「检测模型文件」，即可更新模型状态。修改部署环境变量后，需要让服务重新读取配置。
 
 下载命令只准备权重。若使用自己构建且未内置运行库的开发镜像，请先按 [运行库指南](NATIVE_CUDA_RELEASE.md)准备好运行库，或先用默认模型。
 
@@ -110,7 +116,7 @@ docker compose exec angevoice-cpu angevoice prepare-weights ming-omni --output /
 
 **第一次生成要等很久？** 每次重新加载这两个模型时，服务都会读取整个权重文件并校验完整性。机械硬盘上的首次加载可能较慢，即使用显卡也要等待读盘。建议将权重放在本机 SSD 上。使用 Docker 时，请将 SSD 上的模型目录挂载到容器内对应路径。经常使用同一个模型时，可在管理后台的「服务与文件」中开启启动加载，并适当延长空闲释放时间。这样会占用更长时间的内存和显存。
 
-CosyVoice 3 和 Ming-Omni 都支持魔搭（ModelScope）和 Hugging Face，沿用后台「模型来源」设置。也可单次指定优先源，例如在上面的命令末尾加 `--source modelscope`；失败或检验不匹配才切另一站。离线配置不联网。两站文件均以固定 SHA-256 和大小验收，已经存在且不匹配的文件不会被覆盖。
+CosyVoice 3 和 Ming-Omni 都支持魔搭（ModelScope）和 Hugging Face，沿用后台「模型来源」设置。也可单次指定优先源，例如在上面的命令末尾加 `--source modelscope`；失败或检验不匹配才切另一站。离线配置不联网。从任一站下载都会核对预先记录的 SHA-256 和文件大小，已经存在且不匹配的文件不会被覆盖。
 
 选择「自动」时，从实际执行下载的机器并行读取两站权重各最多 64 KiB，按响应选择优先源；差距不明显或样本不可用时，沿用既有连通性和地区判断。探测沿用进程代理环境，不按浏览器 IP 硬选；小样本不是整文件测速。
 
@@ -130,7 +136,11 @@ CosyVoice 3 和 Ming-Omni 都支持魔搭（ModelScope）和 Hugging Face，沿�
 
 ## 流式播放与首次等待
 
-开启流式播放后，Studio 先提交完整文本，再陆续接收音频并播放，不是边输入边朗读。Kokoro 和 ZipVoice 通常先生成一段再播，较长的第一句可能需要多等一会儿。生成过程中可以点「停止」，然后修改文字或开始下一次生成。
+开启「边生成边播放」后，Studio 先提交完整文本，再陆续播放返回的音频。生成过程中可以点「停止」，修改文字后再生成。
+
+- **Kokoro、ZipVoice 和 CosyVoice 3** 先生成一句或一段再播。第一句越长，通常等得越久。
+- **MOSS** 默认逐帧解码，分小包播放。如果句子交界处有杂音，可试着关闭[实时解码](MOSS_AUDIO_QUALITY.md)。
+- **Ming-Omni** 的朗读和克隆默认按句播放。标准和 Legacy GPU 镜像都可以设置 `MING_OMNI_STREAMING_ENABLED=true`，重建容器后尝试在第一句完成前就播放音频。若原生流式在发出第一包音频前失败，服务会尝试一次分句播放。**这只改变音频的发送方式，不会切换到 CPU。** 已发出音频后不会自动从头再读。音乐、音效和带背景的语音需要等整段生成后再听。
 
 默认 Docker 和 fnOS 安装会在第一次生成时加载模型。长时间闲置或切换模型后，下次生成也可能需要重新加载。需要缩短首次等待时，可在管理后台启用「启动时加载模型」。这会提前占用内存或显存。[Docker 部署设置](DEPLOYMENT_PROFILES.md)
 
@@ -141,7 +151,9 @@ CosyVoice 3 和 Ming-Omni 都支持魔搭（ModelScope）和 Hugging Face，沿�
 | Docker 模式 | Kokoro | MOSS-TTS-Nano | ZipVoice | CosyVoice 3 / Ming-Omni |
 | --- | --- | --- | --- | --- |
 | CPU | CPU | CPU | CPU | CPU |
-| 标准 GPU | CUDA | CUDA 优先，可回退 CPU | CUDA 优先，可回退 CPU | CUDA |
-| 旧版 GPU 兼容模式 | CUDA | CUDA 优先，可回退 CPU | CUDA 优先，可回退 CPU | CUDA |
+| 标准 GPU（CUDA 12.6） | CUDA | CUDA 优先，可回退 CPU | CUDA 优先，可回退 CPU | CUDA，不自动回退 CPU |
+| Legacy GPU（CUDA 11.8） | CUDA | CUDA 优先，可回退 CPU | CUDA 优先，可回退 CPU | CUDA，不自动回退 CPU |
+
+**CosyVoice 3 和 Ming-Omni 都能用 CPU。** 为了减小镜像体积，两种 GPU 镜像都只带相应版本的 CUDA 库，没有再放入这两套 CPU 运行库。如果显卡不兼容或显存不足，想改用 CPU，请在原安装入口选择 CPU 镜像。只改设备参数不会补装运行库。
 
 通过 API 排查时，用 `/v1/models` 查看 `requested_provider` 和 `actual_provider`，再用 `fallback` 和 `fallback_reason` 确认是否回退及原因。如果后台显示模型处于休眠，可以发起一次合成再查看设备状态。[故障排查](TROUBLESHOOTING.md)

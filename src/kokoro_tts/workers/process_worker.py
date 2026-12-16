@@ -199,6 +199,10 @@ class EngineProcessClient:
                 daemon=True,
             )
             self._process.start()
+            # Spawn has transferred its descriptors. Only the child produces
+            # results: keeping the parent's writer open suppresses EOF when the
+            # child exits partway through a frame, even with Queue.get(timeout).
+            self._result_queue._writer.close()
 
     def close(self, *, kill: bool = False) -> None:
         # 强制释放/取消必须能够杀死卡住的推理，即使请求线程持有 _request_lock。
@@ -268,9 +272,7 @@ class EngineProcessClient:
         """进程已退出后读取其回执；其他请求的残留消息不决定关闭结果。"""
         if self._result_queue is None:
             return "worker_protocol_failed"
-        # 父进程只读结果；子进程退出后关闭父端未使用的写端。
-        # 否则部分帧缺少余下字节时，父端自身仍持有写端，读取不会得到 EOF。
-        # Queue 没有公开的半关闭 API，此处限定现有 multiprocessing.Queue。
+        # Normally closed at spawn; idempotent for any partially started generation.
         with suppress(Exception):
             self._result_queue._writer.close()
         while True:
@@ -415,7 +417,7 @@ class EngineProcessClient:
     def _poll_stream(self, request_id, remaining):
         self._raise_if_worker_exited()
         try:
-            raw = self._require_result_queue().get(timeout=min(0.2, remaining))
+            raw = self._get_result(timeout=min(0.2, remaining))
         except queue.Empty:
             return None
         result = _worker_result_from_raw(raw, engine_id=self.engine_id)
@@ -498,7 +500,7 @@ class EngineProcessClient:
         while time.monotonic() < tail_deadline and time.monotonic() < tail_hard_deadline:
             tail_remaining = tail_deadline - time.monotonic()
             try:
-                raw = self._require_result_queue().get(timeout=min(0.05, max(0.001, tail_remaining)))
+                raw = self._get_result(timeout=min(0.05, max(0.001, tail_remaining)))
             except queue.Empty:
                 break
             tail = _worker_result_from_raw(raw, engine_id=self.engine_id)
@@ -562,7 +564,7 @@ class EngineProcessClient:
                 raise EngineProcessTimeoutError(f"{self.engine_id} worker 请求超时：{timeout}s")
             self._raise_if_worker_exited()
             try:
-                raw = self._require_result_queue().get(timeout=min(0.2, remaining))
+                raw = self._get_result(timeout=min(0.2, remaining))
             except queue.Empty:
                 continue
             result = _worker_result_from_raw(raw, engine_id=self.engine_id)
@@ -583,6 +585,22 @@ class EngineProcessClient:
                 code="worker_process_failed",
                 message=f"{self.engine_id} worker 异常退出，退出码：{code}",
             )
+
+    def _get_result(self, *, timeout: float):
+        result_queue = self._require_result_queue()
+        try:
+            return result_queue.get(timeout=timeout)
+        except (EOFError, OSError):
+            reason = "worker 回传结果时通道关闭"
+            with self._lifecycle_lock:
+                # A concurrent forced release may already have retired this
+                # generation. Never close its replacement.
+                if self._result_queue is result_queue:
+                    was_loaded = self._loaded
+                    self._close_locked(kill=True)
+                    self._unhealthy = was_loaded
+                    self._last_exit_reason = reason
+            raise EngineError(code="worker_process_failed", message=f"{self.engine_id} {reason}") from None
 
     def _require_result_queue(self):
         if self._result_queue is None:

@@ -650,9 +650,10 @@ def test_b3c_credentials_use_semantic_feedback_state_and_static_i18n_contracts()
     assert confirm.count("toast(t('credentials.enter_username_password'), true)") == 1
     assert "setCredentialFeedback('credentials.saving', {}, credentialPendingState)" in confirm
     assert "setCredentialFeedback('credentials.saved', {}, credentialSuccessState)" in confirm
-    assert "const params = { message: err.message };" in confirm
-    assert "setCredentialFeedback('credentials.save_failed', params, credentialErrorState)" in confirm
-    assert "toast(t('credentials.save_failed', params), true)" in confirm
+    assert "err.message" not in confirm.split("$('download-diagnostics-btn')")[0]
+    assert "setCredentialFeedback('credentials.save_failed', {}, credentialErrorState)" in confirm
+    assert "toast(t('credentials.save_failed', { message: t('credentials.check_and_retry') }), true)" in confirm
+    assert "t('credentials.check_and_retry')" in feedback
     assert "toast(t('toast.credentials_saved'));" in confirm
     assert "api('/admin/api/security/credentials'," in confirm
     assert "method: 'PUT'" in confirm

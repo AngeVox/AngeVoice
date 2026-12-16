@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import time
 from pathlib import Path
@@ -49,12 +50,16 @@ class ReferenceVoiceProfileStore:
     def load(self, voice_id: str) -> dict[str, Any] | None:
         path = self._dir(voice_id) / "profile.json"
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
         except FileNotFoundError:
             return None
         audio = self._audio_path(path.parent, data)
         if not audio.is_file():
             return None
+        # Old profiles need a stable edit token without a migration or a write on read.
+        if "edit_version" not in data:
+            data["edit_version"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         data["reference_audio_path"] = str(audio)
         return data
 
@@ -74,8 +79,26 @@ class ReferenceVoiceProfileStore:
                 profiles.append(profile)
         return profiles
 
+    def _prepare_save_locked(
+        self, folder: Path, voice_id: str, *, create_only: bool, replace_version: str | None,
+    ) -> dict[str, Any] | None:
+        if create_only:
+            if replace_version is not None:
+                raise ValueError("新建音色时不能指定替换版本")
+            if folder.exists():
+                raise FileExistsError("此音色 ID 已存在，换一个 ID 即可")
+            folder.mkdir()
+            return None
+
+        # A stale replacement must never recreate a deleted voice.
+        previous = self.load(voice_id)
+        if not replace_version or not previous or previous["edit_version"] != replace_version:
+            raise FileExistsError("音色已更改或删除，请刷新列表后重新确认")
+        return previous
+
     def save(self, *, voice_id: str, prompt_text: str, audio_bytes: bytes, name: str = "", filename: str = "reference.wav", description: str = "", tags: list[str] | None = None,
-             create_only: bool = False, duration_seconds: float | None = None) -> dict[str, Any]:
+             create_only: bool = True, duration_seconds: float | None = None,
+             replace_version: str | None = None) -> dict[str, Any]:
         voice_id = self.validate_voice_id(voice_id)
         prompt_text = str(prompt_text or "").strip()
         if not prompt_text:
@@ -84,9 +107,11 @@ class ReferenceVoiceProfileStore:
             raise ValueError("参考音频不能为空")
         with self._lock():
             folder = self._dir(voice_id)
-            if create_only and (folder / "profile.json").exists():
-                raise FileExistsError("此音色 ID 已存在，换一个 ID 即可")
-            folder.mkdir(parents=True, exist_ok=True)
+            previous = self._prepare_save_locked(folder, voice_id, create_only=create_only, replace_version=replace_version)
+            if previous is not None:
+                name = previous.get("name", voice_id)
+                description = previous.get("description", "")
+                tags = previous.get("tags", [])
             audio_digest = hashlib.sha256(audio_bytes).hexdigest()
             revision = hashlib.sha256((voice_id + "\n" + prompt_text + "\n" + audio_digest).encode("utf-8")).hexdigest()[:16]
             payload = {
@@ -99,6 +124,7 @@ class ReferenceVoiceProfileStore:
                 "tags": [str(item).strip() for item in (tags or []) if str(item).strip()][:20],
                 "reference_audio_sha256": audio_digest,
                 "revision": revision,
+                "edit_version": secrets.token_hex(16),
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             if duration_seconds is not None:
@@ -143,6 +169,8 @@ class ReferenceVoiceProfileStore:
                 profile["description"] = str(description or "").strip()
             if tags is not None:
                 profile["tags"] = [str(item).strip() for item in tags if str(item).strip()][:20]
+            # The synthesis revision only covers the audio and transcript, not metadata.
+            profile["edit_version"] = secrets.token_hex(16)
             profile["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             temp = path.with_suffix(".json.tmp")
             temp.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

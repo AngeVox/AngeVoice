@@ -232,3 +232,57 @@ def test_install_cli_only_manages_owned_containers(tmp_path, scenario, actions):
         assert runtime.read_text() == "before\n"
     if scenario == "cleanup-failed":
         assert "自动恢复未完成" in result.stdout and list(tmp_path.glob("tmp.*/keep"))
+
+@pytest.mark.parametrize("live,expected", [
+    (
+        {"Memory": 8 << 30, "MemoryReservation": 4 << 30, "MemorySwap": -1},
+        {"mem_limit": 8 << 30, "mem_reservation": 4 << 30, "memswap_limit": -1},
+    ),
+    (
+        {"Memory": 8 << 30, "MemoryReservation": 0, "MemorySwap": 12 << 30},
+        {"mem_limit": 8 << 30, "memswap_limit": 12 << 30},
+    ),
+    (
+        {"Memory": 0, "MemoryReservation": 0, "MemorySwap": 0},
+        {},
+    ),
+])
+@pytest.mark.parametrize("incoming_limit", [0, 1 << 30], ids=["no-current-limit", "new-current-limit"])
+def test_rollback_snapshot_restores_live_memory_not_changed_compose(
+    tmp_path, monkeypatch, live, expected, incoming_limit,
+):
+    import json
+
+    from scripts.install.lib.snapshot import freeze
+
+    compose = {"services": {"angevoice-cpu": {
+        "mem_limit": incoming_limit,
+        "mem_reservation": 512 << 20,
+        "memswap_limit": 2 << 30,
+        "deploy": {"resources": {
+            "limits": {"memory": incoming_limit, "pids": 256},
+            "reservations": {"memory": 512 << 20},
+        }},
+    }}}
+    inspect = {
+        "Name": "/angevoice-cpu",
+        "Image": "sha256:" + "1" * 64,
+        "HostConfig": {**live, "NanoCpus": 3_200_000_000},
+        "Config": {"Env": ["VALUE=old"]},
+    }
+
+    def docker(args):
+        if args == ["docker", "compose", "config", "--format", "json"]:
+            return json.dumps(compose)
+        assert args == ["docker", "inspect", "--type", "container", "--format", "{{json .}}", "old-id"]
+        return json.dumps(inspect)
+
+    monkeypatch.setattr(subprocess, "check_output", docker)
+    path = tmp_path / "rollback.json"
+    freeze("cpu", "old-id", path)
+    restored = json.loads(path.read_bytes())["services"]["angevoice-cpu"]
+    assert {key: value for key, value in restored.items() if key.startswith("mem")} == expected
+    assert restored["deploy"]["resources"] == {"limits": {"pids": 256}, "reservations": {}}
+    assert restored["cpus"] == 3.2
+    assert restored["image"] == inspect["Image"]
+    assert restored["environment"] == {"VALUE": "old"}

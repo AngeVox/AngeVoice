@@ -23,7 +23,9 @@
 | NVIDIA GPU | `gpu` / `angevoice-gpu` | `maxblack777/angevoice-gpu:v2.7.3` | 五个模型优先使用 CUDA，MOSS 和 ZipVoice 可回退 CPU |
 | Legacy GPU | `legacy-gpu` / `angevoice-legacy-gpu` | `maxblack777/angevoice-legacy-gpu:v2.7.3` | 五个模型默认请求 CUDA，MOSS 和 ZipVoice 可回退 CPU |
 
-GPU 镜像只面向 x86-64。ARM64 请选 **CPU**。只有标准 CUDA 12.6 和 CUDA 11.8 Legacy 两种 GPU 模式。在安装或设置向导中可填写容器内存上限（GiB）。默认 0 不限制，设置过低会导致模型加载失败。
+GPU 镜像只支持 x86-64，ARM64 请选 **CPU**。标准 GPU 使用 CUDA 12.6，Legacy GPU 使用 CUDA 11.8。为减小镜像体积，这两种 GPU 镜像都不额外打包 CosyVoice 3 和 Ming-Omni 的 CPU 运行库。两款模型都能用 CPU，但不会自动回退。需要纯 CPU 合成时，在应用设置向导中选 **CPU**，按提示重建容器。
+
+向导中的容器内存上限按 GiB 填写。默认 0 不另设上限，设置过低会导致模型加载失败。
 
 安装、设置或升级向导默认开放五个模型。首次使用 CosyVoice 3 或 Ming-Omni 前，只需准备相应权重；默认用 Kokoro，不会在安装时下载两份大权重。正式镜像已含运行库和 Ming 配置，**不要手动改应用包**。从管理后台查看源与状态，或在飞牛终端执行（例为 CPU 模式，GPU 请换成对应上表容器名）：
 
@@ -32,7 +34,7 @@ docker exec angevoice-cpu angevoice prepare-weights cosyvoice3
 docker exec angevoice-cpu angevoice prepare-weights ming-omni
 ```
 
-只执行启用的模型对应命令。下载完成后到模型管理重新检测，然后试听一句。更改向导选项后按系统提示重启应用；权重和音色留在原位置。
+只需执行想用的模型对应的命令。如果工作台没有这两个模型，请在应用设置里检查启用的模型名单。下载完成后到模型管理重新检测，然后试听一句。更改向导选项后按系统提示重启应用；权重和音色留在原位置。
 
 推荐 4 核 CPU 与 8GB 内存起步。资源较低的设备可以优先使用 Kokoro、降低并发或关闭预载，以获得更稳定的首次下载与长文本合成体验。
 

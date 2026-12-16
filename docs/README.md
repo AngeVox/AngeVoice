@@ -5,7 +5,11 @@
 ## 使用与部署
 
 - [安装并生成第一段语音](../README.md#安装与启动)
+- [五个模型怎么选，怎样复用音色](MODEL_RUNTIME.md#选哪个模型)
+- [下载 CosyVoice 3 和 Ming-Omni 权重](MODEL_RUNTIME.md#按需下载权重)
+- [查看实际使用的设备，了解哪些模型能自动切到 CPU](MODEL_RUNTIME.md#查看正在使用-cpu-还是-gpu)
 - [为 NAS 上的其他服务留出 CPU](MODEL_RUNTIME.md#cpu-与空闲回收)
+- [设置容器内存上限](DEPLOYMENT_PROFILES.md#容器内存上限)
 - [离线迁移 ZipVoice](TROUBLESHOOTING.md#zipvoice-离线迁移)
 - [给小智接入语音](../xiaozhi/QUICKSTART.md)
 
@@ -17,7 +21,7 @@
 | [安全说明](SECURITY.md) | 默认首次登录、改密、API Key 与上传安全 |
 | [故障排查](TROUBLESHOOTING.md) | 启动、模型、音频质量与运行状态排错 |
 | [模型选择与使用](MODEL_RUNTIME.md) | 选模型和音色、克隆声音、生成音乐与音效、修正读音 |
-| [CPU / GPU 合成速度实测](NATIVE_TTS_BENCHMARK.md) | CosyVoice 3 与 Ming-Omni 的实测和设备选择建议 |
+| [不同设备的合成速度](NATIVE_TTS_BENCHMARK.md) | 哪些设备适合实时播放，哪些适合生成完再听 |
 | [MOSS 音频质量](MOSS_AUDIO_QUALITY.md) | MOSS 参数与音频听感排查 |
 
 ## API 接入与代码贡献
@@ -26,7 +30,6 @@
 | --- | --- |
 | [架构说明](ARCHITECTURE.md) | 请求如何处理、模型如何加载、配置如何保存 |
 | [运行测试](TESTING.md) | 安装测试依赖、运行测试并检查真实模型 |
-| [镜像与音频发布门禁](RELEASE_GATE.md) | 核验镜像摘要、四组实机报告和回退步骤 |
 | [原生 CUDA 库构建](NATIVE_CUDA_RELEASE.md) | CUDA 架构、运行时搭配和实机核验 |
 | [升级与接口迁移](COMPATIBILITY_LEDGER.md) | 旧名称、替代接口和兼容版本 |
 | [新增模型](NEW_MODEL_ADAPTER_GUIDE.md) | 实现模型适配器并接入现有 API |

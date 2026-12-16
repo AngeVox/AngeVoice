@@ -124,6 +124,7 @@ const els = {
   zipvoiceProfileId: document.getElementById('zipvoice-profile-id'),
   zipvoiceProfileName: document.getElementById('zipvoice-profile-name'),
   zipvoiceSaveProfile: document.getElementById('zipvoice-save-profile'),
+  zipvoiceReplaceProfile: document.getElementById('zipvoice-replace-profile'),
   zipvoiceUpdateProfile: document.getElementById('zipvoice-update-profile'),
   zipvoiceDeleteProfile: document.getElementById('zipvoice-delete-profile'),
   generateBtn: document.getElementById('generate-btn'),
@@ -741,12 +742,13 @@ function createStudioStreamPlayer(callbacks = {}) {
 
 const voiceProfileRequests = {
   list: ({ engineId }) => apiFetch(`/v1/voice-profiles?engine=${encodeURIComponent(engineId)}`),
-  save: ({ file, promptText, voiceId, name, engineId }) => {
+  save: ({ file, promptText, voiceId, name, engineId, replaceVersion }) => {
     const form = new FormData();
     form.append('reference_audio', file, file.name);
     form.append('prompt_text', promptText);
     form.append('voice_id', voiceId);
-    form.append('name', name);
+    if (replaceVersion) form.append('replace_version', replaceVersion);
+    else form.append('name', name);
     return apiFetch(`/v1/voice-profiles/${encodeURIComponent(engineId)}`, { method: 'POST', body: form });
   },
   update: ({ engineId, voiceId, name }) => apiFetch(
@@ -789,6 +791,7 @@ function initializeVoiceProfileController() {
       recommendedPrompts: els.zipvoiceRecommendedPrompts,
       recommendButton: els.zipvoiceRecommendBtn,
       saveButton: els.zipvoiceSaveProfile,
+      replaceButton: els.zipvoiceReplaceProfile,
       updateButton: els.zipvoiceUpdateProfile,
       deleteButton: els.zipvoiceDeleteProfile,
     },

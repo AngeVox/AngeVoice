@@ -15,6 +15,7 @@ export function createVoiceProfileController({
 } = {}) {
   const env = {
     document: environment.document ?? globalThis.document,
+    confirm: environment.confirm ?? (message => globalThis.confirm?.(message)),
     schedule: environment.setTimeout ?? ((callback, delay) => globalThis.setTimeout(callback, delay)),
     cancelTimer: environment.clearTimeout ?? (timer => globalThis.clearTimeout(timer)),
   };
@@ -97,6 +98,11 @@ export function createVoiceProfileController({
   function setButtonState() {
     if (disposed) return;
     const selectedVoice = getSelectedVoice();
+    if (elements.saveButton) elements.saveButton.disabled = saveInFlight;
+    if (elements.replaceButton) {
+      elements.replaceButton.hidden = !findProfile(elements.profileId?.value.trim());
+      elements.replaceButton.disabled = saveInFlight;
+    }
     if (elements.updateButton) elements.updateButton.disabled = !selectedVoice || updateInFlight;
     if (!elements.deleteButton) return;
     const confirming = Boolean(deleteConfirmation) && deleteConfirmation === selectedVoice;
@@ -230,7 +236,7 @@ export function createVoiceProfileController({
     }
   }
 
-  async function save() {
+  async function save({ replace = false } = {}) {
     if (disposed || saveInFlight || !supportsProfiles() || typeof requestSave !== 'function') return false;
     if (!ensureSaveAuthorized()) return false;
     const file = getPromptAudioFile();
@@ -241,22 +247,45 @@ export function createVoiceProfileController({
       onProgress(descriptor('profile.save_requirements'), true);
       return false;
     }
+    const engineId = currentEngineId();
+    const target = findProfile(voiceId);
+    if ((!replace && target) || (replace && !target?.edit_version)) {
+      onProgress(descriptor('profile.save_conflict'), true);
+      return false;
+    }
+    if (replace) {
+      // A saved voice hides the draft recording and transcript. Never replace from hidden inputs.
+      if (getSelectedVoice()) {
+        onProgress(descriptor('profile.id_hint'), true);
+        return false;
+      }
+      if (!env.confirm(translate('profile.confirm_replace', {
+        engine: engineId, name: target.name || voiceId, voice_id: voiceId, file: file.name,
+      }))) return false;
+    }
     const lifecycle = lifecycleGeneration;
     const generation = ++saveGeneration;
-    const engineId = currentEngineId();
     const current = () => isCurrent(lifecycle, generation, () => saveGeneration, engineId);
     saveInFlight = true;
-    if (elements.saveButton) elements.saveButton.disabled = true;
+    setButtonState();
     try {
-      const response = await requestSave({ file, promptText, voiceId, name, engineId });
+      const response = await requestSave({
+        file, promptText, voiceId, name, engineId, replaceVersion: replace ? target.edit_version : undefined,
+      });
       if (!current()) return false;
+      if (response?.status === 409) {
+        onProgress(descriptor('profile.save_conflict'), true);
+        await load();
+        return false;
+      }
       if (!response?.ok) throw new Error(await responseError(response, current));
       if (!current()) return false;
       const data = await response.json();
       if (!current()) return false;
       const savedProfile = data.profile;
       const savedVoiceId = String(savedProfile?.voice_id || '').trim();
-      if (!savedVoiceId || !upsertProfile(savedProfile)) throw new Error('');
+      if (savedVoiceId !== voiceId || !upsertProfile(savedProfile)) throw new Error('');
+      if (elements.profileId.value.trim() === voiceId) elements.profileId.value = '';
       setSelectedVoice(savedVoiceId);
       renderCopy();
       selectVoice(savedVoiceId, { notify: false });
@@ -275,7 +304,7 @@ export function createVoiceProfileController({
     } finally {
       if (generation === saveGeneration) {
         saveInFlight = false;
-        if (!disposed && elements.saveButton) elements.saveButton.disabled = false;
+        setButtonState();
       }
     }
   }
@@ -386,12 +415,15 @@ export function createVoiceProfileController({
     select: () => selectVoice(elements.profileSelect?.value || ''),
     recommend: () => { void loadRecommendedPrompts(); },
     save: () => { void save(); },
+    replace: () => { void save({ replace: true }); },
     update: () => { void updateName(); },
     remove: () => { void remove(); },
   };
   elements.profileSelect?.addEventListener?.('change', handlers.select);
   elements.recommendButton?.addEventListener?.('click', handlers.recommend);
+  elements.profileId?.addEventListener?.('input', setButtonState);
   elements.saveButton?.addEventListener?.('click', handlers.save);
+  elements.replaceButton?.addEventListener?.('click', handlers.replace);
   elements.updateButton?.addEventListener?.('click', handlers.update);
   elements.deleteButton?.addEventListener?.('click', handlers.remove);
 
@@ -402,7 +434,9 @@ export function createVoiceProfileController({
     clearDeleteConfirmation({ render: false });
     elements.profileSelect?.removeEventListener?.('change', handlers.select);
     elements.recommendButton?.removeEventListener?.('click', handlers.recommend);
+    elements.profileId?.removeEventListener?.('input', setButtonState);
     elements.saveButton?.removeEventListener?.('click', handlers.save);
+    elements.replaceButton?.removeEventListener?.('click', handlers.replace);
     elements.updateButton?.removeEventListener?.('click', handlers.update);
     elements.deleteButton?.removeEventListener?.('click', handlers.remove);
   }

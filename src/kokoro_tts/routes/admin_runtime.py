@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from ..admin_credentials import AdminCredentialStore
 from ..resources.cpu_budget import cpu_limit_snapshot
 from ..admin_auth import admin_password, admin_username
-from ..config_api_key import effective_api_key, rotate_api_key as rotate_persisted_api_key
+from ..config_api_key import ApiKeyStoreError, effective_api_key, rotate_api_key as rotate_persisted_api_key
 from ..admin_config import (
     ADMIN_CONFIG_FIELDS,
     apply_admin_config_values,
@@ -126,17 +126,23 @@ def mask_secret(value: str) -> str:
 
 
 def security_snapshot(cfg, *, reveal: bool = False) -> dict:
-    key = effective_api_key(cfg)
+    key_unavailable = False
+    try:
+        key = effective_api_key(cfg)
+    except ApiKeyStoreError:
+        key = ""
+        key_unavailable = True
     key_file = Path(getattr(cfg, "api_key_file", "") or "")
     credentials = AdminCredentialStore(cfg).status()
     bootstrap_default = (credentials["state"] == "missing" and admin_username() == "admin" and admin_password() == "admin123")
     return {
-        "api_key_enabled": bool(key),
+        "api_key_enabled": bool(key) or key_unavailable,
+        "api_key_unavailable": key_unavailable,
         "api_key_preview": mask_secret(key),
         "api_key": key if reveal else "",
         "api_key_auto_generated": bool(getattr(cfg, "api_key_auto_generated", False)),
         "api_key_file": str(key_file) if str(key_file) else "",
-        "api_key_file_exists": bool(key_file.exists()) if str(key_file) else False,
+        "api_key_file_exists": bool(key and getattr(cfg, "_api_key_file_required", False)),
         "admin_credentials": credentials,
         "admin_auth_source": {
             "configured": "persisted_hash",

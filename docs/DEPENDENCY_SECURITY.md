@@ -2,7 +2,7 @@
 
 ## 从源码构建时使用的依赖
 
-源码支持 Python 3.11–3.13，三种镜像构建默认使用 3.12.16。Python 3.10 已结束上游支持。标准 GPU 使用 CUDA 12.6 / Torch 2.13.0，legacy GPU 使用 CUDA 11.8 / Torch 2.6.0。Tesla P4 优先使用已通过真机验证的标准 GPU 组合。
+源码支持 Python 3.11–3.13，三种镜像构建默认使用 3.12.16。Python 3.10 已结束上游支持。标准 GPU 使用 CUDA 12.6 / Torch 2.13.0，legacy GPU 使用 CUDA 11.8 / Torch 2.6.0。默认建议先尝试标准 GPU 模式；驱动或运行库不匹配时，再考虑 Legacy。
 
 构建和测试约束中的主要版本为 filelock 4.3.3、setuptools 84.1.0、certifi 2026.10.18、opentelemetry-api 1.45.2、NumPy 2.2.6 和 Safetensors 0.6.2。测试依赖包含哈希校验。
 
@@ -11,7 +11,7 @@ PyPI 上的 Kokoro/Misaki 0.9.4 声明 Python `<3.13`。三个受支持的 Pytho
 - [Kokoro dfb907a](https://github.com/hexgrad/kokoro/commit/dfb907a02bba8152ca444717ca5d78747ccb4bec)
 - [Misaki fba1236](https://github.com/hexgrad/misaki/commit/fba1236595f2d2bf21d414ba6e57d25256afada3)
 
-Python 3.13 的 ZipVoice extra 安装 `audioop-lts`，补齐从标准库移除的 audioop。该依赖组合的验证覆盖 Linux 三个 Python 版本的 CPU 三模型 HTTP/WS、Python 3.12.16 的 Tesla P4 标准 GPU 三模型，以及隔离 HTTPS/WSS。Windows 三个 Python 版本完成了 Kokoro 合成；ARM64、全音色及长期负载仍需验证。
+Python 3.13 的 ZipVoice extra 安装 `audioop-lts`，补齐从标准库移除的 audioop。
 
 修复依据：[filelock](https://github.com/tox-dev/filelock/releases/tag/4.3.3)、[setuptools](https://github.com/advisories/GHSA-xmj3-9gf7-h52w)、[certifi](https://github.com/advisories/GHSA-6q48-6c7w-9gw2)、[OpenTelemetry API](https://github.com/advisories/GHSA-mf5v-w3w3-f6cg)、[Python 生命周期](https://devguide.python.org/versions/)。上述修复不代表 legacy Torch 或系统库的历史告警已全部消除。
 
@@ -31,7 +31,7 @@ TorchAudio 2.11 支持 Torch 2.13，音频读写使用 TorchCodec 和 FFmpeg。�
 
 ## Python 与模型资产风险
 
-以下公告来自 2026-10-11 对已安装 Python 依赖的查询。PyPI 和 OSV 当时没有为 CPU 与标准 GPU 的包清单返回公告。针对旧版 GPU 的 Torch 2.6，OSV 报告了 19 条不同的公告，PyPI 未返回对应记录。检查自己的安装时，请以镜像内的实际包版本和最新安全公告为准。
+下表列出仍值得关注的上游安全公告。使用前请以已安装的包版本和当前公告为准。
 
 | 公告 | 影响 | Torch 2.13 | legacy Torch 2.6 |
 | --- | --- | --- | --- |
@@ -45,15 +45,13 @@ TorchAudio 2.11 支持 Torch 2.13，音频读写使用 TorchCodec 和 FFmpeg。�
 
 Dockerfile 在实际导入和音频 I/O 检查前更新发行版系统组件；GPU 仅使用 Ubuntu 主来源，排除 NVIDIA 附加来源，保留 CUDA/cuDNN/NCCL 运行库。更新不执行 dist-upgrade，也不跨发行版混装组件。需要新安全补丁时应重新执行这一构建层，不能仅复用旧 Docker 缓存。
 
-2026-10-03 的 Trivy 0.75.0 全量 OS 基线和更新后复扫保留全部严重度及未修复记录。已更新当前发行版提供补丁的组件；仍有 FFmpeg、系统库等上游告警，不能宣称镜像无漏洞。GPU 报告中的大量内核公告归于 `linux-libc-dev` 头文件包，容器实际使用宿主机内核，主机补丁需单独核对。CPU 的 CVE-2026-6653 被 NVD 标为 Critical，而 Debian 标为 Minor/no-dsa；[Debian 状态](https://security-tracker.debian.org/tracker/CVE-2026-6653)不等于该风险消失。
+系统包仍可能存在上游未修复的风险；使用时请更新镜像和宿主机。容器使用宿主内核，不能用容器镜像扫描替代宿主机补丁核查。
 
-## 已测试的模型与硬件
+## GPU 模式与实际运行设备
 
-从 2.7.3 起，Legacy GPU 的五个模型默认请求 CUDA。MOSS 和 ZipVoice 可在 CUDA 不可用时回退到 CPU。生成后请在管理后台查看实际设备。如果已为旧版设置 CPU，升级后请检查环境变量和 Compose 覆盖文件。
+2.7.3 的标准 GPU（CUDA 12.6）和 Legacy GPU（CUDA 11.8）都默认对五个模型请求 CUDA。MOSS 和 ZipVoice 可在 CUDA 不可用时改用 CPU。CosyVoice 3 和 Ming-Omni 的 CPU 运行库只随 CPU 镜像提供，在两种 GPU 镜像中均不自动回退 CPU。生成后请在管理后台查看实际设备。如果以前指定了 CPU，升级后请检查环境变量和 Compose 覆盖文件。
 
-在 Tesla P4（驱动 580.142）和 GeForce RTX 3070（驱动 621.24，Docker Desktop）上，同一份 2.7.3 Legacy GPU 候选镜像通过了五个模型的 HTTP 短文、长文和 WebSocket 合成测试。两台设备上的推理均使用 CUDA，未回退到 CPU。这些结果仅覆盖上述显卡和驱动组合。
-
-历史测试使用 2.7.0 镜像，覆盖 Kokoro、MOSS 和 ZipVoice 的 P4 合成、取消与恢复，以及 HTTPS、WSS 和浏览器会话。实际部署时，请用自己的反向代理和证书测试登录和合成。CPU 模式中的 ZipVoice 使用 ONNX INT8。
+实际部署时，请在自己的设备及反向代理上测试登录与合成。CPU 模式中的 ZipVoice 使用 ONNX INT8。
 
 MOSS 的中英混合效果受模型能力限制。对读音、真人克隆或长时间运行有要求时，请用目标设备、实际文本和参考录音试听并测试。其他 GPU 和 ARM64 设备需要单独验证。
 

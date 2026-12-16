@@ -1,0 +1,32 @@
+Ming-Omni-TTS 0.5B
+Original model by inclusionAI. Source weights and bundled assets were converted
+to the audio.cpp GGUF layout. Model card license: Apache-2.0.
+https://huggingface.co/inclusionAI/Ming-omni-tts-0.5B
+https://modelscope.cn/models/inclusionAI/Ming-omni-tts-0.5B
+
+Source snapshot: inclusionAI/Ming-omni-tts-0.5B at
+9154772e7fbc585907b6237e3190790676f28975 (Apache-2.0).
+The dense checkpoint and the three config/tokenizer files come from
+this snapshot. No additional Qwen checkpoint is included.
+
+CAMPPlus speaker encoder
+The supplied campplus.onnx was converted to speaker tensors using the
+audio.cpp helper. The standalone ONNX file is not included. The same file
+is published under Apache-2.0 in both model repositories:
+https://huggingface.co/inclusionAI/Ming-omni-tts-0.5B/blob/9154772e7fbc585907b6237e3190790676f28975/campplus.onnx
+https://huggingface.co/FunAudioLLM/CosyVoice-300M/blob/24c40509c3c5ea6fe06b5f8790ff99e3714a6bee/campplus.onnx
+SHA-256: a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73
+
+audio.cpp
+Copyright 2026 ShugoAI LLC
+https://github.com/0xShug0/audio.cpp/tree/2b19fdec9a1507610fa423ecc88bb49a52a1a07d
+Apache License 2.0. The original license is included as LICENSE.audio.cpp.
+tools/gguf/ming3_tts_convert.py is reproduced unchanged from that revision.
+
+Local modifications for this conversion (Apache-2.0)
+tools/gguf/ming_omni_tts_convert.py wraps the audio.cpp converter and uses
+its existing speaker-weight extraction. The model spec selects the dense
+Ming-Omni family. audio.cpp.patch contains local changes to model registration,
+loading, prompt handling, speech generation, streaming and reference support.
+These changes are specific to this package. No affiliation with the original
+model or runtime authors is implied.

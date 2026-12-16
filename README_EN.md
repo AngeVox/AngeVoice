@@ -36,7 +36,7 @@ Checking status, stopping or restarting leaves your files intact. Upgrades prese
 | --- | --- | --- | --- |
 | CPU | `docker/cpu` | `8100` | ARM64 or x86-64 without an NVIDIA GPU |
 | GPU | `docker/gpu` | `8101` | x86-64 with an NVIDIA GPU |
-| Legacy GPU | `docker/legacy-gpu` | `8102` | x86-64 when standard GPU mode fails. All five models request CUDA by default. MOSS and ZipVoice can fall back to CPU. |
+| Legacy GPU | `docker/legacy-gpu` | `8102` | x86-64 when the standard GPU image is incompatible with the driver or runtime. |
 
 On ARM64, select `cpu` even if the installer detects NVIDIA hardware. Example for CPU mode:
 
@@ -69,11 +69,13 @@ Preserve **models, prompts, outputs, credentials, config and logs** during upgra
 | `cosyvoice3` (weights on demand) | Clone a voice with sentence-by-sentence playback | Recording plus its transcript, or a saved Voice Profile |
 | `ming-omni` (weights on demand) | Read aloud, clone a voice, create music or sound effects, or add background audio | [Runtime included in release images; weights are downloaded as needed](docs/MODEL_RUNTIME.md#使用-ming-omni). For cloning, supply up to 8 seconds of speech and its transcript. |
 
-Docker and fnOS enable all five models by default, starting with Kokoro. Release images include the two native runtimes and the Ming model specification. Download weights only for the models you use. Both GPU profiles request CUDA for all five models. MOSS and ZipVoice can fall back to CPU. Hardware and driver support varies. Check the actual device in Admin after generating audio. [Model setup](docs/MODEL_RUNTIME.md)
+Docker and fnOS enable all five models by default. Kokoro is selected first. Release images include the CosyVoice 3 and Ming-Omni runtimes and the Ming model specification. Download weights only for the models you use. [Model setup](docs/MODEL_RUNTIME.md)
+
+**GPU or CPU?** Standard GPU (CUDA 12.6) and Legacy GPU (CUDA 11.8) request CUDA for all five models. MOSS and ZipVoice can fall back to CPU. CosyVoice 3 and Ming-Omni also support CPU, but neither GPU image includes their two additional CPU libraries, to keep downloads smaller. They won’t switch to CPU automatically. Choose the **CPU image** to run them on CPU. After generating a clip, check the actual device in Admin.
 
 To cap container memory, set `ANGEVOICE_MEMORY_LIMIT` in your Compose `.env` file (for example `8g`) and recreate the container. On fnOS, enter the limit in GiB in the setup wizard. The default `0` leaves memory uncapped. Allow room for peak usage when loading models.
 
-**On CPU-only machines, turn off live playback for CosyVoice 3 and Ming-Omni.** Generate the whole clip before playing or downloading it. Use Kokoro for interactive speech. [Measured synthesis speed](docs/NATIVE_TTS_BENCHMARK.md)
+**On CPU-only machines, turn off live playback for CosyVoice 3 and Ming-Omni.** Generate the whole clip before playing or downloading it. Use Kokoro for interactive speech. [Synthesis speed by device](docs/NATIVE_TTS_BENCHMARK.md)
 
 CosyVoice 3 and Ming-Omni read and verify the entire weight file on each model load, even with GPU acceleration. For faster cold starts, store weights on a local SSD and mount the directory into the container. For frequent use, enable startup preload and increase the idle timeout to keep the model in memory longer.
 
@@ -123,12 +125,12 @@ To correct a Mandarin reading in Kokoro or ZipVoice, replace the character with 
 
 ## Xiaozhi and development
 
-Use the [Xiaozhi quick start](xiaozhi/QUICKSTART.md) for a first connection. See the [adapter reference](xiaozhi/README.md) for installer options and console presets.
+Start with the [Xiaozhi quick start](xiaozhi/QUICKSTART.md). The [Xiaozhi installer and console presets](xiaozhi/README.md) cover Kokoro, MOSS and ZipVoice. Use Studio or the API for CosyVoice 3 and Ming-Omni.
 
 Use Python 3.11–3.13 to work from source. Import `kokoro_tts` in Python or run `angevoice` or `kokoro-tts` on the command line. For contributions, see [running tests](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md), and [adding a model](docs/NEW_MODEL_ADAPTER_GUIDE.md).
 
 ## Limits and licensing
 
-AngeVoice integrates existing models; upstream models determine language and voice quality. Streaming delivers segments or audio chunks rather than guaranteeing token-level generation. In-process native memory release is best-effort, and limited tests do not guarantee leak-free long-term operation. See [troubleshooting](docs/TROUBLESHOOTING.md) and [MOSS audio tuning](docs/MOSS_AUDIO_QUALITY.md).
+AngeVoice integrates existing models; upstream models determine language and voice quality. Streaming sends the complete text first, then plays the audio as it arrives. If Ming-Omni switches to sentence streaming, only the way audio is delivered changes. It has not switched to CPU. See [troubleshooting](docs/TROUBLESHOOTING.md) and [MOSS audio tuning](docs/MOSS_AUDIO_QUALITY.md).
 
-The framework uses [Apache License 2.0](LICENSE). Kokoro, MOSS-TTS-Nano and ZipVoice retain upstream attribution; other runtime assets follow their own licenses. Preserve [NOTICE](NOTICE), [third-party notices](THIRD_PARTY_NOTICES.md), [acknowledgements](ACKNOWLEDGEMENTS.md) and upstream licenses when redistributing. See [license compliance](docs/LICENSE_COMPLIANCE.md).
+The framework uses [Apache License 2.0](LICENSE). Each of the five models, its runtime and any extra assets remain subject to their respective licenses. Preserve [NOTICE](NOTICE), [third-party notices](THIRD_PARTY_NOTICES.md), [acknowledgements](ACKNOWLEDGEMENTS.md) and upstream licenses when redistributing. See [license compliance](docs/LICENSE_COMPLIANCE.md).

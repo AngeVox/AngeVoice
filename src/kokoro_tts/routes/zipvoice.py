@@ -15,9 +15,6 @@ from ..audio import normalize_browser_preview_wav_to_pcm16_bytes, normalize_refe
 from ..http_input import FORM_OVERHEAD_BYTES, limited_form
 from ..service_state import ServiceState
 from ..services.voice_profile_service import SHARED_LIBRARY
-from ..contracts.errors import OfflineAssetError
-from ..validation import offline_asset_detail
-from ..zipvoice.assets import ZipVoiceAssetManager
 
 
 def _recommendations() -> list[str]:
@@ -38,8 +35,6 @@ class VoiceProfileMetadataPatch(BaseModel):
 
 def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     router = APIRouter()
-    cfg = state.cfg
-    assets = ZipVoiceAssetManager(cfg)
     # 在通用配置档案服务接缝后注册 ZipVoice 专用参考提示。
     # 未来的适配器可注册自己的提示，无需更改 Studio 或公共路由。
     state.voice_profiles.register_recommended_prompts("zipvoice", _recommendations())
@@ -68,6 +63,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
                 profile = await run_in_threadpool(
                     state.voice_profiles.save, model, voice_id=str(form.get("voice_id") or ""), name=str(form.get("name") or ""),
                     prompt_text=str(form.get("prompt_text") or ""), audio_bytes=normalized_content, filename=str(upload.filename),
+                    replace_version=str(form["replace_version"]).strip() if "replace_version" in form else None,
                     **({"duration_seconds": duration} if model == SHARED_LIBRARY else {}),
                 )
             except FileExistsError as exc:
@@ -198,18 +194,5 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     @router.get("/v1/zipvoice/profiles/{voice_id}/reference.wav")
     async def get_reference(voice_id: str, _=Depends(verify_api_key)):
         return await reference_audio_for_profile("zipvoice", voice_id)
-
-    @router.get("/v1/zipvoice/assets")
-    async def asset_status(_=Depends(verify_api_key)):
-        return assets.status()
-
-    @router.post("/v1/zipvoice/assets/ensure")
-    async def ensure_assets(_=Depends(verify_api_key)):
-        try:
-            return await run_in_threadpool(assets.ensure)
-        except OfflineAssetError as exc:
-            raise HTTPException(status_code=503, detail=offline_asset_detail(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     return router

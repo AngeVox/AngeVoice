@@ -1,6 +1,6 @@
 # API 参考
 
-本文档是 AngeVoice v2.7 的 API 参考手册，涵盖 Studio Web UI、可复制示例页面 `/api-docs`、OpenAI 兼容 HTTP 合成、旧版 `/api/tts` 接口、模型切换、参考音频克隆与共用音色、WebSocket 流式合成、批量导出及可选管理接口。
+本文档是 AngeVoice v2.7.3 的 API 参考手册，涵盖 Studio Web UI、可复制示例页面 `/api-docs`、OpenAI 兼容 HTTP 合成、旧版 `/api/tts` 接口、模型切换、参考音频克隆与共用音色、WebSocket 流式合成、批量导出及可选管理接口。
 
 ## 调用地址
 
@@ -10,7 +10,7 @@
 | Docker GPU | `http://localhost:8101` | `ws://localhost:8101/ws/v1/tts` |
 | Docker 旧架构 GPU | `http://localhost:8102` | `ws://localhost:8102/ws/v1/tts` |
 
-以下示例均使用：
+飞牛安装向导的三种模式都默认使用 `8101`。以下示例使用本机直接运行服务时的 `8000` 端口。使用 Docker 或飞牛时，请把示例改成浏览器打开工作台时的地址和端口：
 
 ```bash
 BASE_URL=http://localhost:8000
@@ -136,7 +136,7 @@ WebSocket 客户端可通过 `Authorization` 头或首条 JSON 消息传递 toke
 
 使用 CosyVoice 3 时，通过 `POST /api/tts` 提交包含 `prompt_audio` 和 `prompt_text` 的表单。也可以在 `POST /v1/audio/speech` 中填写已保存的音色 ID。批量导出可复用保存音色。可选整数参数 `cosyvoice3_seed` 的初始默认值为 1986。[CosyVoice 3 设置](MODEL_RUNTIME.md#试用-cosyvoice-3)
 
-请求中的 `model` 填表里的模型 ID。CPU 和 GPU 由服务器配置决定，实际设备可通过 `/v1/models` 查询。CPU 模式下 ZipVoice 使用 `cpu_onnx_int8`。标准和旧版 GPU 模式优先使用 `cuda_pytorch`，CUDA 不可用时可按配置回退 CPU。[模型选择与使用](MODEL_RUNTIME.md#查看正在使用-cpu-还是-gpu)
+请求中的 `model` 填表里的 ID。设备由服务端配置决定，生成后用 `/v1/models` 查询 `actual_provider`。标准 GPU（CUDA 12.6）和 Legacy GPU（CUDA 11.8）都默认请求 CUDA。MOSS 和 ZipVoice 可按配置回退到 CPU。ZipVoice 的 GPU 和 CPU 分别使用 `cuda_pytorch`、`cpu_onnx_int8`。CosyVoice 3 和 Ming-Omni 在两种 GPU 镜像中均不自动回退到 CPU，纯 CPU 合成请用 [CPU 镜像](MODEL_RUNTIME.md#查看正在使用-cpu-还是-gpu)。
 
 已有客户端仍可使用 `moss-nano-cpu`、`moss-nano-cuda`、`moss-cpu` 或 `moss-gpu` 为 MOSS 指定设备。单条 HTTP、批量和 WebSocket 请求都支持这些旧名称。指定的设备被服务器禁用时会返回错误。临时克隆会使用接收参考音频时选定的模型。
 
@@ -321,7 +321,7 @@ MOSS 参考音频**不是** Kokoro 音色文件，不要放到 `models/models--h
 
 上传同时受 `KOKORO_TTS_REQUEST_MAX_BYTES` 总请求体上限（默认 2 MiB）和参考音频单文件上限约束；需要更大文件时合理调整服务及代理两处限制。
 
-MOSS 克隆只用参考录音。通用客户端附带 `prompt_text` 时，MOSS 会忽略它。ZipVoice 临时克隆需要录音中的实际朗读文字。
+MOSS 临时克隆只用录音，会忽略 `prompt_text`。ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆时，`prompt_text` 要和录音里说的话一致。
 
 相关环境变量：
 
@@ -353,7 +353,17 @@ curl -X POST "$BASE_URL/api/tts" \
 | `text` | `input`、`prompt` | `/api/tts` 的文本字段 |
 | `voice` | `speaker` | `/api/tts` 的音色字段 |
 
-`/api/tts` 省略音色时，Kokoro 和 MOSS 使用所选模型配置的默认音色。ZipVoice 的临时克隆可直接上传参考音频和参考文本。
+`/api/tts` 省略音色时，Kokoro 和 MOSS 使用所选模型配置的默认音色。下面以 CosyVoice 3 为例，`prompt_text` 请改为 `reference.wav` 里实际读出的原文。将模型 ID 改为 `zipvoice` 或 `ming-omni` 可使用相同的表单。Ming-Omni 的录音最长 8 秒，ZipVoice 和 CosyVoice 3 默认最长 15 秒；管理员可调低上限。
+
+```bash
+curl --fail --silent --show-error "$BASE_URL/api/tts" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -F model=cosyvoice3 \
+  -F text="欢迎收听今天的节目。" \
+  -F prompt_audio=@reference.wav \
+  -F prompt_text="这是录音里实际说的话。" \
+  -F response_format=wav --output cosyvoice3.wav
+```
 
 将 `prompt_audio` 上传到 `kokoro` 或其他不支持克隆的模型时，返回 `400 当前模型不支持参考音频克隆`。
 
@@ -464,7 +474,9 @@ ws://localhost:8000/ws/v1/tts
 | `prompt_text` | string | 空 | ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆需要参考录音对应的朗读文本 |
 | `prompt_audio.filename` | string | `prompt.wav` | 用于后缀校验 |
 
-首条消息一次提交完整文本。流式是指陆续返回音频，不是边输入文字边合成。Ming-Omni 只在纯语音模式支持 WebSocket。CUDA 下开启 `MING_OMNI_STREAMING_ENABLED=true` 后，可在首个音频包发出前回退一次到分句播放；已发出音频后不自动重播。音乐、音效和带背景语音请用 HTTP。
+首条消息一次提交完整文本，服务端陆续返回音频。Ming-Omni 只在纯语音模式支持 WebSocket，默认分句播放。音乐、音效和带背景语音请用 HTTP。
+
+在标准或 Legacy GPU 镜像中设置 `MING_OMNI_STREAMING_ENABLED=true` 后，Ming-Omni 可尝试原生流式。若首包音频发出前失败，可重试一次分句播放。此时 `started` 帧会带上 `stream_mode: "segmented"` 和 `fallback_from: "native"`。**这是发送方式改变，不是 CUDA 切到 CPU**。已发出音频后不自动重播。
 
 CosyVoice 3 由服务端按句合成，每句完成后发出音频。使用已保存音色时，在首条消息里填写音色 ID。
 
@@ -664,7 +676,7 @@ curl -X POST "$BASE_URL/v1/audio/batch" \
 - 每个成功项生成一个音频文件
 - `manifest.json` 记录每项的状态、文件名、字节数或错误信息
 
-批量项可单独覆盖 `model`、`voice`、`speed` 和 `filename`。批量请求和子项均未指定音色时，各条使用自己的模型默认值。ZipVoice 条目须指定已保存的音色 ID。文件名重复时按输入顺序追加数字后缀，使用 `manifest.json` 中的最终名称读取音频。MOSS 临时参考音频克隆请使用 `/api/tts` multipart 方式。
+批量项可单独覆盖 `model`、`voice`、`speed` 和 `filename`。批量请求和子项均未指定音色时，各条使用自己的模型默认值。ZipVoice、CosyVoice 3 必须指定已保存的音色 ID。MOSS 和 Ming-Omni 要使用共用音色时，请填写 `profile:shared:音色ID`。需要临时上传录音时，请改用 `/api/tts` 的 multipart 表单。文件名重复时按输入顺序追加数字后缀，使用 `manifest.json` 中的最终名称读取音频。
 
 批次开始时会记录当前模型。子项和批次均省略 `model` 时，或实际使用的 `model` 为 `current`、`default` 时，条目沿用记录的模型。相邻的同模型同设备条目可按批量并发配置执行，切换模型或设备会等待前一组合成结束。
 
@@ -819,7 +831,7 @@ curl "$BASE_URL/admin/api/diagnostics/bundle" \
 
 ## 空闲超时自动释放显存
 
-在 GPU 部署场景中，多模型共存会占用大量显存。启用空闲超时后，所有已加载模型（包括当前选中的模型）在空闲一段时间后会被自动卸载以释放显存/内存，下次请求时再自动重新加载，对调用方完全透明。
+默认安装只让当前使用的模型留在内存或显存中。空闲一段时间后，服务会自动卸载模型。下次请求会重新加载，首次响应可能较慢。
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
@@ -853,6 +865,8 @@ ANGEVOICE_IDLE_CHECK_INTERVAL=30
 
 选择已保存的音色时，HTTP 和 WebSocket 都使用该音色保存的参考录音和原文。管理音色时使用 `/v1/voice-profiles/{engine}`，试听参考录音时使用 `/v1/reference-audio/{engine}/preview`。CosyVoice 3 的参考录音最长 15 秒，支持单声道或双声道、8–192 kHz 采样率。保存音色时请使用 WAV 文件。已有客户端可继续使用旧的 ZipVoice 专用路由。
 
+ZipVoice 和 CosyVoice 3 的 `POST /v1/voice-profiles/{engine}` 默认只新建，旧的 `POST /v1/zipvoice/profiles` 也一样。重复的 `voice_id` 返回 409。要替换录音和原文，先从 `GET /v1/voice-profiles?engine=模型ID` 读取目标音色的 `edit_version`，确认后在上传表单中加上 `replace_version`，值为刚才读到的版本。替换保留名称、描述和标签；只改名称请用 PATCH。如果音色已修改或删除，返回 409，请重新读取并确认，不要自动重试。共用库不支持替换录音。
+
 共用音色库对支持参考音频克隆的模型可用。用 `POST /v1/voice-profiles/shared` 保存 WAV、录音原文及名称（multipart：`voice_id`、`name`、`prompt_text`、`reference_audio`），用 `GET /v1/voice-profiles?engine=shared` 列出音色。HTTP 和 WebSocket 统一通过 `voice: "profile:shared:音色ID"` 引用，不要同时上传临时参考。录音与原文只存一份，调用时按目标模型校验参考时长；MOSS 不需要原文做推理，但保存到共用库时应填原文，便于其他模型使用。共用库的收录上限为 30 秒，不代表所有模型都能用 30 秒；跨模型使用建议录 3–7 秒。重复的共用音色 ID 返回 409，不静默覆盖。若使用标准 Docker 挂载，共用库位于 `prompts/zipvoice.shared`。原 ZipVoice 和 CosyVoice 3 音色不迁移、不覆盖，仍可用带来源的 ID 引用。
 
 ZipVoice 建议用少于 3 秒的单人录音加快合成。超过 3 秒时，音色保存与试听会给出时长提示。AngeVoice 默认接受最长 15 秒的录音并保留完整时长。浏览器录音需要 HTTPS 或本机 localhost。[ZipVoice 参考录音说明](https://github.com/k2-fsa/ZipVoice#31-prompt-length)
@@ -884,7 +898,7 @@ HTTP multipart 仍可直接提交以上旧字段；OpenAI 风格 JSON 还可在 
 }
 ```
 
-WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句流式**，不保证字级或 token 级实时输出；首段延迟须在目标 CPU/GPU、文本和参考条件下测量。标准 GPU 支持 CUDA 路线，并保留 CPU 自动回退；实际性能请以目标主机诊断数据为准。
+WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句流式**，不保证字级或 token 级实时输出；首段延迟须在目标 CPU/GPU、文本和参考条件下测量。标准 GPU 和 Legacy GPU 下，ZipVoice 均优先尝试 CUDA，并可按配置回退到 CPU。
 
 ## 常见错误
 

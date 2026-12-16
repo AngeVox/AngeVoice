@@ -38,7 +38,7 @@ bash scripts/install.sh
 | --- | --- | --- | --- |
 | CPU | `docker/cpu` | `8100` | ARM64，或没有 NVIDIA 显卡的 x86-64 设备 |
 | GPU | `docker/gpu` | `8101` | x86-64 设备有 NVIDIA 显卡时优先选 |
-| 旧显卡兼容模式 | `docker/legacy-gpu` | `8102` | x86-64 标准 GPU 模式无法运行时使用。五个模型默认请求 CUDA，MOSS 和 ZipVoice 可回退 CPU |
+| 旧显卡兼容模式 | `docker/legacy-gpu` | `8102` | x86-64 标准 GPU 模式因驱动或运行库不兼容而无法使用时再选 |
 
 ARM64 请手动选 `cpu`，即使检测到 NVIDIA 显卡也是如此。下面以 CPU 为例：
 
@@ -59,7 +59,7 @@ docker compose up -d
 
 反代会重写后端 Host 时，在后台「访问与安全 → 网页访问」添加浏览器看到的外部 HTTPS 来源，例如 `https://voice.example.com`。也可通过 `KOKORO_BROWSER_ALLOWED_ORIGINS` 设置。具体步骤见 [HTTPS 反代排查](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403)。
 
-升级或切换画像保留 **models、prompts、outputs、credentials、config、logs**。不要把真实凭据写入公开 ENV、日志或截图；不要加载不可信 `.pt`/checkpoint。旧 GPU 依赖仍有已知告警，详见 [安全说明](docs/SECURITY.md)。
+升级或切换模式前，请备份 **models、prompts、outputs、credentials、config、logs**。不要把真实凭据写入公开 ENV、日志或截图；不要加载不可信 `.pt`/checkpoint。旧 GPU 依赖仍有已知告警，详见 [安全说明](docs/SECURITY.md)。
 
 ## 模型与能力
 
@@ -71,9 +71,13 @@ docker compose up -d
 | `cosyvoice3`（权重按需下载） | 克隆音色，支持分句播放 | 录音及对应文本，或已保存音色 |
 | `ming-omni`（权重按需下载） | 朗读、克隆、生成音乐和音效，或给人声加背景 | [按任务选择输入内容](docs/MODEL_RUNTIME.md#使用-ming-omni)，正式镜像已内置运行库 |
 
-2.7.3 Docker / 飞牛默认开放五个模型，第一次仍用 Kokoro 试听。CosyVoice 3 和 Ming-Omni 的运行库已内置，权重按需下载。两种 GPU 模式都默认请求 CUDA，具体可用性取决于显卡和驱动。生成后在管理后台查看实际设备。
+Docker 和飞牛默认启用五个模型，第一次试听用 Kokoro。CosyVoice 3 和 Ming-Omni 的运行库已随镜像安装，只需下载你要用的模型权重。
 
-**只用 CPU 时，CosyVoice 3 和 Ming-Omni 建议关闭「边生成边播放」，等整段生成后再收听或下载**。需要快速对话时先试 Kokoro。[模型选择与使用](docs/MODEL_RUNTIME.md) · [合成速度实测](docs/NATIVE_TTS_BENCHMARK.md)
+**用显卡还是 CPU？** 标准 GPU（CUDA 12.6）和 Legacy GPU（CUDA 11.8）默认都让五个模型使用显卡。MOSS 和 ZipVoice 在显卡不可用时可自动改用 CPU。CosyVoice 3 和 Ming-Omni 也支持 CPU，但为减小镜像体积，两种 GPU 镜像都没再放入这两套 CPU 运行库，因此不会自动切到 CPU。想用 CPU 合成，请选 **CPU 镜像**。生成后可在管理后台查看[实际运行设备](docs/MODEL_RUNTIME.md#查看正在使用-cpu-还是-gpu)。
+
+**只用 CPU 时，CosyVoice 3 和 Ming-Omni 建议关闭「边生成边播放」，等整段生成后再收听或下载**。需要快速对话时先试 Kokoro。[模型选择与使用](docs/MODEL_RUNTIME.md) · [不同设备的合成速度](docs/NATIVE_TTS_BENCHMARK.md)
+
+容器内存上限默认是 0（不另设上限）。需要限制内存时，在飞牛向导里填 GiB 数，或在 [Docker 部署设置](docs/DEPLOYMENT_PROFILES.md#容器内存上限)里设置 `ANGEVOICE_MEMORY_LIMIT`，然后重建容器。上限要能容纳模型加载时的峰值。
 
 飞牛向导默认优先使用魔搭。普通 Docker 安装中，Kokoro/MOSS 的下载源默认是 `ANGEVOICE_MODEL_SOURCE=auto`：先探测 Hugging Face 与 ModelScope 的可达性，无法据此确定优先源时再参考地区。设为 `huggingface` 或 `modelscope` 表示优先使用该源；失败时仍可尝试已配置的备用仓库。CosyVoice 3 和 Ming-Omni 也支持这两个来源，见[按需下载权重](docs/MODEL_RUNTIME.md#按需下载权重)。
 
@@ -119,12 +123,12 @@ ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆须提供与录音对应的 `pr
 
 ## 小智与开发
 
-第一次连接请走[小智快速指南](xiaozhi/QUICKSTART.md)。已有部署可查看[适配器参数和智控台预设](xiaozhi/README.md)。
+第一次连接请看[小智快速指南](xiaozhi/QUICKSTART.md)。[小智安装脚本和智控台预设](xiaozhi/README.md)目前提供 Kokoro、MOSS 和 ZipVoice。CosyVoice 3 和 Ming-Omni 请用 Studio 或 API。
 
 从源码开发可使用 Python 3.11–3.13。Python 模块名为 `kokoro_tts`，命令行入口为 `angevoice` 或 `kokoro-tts`。贡献代码时可参考 [运行测试](docs/TESTING.md)、[架构说明](docs/ARCHITECTURE.md)和 [新增模型](docs/NEW_MODEL_ADAPTER_GUIDE.md)。
 
 ## 限制与许可
 
-AngeVoice 集成已有模型，不重新训练模型；语言、音色与质量受上游能力限制。流式为分段/小包输出，不承诺 token 级实时生成。关闭隔离时原生 RAM/VRAM 仅尽力释放；有限测试不保证长期无泄漏。问题定位见 [排障手册](docs/TROUBLESHOOTING.md)，MOSS 调优见 [音频质量](docs/MOSS_AUDIO_QUALITY.md)。
+AngeVoice 集成已有模型，不重新训练模型；语言、音色与质量受上游能力限制。「边生成边播放」会先提交完整文本，再陆续播放音频。Ming-Omni 提示「已切换为分句播放」时，只是改变了[播放方式](docs/MODEL_RUNTIME.md#流式播放与首次等待)，没有切到 CPU。问题定位见 [排障手册](docs/TROUBLESHOOTING.md)，MOSS 调优见 [音频质量](docs/MOSS_AUDIO_QUALITY.md)。
 
-框架按 [Apache License 2.0](LICENSE) 发布。Kokoro、MOSS-TTS-Nano 与 ZipVoice 保留上游署名，其他运行时资产按各自许可证使用。分发时保留 [NOTICE](NOTICE)、[第三方声明](THIRD_PARTY_NOTICES.md)、[致谢](ACKNOWLEDGEMENTS.md)和上游许可证；详情见 [许可证说明](docs/LICENSE_COMPLIANCE.md)。
+框架按 [Apache License 2.0](LICENSE) 发布。五个模型、运行库和其他资源各有自己的许可证。分发时保留 [NOTICE](NOTICE)、[第三方声明](THIRD_PARTY_NOTICES.md)、[致谢](ACKNOWLEDGEMENTS.md)和上游许可证；详情见 [许可证说明](docs/LICENSE_COMPLIANCE.md)。

@@ -48,6 +48,7 @@ uv pip compile requirements/test-torch-cpu.in --universal --python-version 3.11 
 | 模型来源与完整性 | `tests/test_model_source_probe.py`、`tests/contracts/test_model_source_executor_fallback_contract.py`、`tests/contracts/test_model_source_revision_credential_offline_contract.py`、`tests/test_kokoro_managed_asset_integrity.py` |
 | WS / 取消 / 迭代器 | `tests/test_ws_cancel_characterization_2615.py`、`tests/contracts/test_request_cancellation_resource_ownership_contract.py`、`tests/contracts/test_stream_event_error_transport_contract.py` |
 | Kokoro / MOSS / ZipVoice | `tests/test_engine_lazy_english_g2p.py`、`tests/test_moss_characterization_2615.py`、`tests/test_zipvoice_cpu_runtime.py`、`tests/test_zipvoice_gpu_provider.py`、`tests/test_zipvoice_asset_process_integration.py` |
+| CosyVoice 3 / Ming-Omni | `tests/contracts/test_cosyvoice3_contract.py`、`tests/contracts/test_ming_omni_fallback_contract.py`、`tests/contracts/test_native_weight_preparation.py`、`tests/test_native_runtime_stage.py` |
 | 认证、来源与速率 | `tests/test_security_auth.py`、`tests/test_security_hardening.py`、`tests/test_rate_limit_static_assets.py` |
 | UI、i18n 与静态资源 | `tests/quality/test_i18n_contract.py`、`tests/test_i18n_runtime.py`、`tests/test_static_asset_manifest.py`、`tests/test_studio_recording.py`、`tests/test_studio_reference_audio_preview.py` |
 | CPU 使用目标与容器配额 | `tests/test_cpu_budget.py`、`tests/test_deployment_cpu_limits.py`、`tests/test_fnos_hooks.py` |
@@ -69,7 +70,7 @@ uv pip compile requirements/test-torch-cpu.in --universal --python-version 3.11 
 
 文本合同须在装有真实 WeText 的模型环境复跑；缺失后端场景显式模拟缺失。中文 legacy 黄金输出不代表 WeText 的自动语言规则，纯数字可能走英文。
 
-wheel/sdist 验证许可、递归资源、隔离导入及 CLI；FPK 需要 Bash/GNU tar，Windows 缺少工具时跳过须由发行 Linux 补验。新增静态模块必须进入 wheel，不能只在源码目录运行成功。
+wheel/sdist 验证许可、递归资源、隔离导入及 CLI；FPK 需要 Bash/GNU tar，Windows 缺少工具时跳过的项目需在 Linux 上补测。新增静态模块必须进入 wheel，不能只在源码目录运行成功。
 
 ## 浏览器与真实模型
 
@@ -79,9 +80,9 @@ Docker CI 使用 `SMOKE_MODE=quality bash scripts/smoke_test.sh`。通过服务�
 
 只检查接口且不加载模型时使用 `SMOKE_MODE=api`。通过环境变量 `API_KEY` 提供凭据，避免将密钥写入仓库或日志。
 
-### 发布前：指定模型真实合成门禁
+### 检查指定模型的真实合成音频
 
-在隔离的候选服务上关闭合成缓存（`KOKORO_CACHE_ENABLED=false`），开启统计（`KOKORO_METRICS_ENABLED=true`）。预置权重和经授权的共用音色（带准确原文，建议 3–8 秒），通过环境变量传入 `API_KEY`。把 `qa-shared` 换成共用音色 ID；每次使用新目录：
+在独立的测试服务上关闭合成缓存（`KOKORO_CACHE_ENABLED=false`），开启统计（`KOKORO_METRICS_ENABLED=true`）。预置权重和经授权的共用音色（带准确原文，建议 3–8 秒），通过环境变量传入 `API_KEY`。把 `qa-shared` 换成共用音色 ID；每次使用新目录：
 
 ```bash
 BASE_URL=http://127.0.0.1:8101 OUT_DIR=../speech-gate-01 \
@@ -89,20 +90,20 @@ SHARED_SMOKE_VOICE=qa-shared python3 scripts/speech_matrix.py \
   --gate --models kokoro,moss,zipvoice,cosyvoice3,ming-omni --stream
 ```
 
-- 每个指定模型走 `/v1/audio/speech` 合成上述短句、长句。Kokoro 用 `zm_010`，其余走同一份共用音色克隆，Ming 用语音模式。五模型发布须显式列全；只跑子集不能代替全量。无法确认缓存关闭、请求失败或目标不可用都不能通过。原 Docker CI 的 Kokoro 门禁保留。
-- `--stream` 另用 `/ws/v1/tts` 合成短句，需要项目的 `websockets` 依赖。核对数据帧序号、元数据、字节对齐和完成帧计数，拼成 WAV 后同样检测。去掉它只验收离线。服务允许的分句回退保留；记录声明模式、起始帧报告的实际模式（未报则为 null）及回退，不以分块数量推断原生流式。
+- 每个指定模型走 `/v1/audio/speech` 合成上述短句、长句。Kokoro 用 `zm_010`，其余走同一份共用音色克隆，Ming 用语音模式。五模型发布须显式列全；只跑子集不能代替全量。无法确认缓存关闭、请求失败或目标不可用都不能通过。Docker CI 仍会单独检查 Kokoro。
+- `--stream` 另用 `/ws/v1/tts` 合成短句，需要项目的 `websockets` 依赖。核对数据帧序号、元数据、字节对齐和完成帧计数，拼成 WAV 后同样检测。去掉它只检查整段合成。服务允许的分句回退保留；记录声明模式、起始帧报告的实际模式（未报则为 null）及回退，不以分块数量推断原生流式。
 - WAV 要求 PCM16：MOSS 48 kHz 双声道，Ming 44.1 kHz 单声道，其他目标 24 kHz 单声道。复用上述时长、比例、活动度、连续静音和削波阈值，逐声道检查，尾部连续静音另限 1 秒。任一项失败退出非零；查看 `gate.json` 的 `passed`、`models`、`stream` 及逐条 `metrics.jsonl`。五模型离线加流式应有 15 条。请保管好输出 WAV，不要公开测试音色。
 - 这只检查音频信号和传输完整性，不证明每个字都读对、音色一致或播放无卡顿。发布前仍要试听、检查实际推理设备、验证取消后重试，并单独验收音乐、音效和背景混合。
 
-### 短句门禁之外的验收
+### 长文、工作台和资源限制测试
 
-- `short` 是短句，`long` 只有两句，`ws` 是短句流式。五模型共 15 条，**不含千字长文**。另用 1,048 个汉字的样本，记录正文哈希、分段数、首包与总耗时、实际设备、内存峰值及是否发生 OOM。核对开头、中段与尾句，分别记录音频检测、转写比对和人工听感。长文测试在不承担关键服务的隔离主机上做。
+- `short` 是短句，`long` 只有两句，`ws` 是短句流式。五模型共 15 条，**不含千字长文**。另用千字级样本，记录正文哈希、分段数、首包与总耗时、实际设备、内存峰值及是否发生 OOM。核对开头、中段与尾句，分别记录音频检测、转写比对和人工听感。长文测试在不承担关键服务的隔离主机上做。
 - 在桌面和手机宽度下分别用中英文检查：切换五个模型，保存并选择共用音色，取消后重试，试听和下载。确认失败的请求不覆盖上一次完整音频；合成过程中切换语言，检查按钮、错误提示和当前选择。
-- 在管理后台设置非零 CPU 目标，核对保存后、重启前后的数值；模拟一次保存失败，修正并再次保存，刷新后核对结果。再改成 0 并重启，确认外部配额不变。重新部署不同容器上限后再核对实际配额。等待空闲卸载，再发起一次请求，确认能恢复输出。详见[资源限制](MODEL_RUNTIME.md#cpu-与空闲回收)和[发布门禁](RELEASE_GATE.md)。
+- 在管理后台设置非零 CPU 目标，核对保存后、重启前后的数值；模拟一次保存失败，修正并再次保存，刷新后核对结果。再改成 0 并重启，确认外部配额不变。重新部署不同容器上限后再核对实际配额。等待空闲卸载，再发起一次请求，确认能恢复输出。详见[资源限制](MODEL_RUNTIME.md#cpu-与空闲回收)。
 
 ### 四模型试听对比
 
-这项人工试听只对比 Kokoro、MOSS、ZipVoice 和 CosyVoice 3，不包括 Ming-Omni，不能代替五模型发布验收。在独立测试服务上启用这四个模型，关闭合成缓存。为 ZipVoice 和 CosyVoice 3 分别保存有权使用的参考录音，建议使用同一份录音和对应文本。设置好 `API_KEY` 后运行以下命令，将两个示例音色 ID 换成已保存的 ID。
+这项人工试听只对比 Kokoro、MOSS、ZipVoice 和 CosyVoice 3，不包括 Ming-Omni，不能代替五个模型的完整测试。在独立测试服务上启用这四个模型，关闭合成缓存。为 ZipVoice 和 CosyVoice 3 分别保存有权使用的参考录音，建议使用同一份录音和对应文本。设置好 `API_KEY` 后运行以下命令，将两个示例音色 ID 换成已保存的 ID。
 
 ```bash
 BASE_URL=http://127.0.0.1:8101 OUT_DIR=./speech-run-01 \
@@ -126,7 +127,7 @@ Playwright 不进入默认 CI。UI 改动需要验证 Studio/Admin/API Docs 的�
 ZIPVOICE_SMOKE_VOICE=voice_001 bash scripts/e2e_loop_test.sh http://127.0.0.1:8101 "$API_KEY" 3
 ```
 
-运行前准备真实模型资产和 ZipVoice Profile。缺少模型或音色的 SKIP 不能算通过。硬件变更核对实际 Provider、无意 CPU fallback、HTTP/WS、取消保留与恢复；音质还需人工试听。
+运行前准备真实模型资产和 ZipVoice Profile。缺少模型或音色的 SKIP 不能算通过。硬件变更核对实际 Provider、无意 CPU fallback、HTTP/WS、取消后能否重新合成；音质还需人工试听。
 
 在独立的测试环境运行要发布的版本。可复用自己的已验证模型目录，迁移 ZipVoice 时必须保留[原始校验记录](TROUBLESHOOTING.md#zipvoice-离线迁移)。测试凭据、音色、配置和输出请使用独立目录。依次检查所有发布目标的首次生成和实际运行设备，再检查 MOSS 录音克隆，ZipVoice、CosyVoice 3 和 Ming-Omni 的录音加原文克隆，共用音色的跨模型复用，以及流式停止后立即重新生成。离线场景使用隔离副本分别覆盖记录缺失和可信记录恢复，核对前者拒绝加载且不联网、后者能合成完整语音。如果使用会改写 Host 的 HTTPS 反向代理，请分别测试浏览器登录、网页合成、后台保存和 WebSocket。
 
@@ -136,4 +137,4 @@ ZIPVOICE_SMOKE_VOICE=voice_001 bash scripts/e2e_loop_test.sh http://127.0.0.1:81
 
 按文首顺序安装通用测试依赖，再安装 CPU 版 Torch 相关依赖。这样 Web 依赖仍从默认索引下载。旧版 GPU 镜像使用 TorchAudio 2.6；测试旧版兼容模式时请使用对应镜像。
 
-完整推理验收还需 FFmpeg 动态库、模型资产、MOSS 上游固定源码和 ZipVoice vendor，不能以轻量测试通过推导全部推理可用。CPU Docker 可用 `--build-arg PYTHON_VERSION=3.11.18` 或 `3.13.18` 验证边界版本，默认保持 3.12.16。Windows 本地的 FFmpeg DLL 配置与 Linux 发行镜像需分别验收。
+完整推理测试还需 FFmpeg 动态库、模型文件、固定版本的 OpenMOSS 和 ZipVoice 源码、CosyVoice 3 和 Ming-Omni 各自的原生库及 Ming 模型配置，不能以轻量测试通过推导全部推理可用。CPU Docker 可用 `--build-arg PYTHON_VERSION=3.11.18` 或 `3.13.18` 验证边界版本，默认保持 3.12.16。Windows 本地的 FFmpeg DLL 配置与 Linux 发行镜像需分别测试。

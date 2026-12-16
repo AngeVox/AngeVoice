@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
 from ...audio_formats import ffmpeg_effective_enabled
-from ...config_api_key import effective_api_key
+from ...config_api_key import ApiKeyStoreError, api_key_required, effective_api_key
 from ...admin_bootstrap import admin_password, admin_username
 from ...admin_credentials import AdminCredentialStore
 from . import StatusRouteContext
@@ -15,7 +15,7 @@ from . import StatusRouteContext
 
 def auth_required(cfg) -> bool:
     """Return whether status/catalog endpoints need credentials."""
-    return bool(effective_api_key(cfg))
+    return api_key_required(cfg)
 
 
 def public_catalog_allowed_for_config(cfg) -> bool:
@@ -131,7 +131,10 @@ def attach_health_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
                 bootstrap = _minimal_bootstrap(current_model)
                 voices = []
             # --- Cookie session discovery: tell frontend if a valid session cookie exists ---
-            expected_key = effective_api_key(cfg)
+            try:
+                expected_key = effective_api_key(cfg)
+            except ApiKeyStoreError:
+                expected_key = ""
             if expected_key:
                 from ...security import API_SESSION_COOKIE, verify_api_session_cookie
                 cookies = getattr(request, "cookies", {}) or {}

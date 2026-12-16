@@ -74,6 +74,11 @@ jobs:
               fi
               chown -R "$OWNER" /outputs/runtime
             '
+          # Each platform artifact is downloadable on its own and as part of the combined bundle.
+          runtime="$RUNNER_TEMP/native-output/runtime"
+          mkdir "$runtime/licenses"
+          cp -R licenses/native "$runtime/licenses/"
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md "$runtime/"
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.variant }}

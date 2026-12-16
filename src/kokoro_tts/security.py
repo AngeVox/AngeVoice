@@ -7,9 +7,10 @@ import time
 from http.cookies import SimpleCookie
 
 from fastapi import HTTPException, Request, WebSocket
+from starlette.concurrency import run_in_threadpool
 
 from .config import TTSConfig
-from .config_api_key import effective_api_key
+from .config_api_key import ApiKeyStoreError, effective_api_key
 from .browser_origins import http_origin as _http_origin, normalize_browser_origins
 
 API_SESSION_COOKIE = "angevoice_api_session"
@@ -123,11 +124,21 @@ def _cookie_from_header(header_value: str, name: str) -> str:
         return ""
 
 
+async def request_api_key(cfg: TTSConfig) -> str:
+    """Resolve credentials off the event loop; storage failure is not anonymous mode."""
+    try:
+        return await run_in_threadpool(effective_api_key, cfg)
+    except ApiKeyStoreError:
+        raise HTTPException(status_code=503, detail={
+            "code": "api_key_unavailable", "message": "API credentials are temporarily unavailable.",
+        }) from None
+
+
 def make_verify_api_key(cfg: TTSConfig):
     """Return a FastAPI dependency that enforces Bearer auth when configured."""
 
     async def verify_api_key(request: Request):
-        expected_key = effective_api_key(cfg)
+        expected_key = await request_api_key(cfg)
         if expected_key:
             auth = request.headers.get("Authorization", "")
             token = _extract_bearer_token(auth)
@@ -151,7 +162,12 @@ async def verify_ws_key(
     alternative credentials so mixed clients/proxies remain compatible during
     token rotation and reconnect flows.
     """
-    expected_key = effective_api_key(cfg)
+    try:
+        expected_key = await request_api_key(cfg)
+    except HTTPException:
+        if report_origin_error:
+            raise
+        return False
     if not expected_key:
         return True
 

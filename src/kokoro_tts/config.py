@@ -321,6 +321,10 @@ class TTSConfig:
     ming_omni_seed: int = MING_OMNI_SEED
     cpu_limit_percent: int = 0
 
+    def __post_init__(self) -> None:
+        # Only the credential store sets this runtime bit; it is not configuration.
+        self._api_key_file_required = False
+
     @property
     def model_path(self) -> str:
         return str(self.model_dir)
@@ -396,10 +400,10 @@ class TTSConfig:
         normalized_key = api_key.lower()
         if api_key and normalized_key in PLACEHOLDER_API_KEYS:
             raise ValueError("KOKORO_API_KEY is still a placeholder; set a real secret or leave it empty")
-        from .config_api_key import effective_api_key
+        from .config_api_key import api_key_required
 
         externally_bound = str(self.host or "").strip().lower() not in {"127.0.0.1", "localhost", "::1"}
-        if externally_bound and not effective_api_key(self):
+        if externally_bound and not api_key_required(self):
             logger.warning(
                 "服务绑定到 %s 但未启用 API 鉴权；"
                 "在可信网络外暴露前，请设置 KOKORO_API_KEY=auto 或强密钥",

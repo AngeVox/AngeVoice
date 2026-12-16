@@ -11,6 +11,29 @@ else:
     from cpu_quota import capture_cpu
 
 
+def capture_memory(service, host):
+    """Use the running container's limits, not newer Compose/env values."""
+    resources = service.get("deploy", {}).get("resources", {})
+    limits = resources.get("limits", {})
+    reservations = resources.get("reservations", {})
+    for field, key, section in (
+        ("Memory", "mem_limit", limits),
+        ("MemoryReservation", "mem_reservation", reservations),
+        ("MemorySwap", "memswap_limit", None),
+    ):
+        if field not in host:
+            continue
+        value = host[field]
+        if type(value) is not int or value < (-1 if field == "MemorySwap" else 0):
+            raise ValueError(f"invalid Docker HostConfig.{field}")
+        service.pop(key, None)
+        if section is not None:
+            section.pop("memory", None)
+        # Zero is Docker's unset value; swap also has an explicit -1 sentinel.
+        if value:
+            service[key] = value
+
+
 def freeze(profile, container, destination):
     name = "angevoice-" + profile
     compose = json.loads(subprocess.check_output(["docker", "compose", "config", "--format", "json"]))
@@ -24,8 +47,10 @@ def freeze(profile, container, destination):
     # The previous image ships its own matching UI, including when upgrading from bind-mounted UI.
     service["volumes"] = [v for v in service.get("volumes", []) if not v["target"].startswith("/app/src/")]
     capture_cpu(service, old)
+    host = old.get("HostConfig", {})
+    capture_memory(service, host)
     service["image"] = old["Image"]
-    policy = old.get("HostConfig", {}).get("RestartPolicy", {})
+    policy = host.get("RestartPolicy", {})
     if policy.get("Name"):
         service["restart"] = policy["Name"]
         if policy["Name"] == "on-failure" and policy.get("MaximumRetryCount"):

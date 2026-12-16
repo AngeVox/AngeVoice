@@ -82,7 +82,7 @@ def test_offline_error_survives_worker_http_websocket_and_repair(cfg, monkeypatc
     app = create_app(config=cfg)
     app.state.angevoice.zipvoice_profiles.save(voice_id="offline", prompt_text="参考。", audio_bytes=b"RIFF-fixture")
     with TestClient(app) as client:
-        ensure = client.post("/v1/zipvoice/assets/ensure")
+        ensure = client.post("/v1/zipvoice/assets/ensure", auth=("admin", "Offline-Fixture-2026"))
         assert ensure.status_code == 503
         detail = ensure.json()["detail"]
         assert detail["code"] == "zipvoice_assets_offline" and "assets_status.json" in detail["message"]

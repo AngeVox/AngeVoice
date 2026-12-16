@@ -26,11 +26,11 @@ curl http://localhost:8102/v1/models
 
 ## Default behavior / 默认行为
 
-Kokoro uses CUDA. MOSS and ZipVoice try CUDA first and can fall back to CPU. CosyVoice 3 and Ming-Omni use CUDA 11.8 libraries. After generating audio, check the actual device in Admin. Offline users need the ZipVoice PyTorch weights for CUDA.
+Kokoro uses CUDA. MOSS and ZipVoice try CUDA first and can fall back to CPU. CosyVoice 3 and Ming-Omni use CUDA 11.8 here. Neither the Legacy nor the standard CUDA 12.6 image includes the two extra CPU libraries. This keeps the images smaller, but these models won’t fall back to CPU. Both can run in the CPU image. After generating audio, check the actual device in Admin. Offline users need the ZipVoice PyTorch weights for CUDA.
 
-Kokoro 使用 CUDA。MOSS 和 ZipVoice 优先尝试 CUDA，默认允许回退到 CPU。CosyVoice 3 和 Ming-Omni 使用 CUDA 11.8 运行库。生成后请在管理后台查看实际设备。离线使用 ZipVoice CUDA 需要提前准备 PyTorch 权重。
+Kokoro 使用 CUDA。MOSS 和 ZipVoice 优先尝试 CUDA，默认允许回退到 CPU。CosyVoice 3 和 Ming-Omni 在这里使用 CUDA 11.8。为了减小镜像体积，Legacy 和标准 CUDA 12.6 镜像都不额外打包这两套 CPU 库，所以不会自动回退到 CPU。两款模型都能在 CPU 镜像中运行。生成后请在管理后台查看实际设备。离线使用 ZipVoice CUDA 需要提前准备 PyTorch 权重。
 
-## Keeping CPU inference / 保留 CPU 推理
+## Keeping MOSS or ZipVoice on CPU / 让 MOSS 或 ZipVoice 继续使用 CPU
 
 If GPU memory is tight or only the CPU weights are available, place these settings in `docker-compose.override.yml` in this directory and recreate the container. Leave `ANGEVOICE_RUN_MODE` unset so the entrypoint respects per-model settings.
 
@@ -52,7 +52,7 @@ services:
 - `docker/legacy-gpu`: compatibility fallback, not necessarily faster.
 - `docker/cpu`: no NVIDIA GPU, NAS, or lowest-risk deployment.
 
-- `docker/gpu`：推荐 NVIDIA 画像。宿主机驱动较新的 Tesla P4/P40/V100 也建议优先尝试。
+- `docker/gpu`：NVIDIA 显卡首选。宿主机驱动较新的 Tesla P4/P40/V100 也建议优先尝试。
 - `docker/legacy-gpu`：兼容模式，不保证更快。
 - `docker/cpu`：无 NVIDIA GPU、NAS、最低风险部署。
 

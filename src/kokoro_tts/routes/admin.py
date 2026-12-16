@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from ..admin_credentials import AdminCredentialStore
+from ..admin_credentials import AdminCredentialStore, AdminCredentialStoreError
 from ..admin_auth import (
     candidate_encodings as _candidate_encodings,
     make_verify_admin,
     parse_basic_header as _parse_basic_header,
     safe_compare as _safe_compare,
 )
+from ..config_api_key import ApiKeyStoreError
 from ..contracts.errors import EngineError, OfflineAssetError
 from ..service_state import ServiceState
 from ..validation import offline_asset_detail
@@ -41,6 +45,29 @@ from .admin_runtime import (
     rotate_api_key,
     security_snapshot,
 )
+
+
+logger = logging.getLogger(__name__)
+
+_CREDENTIALS_INVALID = {
+    "code": "invalid_admin_credentials",
+    "message": "管理员用户名或密码不符合要求，请检查输入。",
+}
+
+
+class _CredentialUpdateRoute(APIRoute):
+    """Request validation must never echo the credential body or error context."""
+
+    def get_route_handler(self):
+        route_handler = super().get_route_handler()
+
+        async def handle(request: Request):
+            try:
+                return await route_handler(request)
+            except RequestValidationError:
+                raise HTTPException(status_code=422, detail=_CREDENTIALS_INVALID) from None
+
+        return handle
 
 
 def create_admin_router(state: ServiceState) -> APIRouter:
@@ -127,22 +154,36 @@ def create_admin_router(state: ServiceState) -> APIRouter:
     @router.post("/admin/api/security/key")
     async def admin_rotate_key(req: AdminApiKeyAction, _=Depends(verify_admin)):
         if req.rotate:
-            rotate_api_key(cfg)
+            try:
+                await run_in_threadpool(rotate_api_key, cfg)
+            except (ApiKeyStoreError, OSError):
+                logger.warning("Unable to persist rotated API key")
+                raise HTTPException(status_code=503, detail={
+                    "code": "api_key_unavailable", "message": "API credentials are temporarily unavailable.",
+                }) from None
         return security_snapshot(cfg, reveal=True)
 
-    @router.put("/admin/api/security/credentials")
     async def admin_update_credentials(req: AdminCredentialUpdate, _=Depends(verify_admin)):
         try:
-            status = AdminCredentialStore(cfg).set_credentials(req.username, req.password)
-        except ValueError as exc:
-            from fastapi import HTTPException
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            status = await run_in_threadpool(AdminCredentialStore(cfg).set_credentials, req.username, req.password)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=_CREDENTIALS_INVALID) from None
+        except (AdminCredentialStoreError, OSError):
+            logger.warning("Unable to save administrator credentials")
+            raise HTTPException(status_code=503, detail={
+                "code": "admin_credentials_unavailable", "message": "暂时无法保存管理凭据，请检查存储后重试。",
+            }) from None
         return {
             "ok": True,
             "admin_credentials": status,
             "auth_source": "persisted_hash",
             "message": "管理员凭据已安全保存，请使用新账号密码重新登录。",
         }
+
+    router.add_api_route(
+        "/admin/api/security/credentials", admin_update_credentials, methods=["PUT"],
+        route_class_override=_CredentialUpdateRoute,
+    )
 
     @router.get("/admin/api/config")
     def admin_get_config(_=Depends(verify_admin)):
@@ -247,17 +288,38 @@ def create_admin_router(state: ServiceState) -> APIRouter:
             headers={"Content-Disposition": 'attachment; filename="angevoice-diagnostics.zip"'},
         )
 
-    @router.post("/admin/api/assets/{model_id}/repair")
-    async def admin_repair_assets(model_id: str, req: AdminAssetRepairAction | None = None, _=Depends(verify_admin)):
-        force = bool(req.force_unload) if req else False
+    async def _repair_assets(model_id: str, *, force: bool = False) -> dict:
         try:
             target_id = model_assets.repair_target(model_id)
-            await run_in_threadpool(state.model_manager.unload_model, target_id, force=force, raise_if_busy=True)
-            state.cache_clear()
-            repaired = await _run_model_action(model_assets.repair, target_id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail="不支持的模型资产修复目标") from exc
+        await run_in_threadpool(state.model_manager.unload_model, target_id, force=force, raise_if_busy=True)
+        state.cache_clear()
+        try:
+            return await run_in_threadpool(model_assets.repair, target_id)
+        except Exception as exc:
+            detail = offline_asset_detail(exc)
+            if detail:
+                raise HTTPException(status_code=503, detail=detail) from exc
+            logger.exception("Model asset repair failed: %s", target_id)
+            raise HTTPException(status_code=500, detail={
+                "code": "model_asset_repair_failed", "message": "模型文件修复失败，请检查管理端日志。",
+            }) from exc
+
+    @router.post("/admin/api/assets/{model_id}/repair")
+    async def admin_repair_assets(model_id: str, req: AdminAssetRepairAction | None = None, _=Depends(verify_admin)):
+        repaired = await _repair_assets(model_id, force=bool(req and req.force_unload))
         repaired["resource_status"] = await run_in_threadpool(state.resource_snapshot)
         return repaired
+
+    @router.get("/v1/zipvoice/assets", deprecated=True)
+    async def zipvoice_asset_status(_=Depends(verify_admin)):
+        return await run_in_threadpool(model_assets.zipvoice.status)
+
+    @router.post("/v1/zipvoice/assets/ensure", deprecated=True)
+    async def ensure_zipvoice_assets(_=Depends(verify_admin)):
+        # Keep the legacy success shape; authority, busy handling and repair
+        # now follow the canonical admin action.
+        return (await _repair_assets("zipvoice"))["assets"]
 
     return router

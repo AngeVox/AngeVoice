@@ -12,7 +12,7 @@ from typing import Any
 
 from .model_assets import ModelAssetService
 from .admin_credentials import AdminCredentialStore
-from .config_api_key import effective_api_key
+from .config_api_key import api_key_required
 
 
 def _dump(payload: Any) -> bytes:
@@ -57,7 +57,7 @@ def build_diagnostics_bundle(state) -> bytes:
         "stream_enabled": cfg.stream_enabled,
     }
     security = {
-        "api_key_enabled": bool(effective_api_key(cfg)),
+        "api_key_enabled": api_key_required(cfg),
         "admin_credentials_state": AdminCredentialStore(cfg).status()["state"],
     }
     manifest = {

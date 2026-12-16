@@ -202,6 +202,12 @@ class _FakeQueue:
         self.events = events if events is not None else []
         self.label = label
         self.items: list[object] = []
+        self._writer = SimpleNamespace(closed=False, close=self._close_writer)
+
+    def _close_writer(self) -> None:
+        if not self._writer.closed:
+            self._writer.closed = True
+            self.events.append((self.label, "writer_close"))
 
     def put(self, item) -> None:
         self.items.append(item)
@@ -696,12 +702,18 @@ class TestEngineChildSpawnBoundary:
         assert args[0].model_source_effective == "huggingface"
         assert args[0].model_source_country == "US"
 
+        command_queue, result_queue = context.queues
+        assert context.events == ["start", (result_queue.label, "writer_close")]
+        assert command_queue._writer.closed is False
+        assert result_queue._writer.closed is True
+
         # An already-live child is not recreated after a parent mutation.  The
         # real spawn boundary serializes args at Process.start; the fake only
         # freezes project ownership and intentionally makes no pickle identity claim.
         cfg.model_source = "offline"
         client.start()
         assert len(context.processes) == 1
+        assert context.events == ["start", (result_queue.label, "writer_close")]
 
     def test_start_has_no_config_reload_runtime_reader_or_scrubbed_env(self):
         """STATIC OWNERSHIP + CURRENT-BEHAVIOR CHARACTERIZATION."""
@@ -989,6 +1001,7 @@ class TestEngineChildLifecycleOwnership:
             def value(self, _):
                 pytest.fail("A cancelled worker's flag must never be reset")
 
+        abandoned_queue = client._result_queue
         abandoned = AbandonedCancelFlag()
         client._cancel_flag = abandoned
         client._soft_cancel_worker(1)
@@ -999,6 +1012,10 @@ class TestEngineChildLifecycleOwnership:
         assert client._cancel_flag is not abandoned
         assert client._cancel_flag.value == 0
         assert context.processes[-1].kwargs["args"][-1] is client._cancel_flag
+        assert client._result_queue is not abandoned_queue
+        assert client._command_queue._writer.closed is False
+        assert client._result_queue._writer.closed is True
+        assert context.events[-2:] == ["start", (client._result_queue.label, "writer_close")]
 
     def test_timeout_and_dead_child_health_are_owned_by_process_client(
         self, monkeypatch, tmp_path

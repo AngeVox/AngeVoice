@@ -87,10 +87,14 @@ class VoiceProfileService:
     def load(self, engine_id: str, voice_id: str) -> dict[str, Any] | None:
         return self.store_for(engine_id).load(voice_id)
 
-    def save(self, engine_id: str, **kwargs) -> dict[str, Any]:
+    def save(self, engine_id: str, *, replace_version: str | None = None, **kwargs) -> dict[str, Any]:
         engine = str(engine_id or "").strip().lower()
         if engine == SHARED_LIBRARY:
+            if replace_version is not None:
+                raise ValueError("共用音色库不支持替换录音")
             return self._shared.save(**kwargs, create_only=True)
+        if replace_version is not None:
+            kwargs.update(create_only=False, replace_version=replace_version)
         if engine == "zipvoice" and "prompt_text" in kwargs:
             kwargs["prompt_text"] = prepare_text_for_synthesis(
                 kwargs.get("prompt_text"), self.cfg, model_id=engine, field_name="prompt_text"

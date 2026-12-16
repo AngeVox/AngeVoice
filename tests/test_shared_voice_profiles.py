@@ -52,6 +52,8 @@ def test_one_saved_reference_serves_all_clone_transports(workbench):
     assert saved.status_code == 200, saved.text
     assert saved.json()["profile"]["duration_seconds"] == 2
     assert client.post(url, data=form, files=files, headers=auth).status_code == 409
+    blocked = {**form, "replace_version": saved.json()["profile"]["edit_version"]}
+    assert client.post(url, data=blocked, files=files, headers=auth).status_code == 400
     listed = client.get("/v1/voice-profiles?engine=shared", headers=auth).json()["profiles"]
     assert [x["voice_id"] for x in listed] == ["example"]
     assert client.get("/v1/voice-profiles?engine=zipvoice", headers=auth).json()["profiles"] == []
@@ -77,6 +79,43 @@ def test_one_saved_reference_serves_all_clone_transports(workbench):
         state.voice_profiles.resolve_condition("ming-omni", "profile:shared:example", prompt_text="duplicate")
     assert client.delete(url + "/example", headers=auth).json()["deleted"]
     assert client.get("/v1/voice-profiles?engine=shared", headers=auth).json()["profiles"] == []
+
+
+@pytest.mark.parametrize("engine", ["zipvoice", "cosyvoice3"])
+def test_model_voice_create_and_explicit_recording_replacement(workbench, engine):
+    client, auth, state = workbench
+    url = f"/v1/voice-profiles/{engine}"
+    save_url = "/v1/zipvoice/profiles" if engine == "zipvoice" else url
+    form = {"voice_id": "demo", "name": "Original", "prompt_text": "参考原文。"}
+
+    def upload(path, fields, seconds=3):
+        files = {"reference_audio": ("ref.wav", wav(seconds), "audio/wav")}
+        return client.post(path, data=fields, files=files, headers=auth)
+
+    original = upload(url, form, 2).json()["profile"]
+    audio = Path(state.voice_profiles.load(engine, "demo")["reference_audio_path"])
+    before = audio.read_bytes()
+    other = {**form, "name": "Other", "prompt_text": "换一段。"}
+    assert upload(url, other).status_code == 409
+    assert upload(save_url, other).status_code == 409
+    assert client.get(f"/v1/voice-profiles?engine={engine}", headers=auth).json()["profiles"] == [original]
+    assert audio.read_bytes() == before
+
+    metadata = {"name": "Renamed", "tags": ["a"], "description": "keep"}
+    edited = client.patch(url + "/demo", json=metadata, headers=auth).json()["profile"]
+    stale = {**other, "replace_version": original["edit_version"]}
+    assert upload(save_url, stale).status_code == 409
+    assert audio.read_bytes() == before
+    replace = {**other, "replace_version": edited["edit_version"]}
+    saved = upload(save_url, replace).json()["profile"]
+    assert all(saved[k] == v for k, v in metadata.items())
+    assert saved["prompt_text"] == other["prompt_text"]
+    assert saved["reference_audio_sha256"] != original["reference_audio_sha256"]
+    assert upload(save_url, replace, 2).status_code == 409
+    assert state.voice_profiles.verify(engine, "demo")["ready"]
+    assert client.delete(url + "/demo", headers=auth).json()["deleted"]
+    assert upload(url, {**form, "replace_version": saved["edit_version"]}).status_code == 409
+    assert not audio.parent.exists()
 
 
 def test_storage_validation_is_separate_from_engine_limits(workbench):

@@ -48,7 +48,13 @@ def test_cosyvoice3_profiles_keep_reference_and_transcript_paired(tmp_path):
     service = VoiceProfileService(cfg, CosyVoice3Settings(profiles_dir=tmp_path / "cosyvoice3"))
     first = service.save("cosyvoice3", voice_id="sample", prompt_text="第一段。", audio_bytes=b"first")
     initial = service.resolve_condition("cosyvoice3", "sample")
-    updated = service.save("cosyvoice3", voice_id="sample", prompt_text="第二段。", audio_bytes=b"second")
+    with pytest.raises(FileExistsError):
+        service.save("cosyvoice3", voice_id="sample", prompt_text="第二段。", audio_bytes=b"second")
+    assert Path(initial.prompt_audio_path).read_bytes() == b"first"
+    updated = service.save(
+        "cosyvoice3", voice_id="sample", prompt_text="第二段。", audio_bytes=b"second",
+        replace_version=first["edit_version"],
+    )
     condition = service.resolve_condition("cosyvoice3", "sample")
 
     assert initial.revision == first["revision"] != updated["revision"] == condition.revision
