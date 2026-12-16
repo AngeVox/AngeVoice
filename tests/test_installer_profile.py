@@ -59,6 +59,23 @@ def test_release_runtime_preflight_does_not_require_weights_but_does_require_bot
         "files": files, "manifest_sha256": "a" * 64, "variant": "cpu-amd64",
     }))
     verify_image.check(tmp_path, "cpu", "v2.7.3")
+    if os.name == "posix":
+        dangling = tmp_path / "ming-omni/libaudiocpp-avx2.so"
+        dangling.symlink_to("missing.so")
+        with pytest.raises(ValueError, match="incomplete"):
+            verify_image.check(tmp_path, "cpu", "v2.7.3")
+        dangling.unlink()
+    for model in ("cosyvoice3", "ming-omni"):
+        name = f"{model}/libaudiocpp-avx2.so"
+        (tmp_path / name).write_bytes(name.encode())
+        files[name] = sha256(name.encode()).hexdigest()
+        (tmp_path / "provenance.json").write_text(json.dumps({
+            "files": files, "manifest_sha256": "a" * 64, "variant": "cpu-amd64",
+        }))
+        if model == "cosyvoice3":
+            with pytest.raises(ValueError, match="incomplete"):
+                verify_image.check(tmp_path, "cpu", "v2.7.3")
+    verify_image.check(tmp_path, "cpu", "v2.7.3")
     (tmp_path / "ming-omni/libaudiocpp.so").unlink()
     with pytest.raises((OSError, ValueError)):
         verify_image.check(tmp_path, "cpu", "v2.7.3")

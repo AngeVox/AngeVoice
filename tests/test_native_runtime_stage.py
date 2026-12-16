@@ -128,3 +128,35 @@ def test_native_elf_must_match_one_toolkit(native, tmp_path, monkeypatch, backen
     deps.add("libcudart.so.12" if backend == "cu118" else "libcudart.so.11.0")
     with pytest.raises(ValueError, match="Unexpected native dependencies"):
         native.check_build(lib, "cosyvoice3", backend)
+
+
+def test_optional_avx2_pair_is_pinned_and_never_partially_staged(native, tmp_path, monkeypatch):
+    root = tmp_path / "cpu-amd64"
+    bundle(native, tmp_path)
+    manifest = tmp_path / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    monkeypatch.setattr(native, "check_build", lambda *args: None)  # fixture ELF headers only
+    for model in native.MODELS:
+        fast = root / model / "libaudiocpp-avx2.so"
+        fast.write_bytes((root / model / native.LIB).read_bytes() + b"avx2")
+        if model == "cosyvoice3":
+            with pytest.raises(ValueError, match="Missing or linked"):
+                native.verify_variant(tmp_path, "cpu-amd64")
+    hashes = native.verify_variant(tmp_path, "cpu-amd64")
+    data["variants"]["cpu-amd64"] = hashes
+    manifest.write_text(json.dumps(data))
+    pin = native.digest(manifest)
+    dest = tmp_path / "image"
+    native.stage(tmp_path, dest, pin, "cpu", "amd64")
+    files = json.loads((dest / "provenance.json").read_bytes())["files"]
+    for model in native.MODELS:
+        name = f"{model}/libaudiocpp-avx2.so"
+        assert files[name] == hashes[model + "-avx2"] == native.digest(dest / name)
+    fast.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="SHA-256"):
+        native.stage(tmp_path, tmp_path / "broken", pin, "cpu", "amd64")
+    assert not (tmp_path / "broken").exists()
+    hashes.pop("ming-omni-avx2")
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Separate"):
+        native.stage(tmp_path, tmp_path / "partial", native.digest(manifest), "cpu", "amd64")

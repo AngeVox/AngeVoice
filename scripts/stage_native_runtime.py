@@ -30,6 +30,7 @@ CUDA_DEPS = {
     "cu126": {"libcuda.so.1", "libcudart.so.12", "libcublas.so.12", "libcufft.so.11"},
 }
 LIB = "libaudiocpp.so"
+AVX2_LIB = "libaudiocpp-avx2.so"
 
 
 def require(ok, message):
@@ -92,15 +93,27 @@ def check_build(path, model, backend):
             f"Unexpected native dependencies for {backend}: {sorted(needed)}")
 
 
+def _layout(variant, accelerated):
+    files = {model: f"{model}/{LIB}" for model in MODELS}
+    if accelerated:
+        require(variant == "cpu-amd64", "AVX2 libraries require cpu-amd64")
+        files.update({f"{model}-avx2": f"{model}/{AVX2_LIB}" for model in MODELS})
+    return files
+
+
 def verify_variant(root, variant):
     backend, arch = variant.split("-")
     hashes = {}
-    for model in MODELS:
-        path = regular(root, f"{variant}/{model}/{LIB}")
+    extras = (root / variant / model / AVX2_LIB for model in MODELS)
+    accelerated = any(path.exists() or path.is_symlink() for path in extras)
+    layout = _layout(variant, accelerated)
+    for key, name in layout.items():
+        model = name.split("/")[0]
+        path = regular(root, f"{variant}/{name}")
         check_elf(path, arch)
         check_build(path, model, backend)
-        hashes[model] = digest(path)
-    require(len(set(hashes.values())) == len(MODELS), "Separate per-model builds required")
+        hashes[key] = digest(path)
+    require(len(set(hashes.values())) == len(layout), "Separate per-model builds required")
     if backend != "cpu":
         from check_native_cuda import EVIDENCE, check_pair
 
@@ -145,14 +158,16 @@ def stage(root, dest, expected, profile, arch, cuda=None):
     require(manifest["schema"] == 1 and manifest["sources"] == PINS, "Wrong native sources")
     require(variant in manifest["variants"], f"Missing {variant}; no implicit fallback")
     hashes = manifest["variants"][variant]
-    require(set(hashes) == MODELS.keys() and len(set(hashes.values())) == len(MODELS),
+    require(isinstance(hashes, dict), "Invalid native variant manifest")
+    layout = _layout(variant, any(key.endswith("-avx2") for key in hashes))
+    require(set(hashes) == layout.keys() and len(set(hashes.values())) == len(layout),
             "Separate per-model builds required")
     dest.parent.mkdir(parents=True, exist_ok=True)
     require(not dest.is_symlink() and (not dest.exists() or not any(dest.iterdir())),
             f"Expected absent or empty destination: {dest}")
     with TemporaryDirectory(dir=dest.parent) as tmp:
         out = Path(tmp)
-        files = {f"{model}/{LIB}": hashes[model] for model in MODELS}
+        files = {name: hashes[key] for key, name in layout.items()}
         files[SPEC] = PINS[SPEC]
         for name, sha in files.items():
             src = regular(root, name if name == SPEC else f"{variant}/{name}")

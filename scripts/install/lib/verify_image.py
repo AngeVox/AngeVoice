@@ -18,6 +18,12 @@ def check(root, profile, tag):
         raise ValueError("wrong native runtime variant or manifest")
     files = provenance["files"]
     required = {"cosyvoice3/libaudiocpp.so", "ming-omni/libaudiocpp.so", "model_specs/ming_omni_tts.json"}
+    extras = {"cosyvoice3/libaudiocpp-avx2.so", "ming-omni/libaudiocpp-avx2.so"}
+    sidecars = (root / name for name in extras)
+    if extras.intersection(files) or any(path.exists() or path.is_symlink() for path in sidecars):
+        if provenance["variant"] != "cpu-amd64":
+            raise ValueError("unexpected AVX2 runtime")
+        required.update(extras)
     if set(files) != required:
         raise ValueError("incomplete native runtime")
     for name, expected in files.items():
