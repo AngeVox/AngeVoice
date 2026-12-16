@@ -1,4 +1,18 @@
 # syntax=docker/dockerfile:1
+# Isolate the GPL-covered ZipVoice phonemizer and keep compilation offline.
+FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS zipvoice-piper
+ARG INSTALL_ZIPVOICE=true
+RUN install -d -o 65534 -g 65534 /build && \
+    if [ "$INSTALL_ZIPVOICE" = true ]; then \
+      apt-get update && apt-get install -y --no-install-recommends g++-12 cmake ninja-build; \
+    fi
+WORKDIR /build
+USER 65534:65534
+COPY scripts/zipvoice_piper/ /recipe/
+RUN --mount=type=cache,id=angevoice-piper-sources,target=/cache,uid=65534,gid=65534,sharing=locked \
+    if [ "$INSTALL_ZIPVOICE" = true ]; then python3 -IB /recipe/prepare.py /cache source; fi
+RUN --network=none if [ "$INSTALL_ZIPVOICE" = true ]; then bash source/build.sh; else mkdir out; fi
+
 FROM nvidia/cuda:11.8.0-cudnn8-runtime-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -79,10 +93,13 @@ RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
 
 # ZipVoice 使用已冻结的 ONNX INT8 CPU runtime。GPU 镜像复用 onnxruntime-gpu 的 CPUExecutionProvider，
 # 不额外安装 onnxruntime CPU 包，避免覆盖 MOSS 的 CUDA runtime。
-RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+COPY scripts/build_vocos_mel.py /app/scripts/build_vocos_mel.py
+RUN --mount=type=tmpfs,target=/tmp/vocos-mel \
+    --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
     --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
     if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
-      python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock huggingface_hub lhotse vocos pydub cn2an inflect piper_phonemize safetensors; \
+      python3 /app/scripts/build_vocos_mel.py --build /tmp/vocos-mel && \
+      python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock huggingface_hub lhotse /tmp/vocos-mel/*.whl pydub cn2an inflect safetensors; \
     fi
 
 # 预装 spaCy 英文模型，避免容器启动时联网下载。
@@ -98,8 +115,11 @@ COPY scripts/ scripts/
 RUN python3 scripts/configure_nvidia_runtime.py
 COPY vendor/ZipVoice/ /opt/ZipVoice/
 
+COPY --from=zipvoice-piper /build/out/ /opt/angevoice/zipvoice-piper/
 RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
       mkdir -p /app/licenses && cp /opt/ZipVoice/LICENSE /app/licenses/ZipVoice-Apache-2.0-LICENSE && \
+      python3 -IB scripts/zipvoice_piper/install.py install /opt/angevoice/zipvoice-piper && \
+      python3 /app/scripts/build_vocos_mel.py --verify && \
       python3 -c "import sys, onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers(); sys.path.insert(0, '/opt/ZipVoice'); from zipvoice.bin.infer_zipvoice_onnx import OnnxModel, generate_sentence; from zipvoice.tokenizer.tokenizer import EmiliaTokenizer; from zipvoice.utils.feature import VocosFbank; print('ZipVoice ONNX CPU provider import smoke check: OK')"; \
     fi
 

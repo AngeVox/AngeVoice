@@ -1,5 +1,19 @@
 # syntax=docker/dockerfile:1
 ARG PYTHON_VERSION=3.12.16
+# Isolate the GPL-covered ZipVoice phonemizer and keep compilation offline.
+FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS zipvoice-piper
+ARG INSTALL_ZIPVOICE=true
+RUN install -d -o 65534 -g 65534 /build && \
+    if [ "$INSTALL_ZIPVOICE" = true ]; then \
+      apt-get update && apt-get install -y --no-install-recommends g++-12 cmake ninja-build; \
+    fi
+WORKDIR /build
+USER 65534:65534
+COPY scripts/zipvoice_piper/ /recipe/
+RUN --mount=type=cache,id=angevoice-piper-sources,target=/cache,uid=65534,gid=65534,sharing=locked \
+    if [ "$INSTALL_ZIPVOICE" = true ]; then python3 -IB /recipe/prepare.py /cache source; fi
+RUN --network=none if [ "$INSTALL_ZIPVOICE" = true ]; then bash source/build.sh; else mkdir out; fi
+
 FROM python:${PYTHON_VERSION}-slim-bookworm
 
 WORKDIR /app
@@ -71,8 +85,11 @@ COPY scripts/ scripts/
 COPY vendor/ZipVoice/ /opt/ZipVoice/
 
 # 安装项目。使用 editable 模式让 Compose 挂载的模板/静态资源能立即生效。
-RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
-      python3 -m pip install --no-cache-dir -c /app/constraints.txt -e ".[zipvoice,tn]" && \
+RUN --mount=type=tmpfs,target=/tmp/vocos-mel \
+    if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
+      python3 /app/scripts/build_vocos_mel.py --build /tmp/vocos-mel && \
+      python3 -IB scripts/zipvoice_piper/install.py requirements pyproject.toml > /tmp/vocos-mel/zipvoice.txt && \
+      python3 -m pip install --no-cache-dir -c /app/constraints.txt -e ".[tn]" /tmp/vocos-mel/*.whl -r /tmp/vocos-mel/zipvoice.txt && \
       python3 /app/scripts/stage_runtime_sources.py prune-misaki && \
       mkdir -p /app/licenses && cp /opt/ZipVoice/LICENSE /app/licenses/ZipVoice-Apache-2.0-LICENSE; \
     else \
@@ -82,7 +99,10 @@ RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
 
 # 构建阶段即验证 ZipVoice ONNX CPU 推理导入链，避免到 NAS 首次合成时才暴露遗漏依赖。
 # 此检查不下载权重、不加载模型，也不会将权重固化进镜像。
+COPY --from=zipvoice-piper /build/out/ /opt/angevoice/zipvoice-piper/
 RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
+      python3 -IB scripts/zipvoice_piper/install.py install /opt/angevoice/zipvoice-piper && \
+      python3 /app/scripts/build_vocos_mel.py --verify && \
       python3 -c "import sys; sys.path.insert(0, '/opt/ZipVoice'); from zipvoice.bin.infer_zipvoice_onnx import OnnxModel, generate_sentence; from zipvoice.tokenizer.tokenizer import EmiliaTokenizer; from zipvoice.utils.feature import VocosFbank; print('ZipVoice ONNX CPU import smoke check: OK')"; \
     fi
 

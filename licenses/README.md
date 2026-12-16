@@ -9,6 +9,7 @@ The framework uses [Apache License 2.0](../LICENSE). See [NOTICE](../NOTICE) and
 | [vendor/ZipVoice/LICENSE](../vendor/ZipVoice/LICENSE) · [NOTICE](../vendor/ZipVoice/NOTICE) | ZipVoice inference source and adaptations / 推理源码与改动 |
 | [Tacotron MIT](../vendor/ZipVoice/LICENSE.tacotron) | English text normalization in the vendored ZipVoice subset / 英文文本规范化 |
 | [eSpeak NG GPL](runtime/espeak-ng-COPYING) | eSpeak NG in the phonemization dependencies / 音素处理依赖 |
+| [espeakng-loader MIT](runtime/espeakng-loader-MIT) | Python loader only, not eSpeak NG itself / 仅适用于 Python 加载器 |
 | [native/cosyvoice3/LICENSE](native/cosyvoice3/LICENSE) | audio.cpp, [CosyVoice 3 revision](https://github.com/0xShug0/audio.cpp/tree/12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36) |
 | [native/ming-omni/LICENSE](native/ming-omni/LICENSE) | audio.cpp, [Ming-Omni revision](https://github.com/0xShug0/audio.cpp/tree/2b19fdec9a1507610fa423ecc88bb49a52a1a07d) |
 | [Ming conversion notice](native/ming-omni/adapter/NOTICE) · [License](native/ming-omni/adapter/LICENSE) · [audio.cpp](native/ming-omni/adapter/LICENSE.audio.cpp) | [AngeVox GGUF conversion and compatibility patch](https://huggingface.co/AngeVox/Ming-Omni-TTS-0.5B-GGUF/tree/be586c09a7d2612a1242f53304ffd649a3a48014) / 格式转换与适配 |

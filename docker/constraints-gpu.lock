@@ -58,3 +58,7 @@ curated-transformers==0.1.1
 curated-tokenizers==0.0.10
 thinc==8.3.14
 blis==1.3.4
+
+# Docker English phonemizer and matching source notices.
+phonemizer-fork==3.3.2
+espeakng-loader==0.2.4
