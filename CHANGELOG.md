@@ -1,3 +1,12 @@
+## [2.7.3]
+
+- Docker 和飞牛默认开放五个模型，首次仍选 Kokoro。新增 CosyVoice 3 和 Ming-Omni-TTS 0.5B 的运行库随镜像交付，权重按需下载。
+- 支持跨克隆模型复用共用音色；两个新模型支持 Hugging Face / 魔搭权重下载和校验。
+- 标准 GPU 和 Legacy GPU 默认让五个模型请求 CUDA。CosyVoice 3 和 Ming-Omni 不会自动转用 CPU；只用 CPU 时请选择 CPU 镜像。
+- 管理后台可调整 CPU 使用目标，未备好文件的模型不能设为启动预载。Docker 和飞牛可另设容器内存上限。
+
+[v2.7.3 发布说明](docs/RELEASE_NOTES_2.7.3.md) · [不同设备的合成速度](docs/NATIVE_TTS_BENCHMARK.md)
+
 ## [2.7.2]
 
 - fnOS 和 FygoOS 共用同一个签名 FPK，安装向导随系统界面语言显示简体中文或英文。

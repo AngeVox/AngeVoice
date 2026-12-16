@@ -27,8 +27,8 @@ jobs:
           python-version: "3.12"
       - name: Build wheel and source distribution
         run: |
-          python -m pip install build twine
-          python -m build
+          python -m pip install build twine tomli-w
+          python scripts/build_pypi_dist.py
           python -m twine check --strict dist/*
       - name: Check package metadata
         env:
@@ -50,13 +50,14 @@ jobs:
           if-no-files-found: error
 
   verify:
-    name: Verify wheel (${{ matrix.os }}, Python 3.12)
+    name: Verify wheel (${{ matrix.os }}, Python 3.12, ${{ matrix.profile }})
     needs: build
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        profile: [base, extras]
     steps:
       - uses: actions/setup-python@v6
         with:
@@ -67,28 +68,46 @@ jobs:
           path: dist
       - name: Resolve dependencies from PyPI and check installed entry points
         shell: bash
+        env:
+          PROFILE: ${{ matrix.profile }}
+          ANGEVOICE_STARTUP_PRELOAD_ENABLED: "false"
+          ANGEVOICE_MODEL_SOURCE: offline
+          KOKORO_HOST: "127.0.0.1"
+          ANGEVOICE_CREDENTIALS_DIR: credentials
+          ANGEVOICE_RUNTIME_CONFIG_FILE: config/runtime.json
+          ANGEVOICE_OUTPUT_DIR: outputs
         run: |
-          wheels=(dist/*.whl)
+          python -m venv "$RUNNER_TEMP/angevoice-env"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            source "$RUNNER_TEMP/angevoice-env/Scripts/activate"
+          else
+            source "$RUNNER_TEMP/angevoice-env/bin/activate"
+          fi
+          wheels=("$PWD"/dist/*.whl)
           wheel="${wheels[0]}"
-          python -m pip --isolated install --index-url https://pypi.org/simple \
-            --dry-run --ignore-installed --report resolved.json "$wheel[tn,moss,zipvoice]"
-          piper_version=$(python - <<'PY'
-          import json
-
-          with open("resolved.json", encoding="utf-8") as report:
-              packages = json.load(report)["install"]
-          metadata = (item["metadata"] for item in packages)
-          print(next(item["version"] for item in metadata
-                     if item["name"].lower().replace("_", "-") == "piper-phonemize"))
-          PY
-          )
-          python -m pip --isolated install --index-url https://pypi.org/simple \
-            --no-deps "piper-phonemize==$piper_version"
-          python -I -c 'from piper_phonemize import phonemize_espeak; assert phonemize_espeak("AngeVoice.", "en-us")'
-          python -m pip --isolated install --no-index --no-deps "$wheel"
+          cd "$RUNNER_TEMP"
+          if [[ "$PROFILE" == extras ]]; then
+            wheel="$wheel[tn,moss,zipvoice]"
+          fi
+          python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple "$wheel"
+          python -m pip check
           angevoice --version
           kokoro-tts --version
+          angevoice prepare-weights --help
           python -I -c 'from importlib.metadata import version; import kokoro_tts; assert version("angevoice") == kokoro_tts.__version__'
+          python -I - <<'PY'
+          from fastapi.testclient import TestClient
+          from kokoro_tts.server import create_app
+
+          with TestClient(create_app()) as client:
+              live = client.get("/livez")
+              assert live.status_code == 200 and live.text == "ok"
+              studio = client.get("/")
+              assert studio.status_code == 200 and "audio" in studio.text
+          PY
+          if [[ "$PROFILE" == extras ]]; then
+            python -I -c 'from piper_phonemize import phonemize_espeak; assert phonemize_espeak("AngeVoice.", "en-us")'
+          fi
 
   publish:
     if: ${{ inputs.publish && github.ref_type == 'tag' }}

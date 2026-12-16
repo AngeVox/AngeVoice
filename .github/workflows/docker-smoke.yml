@@ -1,6 +1,11 @@
 name: Docker CPU Smoke
 
 on:
+  workflow_call:
+    inputs:
+      skip_arm_build:
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -10,30 +15,49 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: smoke-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   cpu-smoke:
     name: CPU compose smoke
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.smoke.yml
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Check compose file
+        id: compose
         run: |
           cd docker/cpu
+          printf 'services:\n  angevoice-cpu:\n    image: angevoice-cpu:smoke\n' > docker-compose.smoke.yml
           docker compose config --quiet
+          echo "image=$(docker compose config --images)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build CPU image
-        run: |
-          cd docker/cpu
-          docker compose build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/cpu/Dockerfile
+          platforms: linux/amd64
+          tags: ${{ steps.compose.outputs.image }}
+          load: true
+          cache-from: |
+            type=gha,scope=cpu-smoke
+            type=gha,scope=cpu
+          cache-to: type=gha,mode=max,scope=cpu-smoke
 
       - name: Start CPU container
         run: |
           cd docker/cpu
-          docker compose up -d
+          docker compose up -d --no-build --pull never
 
       - name: Wait for health endpoint
         run: |
@@ -48,12 +72,13 @@ jobs:
           docker logs angevoice-cpu --tail=200 || true
           exit 1
 
-      - name: Run API smoke checks without model weights
+      - name: Verify API and Kokoro speech quality
+        timeout-minutes: 12
         env:
           BASE_URL: http://127.0.0.1:8100
           OUT_DIR: /tmp/angevoice-smoke
           VOICE: zm_010
-          SMOKE_MODE: api
+          SMOKE_MODE: quality
         run: |
           API_KEY="$(docker exec angevoice-cpu python3 -c "from pathlib import Path; print(Path('/app/credentials/.angevoice-api-key').read_text().strip())")"
           test -n "$API_KEY"
@@ -74,6 +99,7 @@ jobs:
           docker compose down -v
 
   cpu-arm64-build:
+    if: ${{ !inputs.skip_arm_build }}
     name: CPU ARM64 build
     runs-on: ubuntu-latest
     steps:

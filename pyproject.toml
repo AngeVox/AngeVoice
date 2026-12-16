@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "angevoice"
-version = "2.7.2"
-description = "AngeVoice: self-hosted TTS service integrating Kokoro, MOSS-TTS-Nano and ZipVoice"
+version = "2.7.3"
+description = "AngeVoice: self-hosted speech synthesis with Kokoro, MOSS-TTS-Nano, ZipVoice, CosyVoice 3 and Ming-Omni"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "ACKNOWLEDGEMENTS.md", "vendor/ZipVoice/LICENSE"]

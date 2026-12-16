@@ -29,17 +29,19 @@ class RequestRegistryMixin:
         return normalize_client_request_id(value) or self.new_request_id()
 
     @contextmanager
-    def reserve_batch_id(self, request_id: str):
+    def reserve_request_id(self, request_id: str):
         with self.request_lock:
             record = self.active_requests.get(request_id, {})
-            if request_id in self.active_batch_ids or record.get("status") in _ACTIVE_REQUEST_STATUSES - {"cancelling"}:
+            if request_id in self.reserved_request_ids or record.get("status") in _ACTIVE_REQUEST_STATUSES - {"cancelling"}:
                 raise HTTPException(status_code=409, detail="Request ID is already active")
-            self.active_batch_ids.add(request_id)
+            self.reserved_request_ids.add(request_id)
         try:
             yield
         finally:
             with self.request_lock:
-                self.active_batch_ids.discard(request_id)
+                self.reserved_request_ids.discard(request_id)
+
+    reserve_batch_id = reserve_request_id
 
     def mark_request(self, request_id: str, status: str, **extra) -> None:
         with self.request_lock:
@@ -66,6 +68,14 @@ class RequestRegistryMixin:
             item = self.active_requests.get(request_id)
             return dict(item) if item is not None else None
 
+    def has_inflight_requests(self) -> bool:
+        """A reservation protects admission even when public queue tracking is off."""
+        with self.request_lock:
+            return bool(self.reserved_request_ids) or any(
+                str(item.get("status", "")).lower() in _ACTIVE_REQUEST_STATUSES
+                for item in self.active_requests.values()
+            )
+
     def request_is_active(self, request_id: str) -> bool:
         item = self.request_info(request_id)
         return bool(item and str(item.get("status", "")).lower() in _ACTIVE_REQUEST_STATUSES)
@@ -82,6 +92,15 @@ class RequestRegistryMixin:
             ]
             for key, _updated_at in sorted(candidates, key=lambda pair: pair[1])[:remove_count]:
                 self.active_requests.pop(key, None)
+
+    def commit_synthesis(self, request_id: str, *, parent_id: str, deadline: float) -> None:
+        """Cancellation and publishing share one decision point. Never hold this lock for disk I/O."""
+        with self.request_lock:
+            if request_id in self.cancelled_requests or (parent_id and parent_id in self.cancelled_requests):
+                raise HTTPException(status_code=499, detail="请求已取消")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("合成请求已过期")
+            self._mark_request_locked(request_id, "done")
 
     def finish_request(self, request_id: str, status: str, **extra) -> None:
         with self.request_lock:

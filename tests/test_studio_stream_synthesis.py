@@ -452,8 +452,9 @@ def test_protocol_message_matrix_terminal_partial_and_error_routing() -> None:
         assert key in keys
     assert result["serverErrors"] == [{"type": "segment_error", "message": "raw"}]
     assert result["sessions"] == 1
-    assert result["afterPartial"] == 2
-    assert result["blobs"] == 2
+    # A closed socket never publishes partial PCM as a replacement download.
+    assert result["afterPartial"] == result["afterDone"]["blobs"] == 1
+    assert result["blobs"] == 1
     assert result["refreshes"] == 1
     assert result["active"] is False
 
@@ -561,8 +562,9 @@ def test_app_has_single_controller_truth_and_copy_debt_ratchet() -> None:
     ):
         assert removed not in app
     assert "streamSynthesisController.active" in app
-    assert "const stream = streamSynthesisController;" in app
-    assert "stream.player?.buildWavBlob()" in app
+    # Only the stream controller may finalize a WAV, never the download button.
+    assert "buildWavBlob(" not in app
+    assert "audioOutputController.downloadableBlob" in app
     assert "streamSynthesisController.retirePlayer()" in app
     assert "streamSynthesisController?.dispose()" in app
     assert "if (httpSynthesisController?.active) return;" not in app
@@ -584,3 +586,30 @@ def test_app_has_single_controller_truth_and_copy_debt_ratchet() -> None:
     debt = json.loads(DEBT.read_text(encoding="utf-8"))
     assert debt == []
     assert not any(item["target_phase"] == "1E-3C" for item in debt)
+
+
+def test_partial_streams_stop_without_publishing_and_pre_audio_fallback_can_finish():
+    result = _node(
+        f"""
+        import {{ createStreamSynthesisController }} from {json.dumps(MODULE.as_uri())};
+        {NODE_HARNESS}
+        const h = createHarness();
+        const controller = createStreamSynthesisController(h.dependencies);
+        const audio = {{type:'audio', index:0, data:'AAA=', sample_rate:24000, channels:1}};
+        const fallback = {{type:'started', fallback_from:'native', segments:1}};
+        const done = {{type:'done', total_segments:1, total_audio_chunks:1}};
+        for (const frames of [[done], [audio, {{type:'cancelled'}}], [audio, {{type:'error'}}],
+          [audio, {{...audio, index:2}}, done], [audio, {{...done, total_audio_chunks:2}}],
+          [audio, fallback, done], [fallback, audio, done]]) {{
+          await controller.start(snapshot());
+          const socket = h.sockets.at(-1); socket.open();
+          for (const frame of frames) socket.json(frame);
+        }}
+        console.log(JSON.stringify({{published: h.blobs.map(item => item.blob.wav),
+          playing: h.players.map(player => player.playing), last: h.progress.at(-1).key}}));
+        """
+    )
+    assert result == {
+        "published": ["player-7"], "playing": [False] * 6 + [True],
+        "last": "studio.stream.fallback_completed",
+    }

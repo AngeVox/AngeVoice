@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -61,7 +60,7 @@ def test_session_cookie_issued_on_valid_api_key(tmp_path):
     cookie = resp.headers.get("set-cookie", "")
     assert "angevoice_api_session=" in cookie
     assert "HttpOnly" in cookie
-    assert "SameSite=lax" in cookie.lower() or "samesite=lax" in cookie.lower()
+    assert "samesite=lax" in cookie.lower()
     # Cookie 值不应包含原始 API Key
     assert "test-session-key" not in cookie
 
@@ -168,9 +167,6 @@ def test_studio_endpoint_accepts_cookie_auth(tmp_path):
 def test_no_localstorage_api_key_persistence_in_app_js():
     """app.js 不应将 API Key 明文写入 localStorage。"""
     content = APP_JS.read_text(encoding="utf-8")
-    # 允许 localStorage.removeItem（清除旧版遗留），不允许 setItem 存 apiToken
-    assert "localStorage.setItem" not in content or "apiToken" not in content.split("localStorage.setItem")[1].split(")")[0] if "localStorage.setItem" in content else True
-    # 更严格的检查：确保没有 setItem 写入 apiToken
     set_item_calls = re.findall(r"localStorage\.setItem\([^)]*apiToken[^)]*\)", content)
     assert len(set_item_calls) == 0, f"Found localStorage.setItem for apiToken: {set_item_calls}"
 
@@ -203,18 +199,8 @@ def test_admin_auth_boundary_unaffected_by_cookie():
     assert client.get("/v1/models").status_code == 200
 
     # Admin 端点不应通过 Studio Cookie 访问（Admin 有独立鉴权）
-    admin_resp = client.get("/admin/api/config")
-    # Admin 端点可能返回 401/403（需 admin 认证）或 404（admin 路由未挂载）
-    # 但不应返回 200（Studio Cookie 不应绕过 Admin 认证）
-    assert admin_resp.status_code in {401, 403, 404, 405, 200}
-
-
-def test_app_js_has_cookie_session_state():
-    """app.js 应包含 hasCookieSession 状态跟踪。"""
-    content = APP_JS.read_text(encoding="utf-8")
-    assert "hasCookieSession" in content
-    # ensureAuthToken 应检查 hasCookieSession
-    assert "state.hasCookieSession" in content
+    admin_resp = client.get("/admin/api/config", follow_redirects=False)
+    assert admin_resp.status_code == 401
 
 
 def test_http_controller_routes_401_to_the_composition_root_cookie_cleanup():
@@ -252,55 +238,11 @@ def test_session_local_failures_use_descriptors_and_preserve_status_parameters()
 
 
 def test_studio_clears_local_session_only_after_server_confirmation():
-    app = APP_JS.read_text(encoding="utf-8")
-    clear = re.search(r"async function clearApiSession\(\) \{.*?\n\}", app, re.DOTALL).group()
-    handler = re.search(
-        r"els\.clearTokenBtn\.addEventListener\('click', (async \(\) => \{.*?)\n  \}\);",
-        app, re.DOTALL,
-    ).group(1) + "\n}"
-    script = f"""
-    const state = {{hasCookieSession: true, token: ''}};
-    const events = [];
-    let response;
-    const els = {{tokenInput: {{value: ''}}}};
-    const localStorage = {{removeItem: () => {{}}}};
-    const fetch = async () => {{
-      if (!response) throw new Error('offline');
-      return response;
-    }};
-    const readError = async value => value.failure;
-    const presentationError = presentation => ({{presentation}});
-    const descriptor = key => key;
-    const localErrorPresentation = key => key;
-    const showErrorPresentation = value => events.push(value);
-    const setTranslatedProgress = key => events.push(key);
-    const refreshServiceState = () => events.push('refresh');
-    const updateAccessButton = () => {{}};
-    {clear}
-    const click = {handler};
-    await click();
-    response = {{ok: false, failure: {{code: 'browser_origin_forbidden'}}}};
-    await click();
-    const sessionAfterFailure = state.hasCookieSession;
-    response = {{ok: true}};
-    await click();
-    console.log(JSON.stringify({{events, sessionAfterFailure, finalSession: state.hasCookieSession}}));
-    """
-    result = subprocess.run(["node", "--input-type=module", "--eval", script],
-                            check=True, capture_output=True, text=True)
-    assert json.loads(result.stdout) == {
-        "events": [
-            "studio.error.session_remove_failed", {"code": "browser_origin_forbidden"},
-            "studio.session.removed", "refresh",
-        ],
-        "sessionAfterFailure": True,
-        "finalSession": False,
-    }
+    subprocess.run(["node", str(ROOT / "tests" / "studio_session.mjs"), "logout"], check=True, timeout=10)
 
 
 def test_bootstrap_injects_cookie_session_when_valid(tmp_path):
     """Studio 页面 bootstrap 在有效 Cookie 时注入 hasCookieSession。"""
-    import json as _json
     cfg = TTSConfig(api_key="bootstrap-cookie-key", public_status_endpoints=False)
     app = create_app(config=cfg, engine=_fake_engine())
     client = TestClient(app)
@@ -309,9 +251,8 @@ def test_bootstrap_injects_cookie_session_when_valid(tmp_path):
     resp_no_cookie = client.get("/")
     assert resp_no_cookie.status_code == 200
     match_no = re.search(r'id="angevoice-bootstrap"[^>]*>([^<]+)</script>', resp_no_cookie.text)
-    if match_no:
-        data_no = _json.loads(match_no.group(1))
-        assert data_no.get("hasCookieSession") is not True
+    assert match_no, "Bootstrap script not found in response"
+    assert not json.loads(match_no.group(1)).get("hasCookieSession")
 
     # 获取 Cookie
     client.post("/v1/auth/session", headers={"Authorization": "Bearer bootstrap-cookie-key"})
@@ -321,13 +262,12 @@ def test_bootstrap_injects_cookie_session_when_valid(tmp_path):
     assert resp_with_cookie.status_code == 200
     match_with = re.search(r'id="angevoice-bootstrap"[^>]*>([^<]+)</script>', resp_with_cookie.text)
     assert match_with, "Bootstrap script not found in response"
-    data_with = _json.loads(match_with.group(1))
+    data_with = json.loads(match_with.group(1))
     assert data_with.get("hasCookieSession") is True
 
 
 def test_bootstrap_no_cookie_session_when_no_auth(tmp_path):
     """未启用 API Key 时 bootstrap 不注入 hasCookieSession。"""
-    import json as _json
     cfg = TTSConfig(api_key="", public_status_endpoints=True)
     app = create_app(config=cfg, engine=_fake_engine())
     client = TestClient(app)
@@ -335,14 +275,12 @@ def test_bootstrap_no_cookie_session_when_no_auth(tmp_path):
     resp = client.get("/")
     assert resp.status_code == 200
     match = re.search(r'id="angevoice-bootstrap"[^>]*>([^<]+)</script>', resp.text)
-    if match:
-        data = _json.loads(match.group(1))
-        assert data.get("hasCookieSession") is not True
+    assert match, "Bootstrap script not found in response"
+    assert not json.loads(match.group(1)).get("hasCookieSession")
 
 
 def test_bootstrap_no_cookie_session_when_invalid_cookie(tmp_path):
     """无效 Cookie 时 bootstrap 不注入 hasCookieSession。"""
-    import json as _json
     cfg = TTSConfig(api_key="invalid-cookie-key", public_status_endpoints=False)
     app = create_app(config=cfg, engine=_fake_engine())
     client = TestClient(app)
@@ -352,9 +290,8 @@ def test_bootstrap_no_cookie_session_when_invalid_cookie(tmp_path):
     resp = client.get("/")
     assert resp.status_code == 200
     match = re.search(r'id="angevoice-bootstrap"[^>]*>([^<]+)</script>', resp.text)
-    if match:
-        data = _json.loads(match.group(1))
-        assert data.get("hasCookieSession") is not True
+    assert match, "Bootstrap script not found in response"
+    assert not json.loads(match.group(1)).get("hasCookieSession")
 
 
 def test_session_cookie_no_secure_in_http_lan():
@@ -367,19 +304,5 @@ def test_session_cookie_no_secure_in_http_lan():
     assert resp.status_code == 200
     cookie_header = resp.headers.get("set-cookie", "")
     # TestClient 使用 HTTP，不应设置 Secure
-    assert "ecure" not in cookie_header.split(";") or "Secure" not in cookie_header
-
-
-def test_app_js_reads_bootstrap_hasCookieSession():
-    """app.js 初始化时应从 bootstrap 读取 hasCookieSession。"""
-    content = APP_JS.read_text(encoding="utf-8")
-    # 检查 bootstrap.hasCookieSession 被读取并设置到 state
-    assert "bootstrap.hasCookieSession" in content
-    assert "state.hasCookieSession = Boolean(bootstrap.hasCookieSession)" in content
-
-
-def test_ensureAuthToken_accepts_cookie_session():
-    """ensureAuthToken() 应接受 state.hasCookieSession 作为有效认证。"""
-    content = APP_JS.read_text(encoding="utf-8")
-    # 检查 ensureAuthToken 中的逻辑
-    assert "state.token || state.hasCookieSession" in content or "state.token||state.hasCookieSession" in content
+    assert "angevoice_api_session=" in cookie_header
+    assert "secure" not in {part.strip().lower() for part in cookie_header.split(";")[1:]}

@@ -23,7 +23,14 @@ recommend_profile() {
   if ! has_nvidia_gpu; then
     echo "cpu"; return
   fi
-  # 默认只要检测到 NVIDIA GPU，就优先推荐通用 gpu 画像。
+  # GPU 镜像仅有 amd64。按目标 Docker Engine 判断，不用 CLI 所在主机的 uname。
+  local arch
+  arch="$(docker info --format '{{.Architecture}}' 2>/dev/null)" || arch=""
+  case "${arch,,}" in
+    amd64|x86_64) ;;
+    *) echo "cpu"; return ;;
+  esac
+  # 支持该平台且检测到 NVIDIA GPU，才推荐通用 gpu 画像。
   # legacy-gpu 是 CUDA 11.8 兼容画像，仅在 gpu 画像无法启动或运行不稳定时再尝试。
   echo "gpu"
 }
@@ -65,114 +72,61 @@ port_for_profile() {
   esac
 }
 
-running_profiles_to_replace() {
-  local target="$1" inventory container_id name profile compose_dir details owner
-  inventory="$(docker ps -a --no-trunc --filter name=angevoice- --format '{{.ID}} {{.Names}}')" || return 1
-  while read -r container_id name; do
-    profile="$(profile_for_container_name "$name")"
-    [[ -n "$profile" ]] || continue
-    compose_dir="$(compose_dir_for_profile "$profile")"
-    details="$(docker inspect --type container --format \
-      '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container_id")" || return 1
-    owner="${details#*|}"
-    if [[ ! "$owner" -ef "$INSTALL_DIR/$compose_dir" ]]; then
-      if [[ "$profile" == "$target" ]]; then
-        fail "同名容器 $name 不属于本安装目录，请核对后再启动。"
-      fi
-      continue
-    fi
-    if [[ "${details%%|*}" == "true" ]]; then
-      printf '%s %s\n' "$profile" "$container_id"
-    fi
-  done <<< "$inventory"
-}
-
+# Resolve the published version through the registry. Never build an image under
+# the release tag. Offline use requires an actual registry digest and a complete
+# native runtime, not just a local image whose mutable name matches.
 prepare_profile_image() {
-  if [[ "$DOCKERHUB_OK" == "yes" || -n "$REGISTRY_MIRRORS" ]]; then
-    if docker compose pull; then
-      return 0
-    fi
-    warn "镜像拉取失败，将尝试本地构建。"
-  else
-    warn "Docker Hub 不可达且未检测到 registry mirror，跳过 pull，直接本地构建。"
+  local profile="$1" ref inspection first tag repo digest expected=""
+  ref="$(docker compose config --images)" || return $?
+  repo="maxblack777/angevoice-$profile"
+  tag="${ref#"$repo:"}"
+  if [[ "$tag" == *@* ]]; then
+    expected="${tag#*@}"
+    [[ "$expected" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "正式镜像摘要格式无效。"
+    tag="${tag%%@*}"
   fi
-  docker compose build
-}
-
-restore_previous_profiles() {
-  local attempted="$1" profile="$2"
-  shift 2
-  warn "画像切换失败，正在恢复原容器。"
-  if [[ "$attempted" == "true" ]] && ! docker compose stop "angevoice-$profile"; then
-    warn "无法停止新画像，未恢复旧容器，请先检查容器状态。"
-    return 1
+  [[ "${ref%%@*}" == "$repo:$tag" && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][a-zA-Z0-9.-]+)?$ ]] \
+    || fail "安装器仅接受当前画像的正式版本镜像。"
+  if [[ -n "$expected" ]] && docker image inspect --format '{{.Id}}' "$repo@$expected" >/dev/null 2>&1; then
+    log "已找到与发布清单匹配的本地摘要，正在检查运行库。"
+  elif ! docker compose pull; then
+    fail "无法取得正式镜像。离线安装请使用带摘要的发行包和预先缓存的对应镜像，旧服务未停止。"
   fi
-  if ! docker start "$@"; then
-    warn "原容器未能全部恢复，请检查容器状态。"
-    return 1
-  fi
-  log "已重新启动原容器。"
-}
-
-restore_profile_image() (
-  local profile="$1" image="$2" override file
-  local -a files=(-f docker-compose.yml)
-  for file in docker-compose.override.yml docker-compose.override.yaml; do
-    if [[ -f "$file" ]]; then
-      files+=(-f "$file")
+  inspection="$(docker image inspect --format '{{.Id}}{{println}}{{range .RepoDigests}}{{println .}}{{end}}' "$ref")" \
+    || fail "正式镜像不可用，已保留现有安装。"
+  first="${inspection%%$'\n'*}"
+  [[ "$first" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "无法锁定镜像 ID。"
+  RELEASE_IMAGE=""
+  while read -r digest; do
+    if [[ "$digest" =~ ^$repo@sha256:[a-f0-9]{64}$ && ( -z "$expected" || "$digest" == "$repo@$expected" ) ]]; then
+      RELEASE_IMAGE="$digest"
       break
     fi
-  done
-  override="$(mktemp)" || exit 1
-  trap 'rm -f -- "$override"' EXIT
-  printf 'services:\n  angevoice-%s:\n    image: "%s"\n' "$profile" "$image" > "$override" || exit 1
-  warn "更新失败，正在用更新前的镜像恢复 $profile。"
-  docker compose "${files[@]}" -f "$override" up -d --no-build --pull never --wait --wait-timeout 600 "angevoice-$profile"
-)
-
-restore_installation() {
-  local attempted="$1" profile="$2" previous_image="$3"
-  shift 3
-  if [[ "$attempted" == true && -n "$previous_image" ]]; then
-    if restore_profile_image "$profile" "$previous_image"; then
-      if (($#)); then docker start "$@"; fi
-      return
-    fi
-    warn "旧镜像未能恢复，请检查容器和最近的配置变更。"
-  fi
-  if (($#)); then restore_previous_profiles "$attempted" "$profile" "$@"; fi
+  done <<< "$inspection"
+  [[ -n "$RELEASE_IMAGE" ]] || fail "缓存没有对应仓库摘要，不接受同名本地构建。"
+  [[ "$(docker image inspect --format '{{.Id}}' "$RELEASE_IMAGE")" == "$first" ]] \
+    || fail "镜像摘要与本机版本不一致。"
+  docker run -i --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --pull never --entrypoint python3 "$first" -B - "$profile" "$tag" \
+    < "$RELEASE_ROOT/scripts/install/lib/verify_image.py" \
+    || fail "正式镜像缺少配套运行库、版本不符或校验失败；已保留现有安装。"
+  RELEASE_REF="$ref"
 }
 
-run_compose() (
-  local profile="$1" compose_dir inventory owned_profile container_id lock_fd attempted=false previous_image=""
-  local -a previous=() start_args=(up -d --no-build --pull never --wait --wait-timeout 600)
-  compose_dir="$(compose_dir_for_profile "$profile")" || exit 1
-  log "推荐/选择画像：$profile"
-  log "启动目录：$INSTALL_DIR/$compose_dir"
-  cd "$INSTALL_DIR/$compose_dir" || exit 1
-  need_cmd flock || fail "安装和切换画像需要 flock，请安装 util-linux。"
-  exec {lock_fd}<"$INSTALL_DIR"
-  flock -n "$lock_fd" || fail "此安装目录已有安装或切换正在进行，请稍后重试。"
-  inventory="$(running_profiles_to_replace "$profile")" || exit 1
-  while read -r owned_profile container_id; do
-    [[ -n "$container_id" ]] || continue
-    if [[ "$owned_profile" == "$profile" ]]; then
-      previous_image="$(docker inspect --type container --format '{{.Image}}' "$container_id")" || exit 1
-      [[ "$previous_image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "无法确认当前画像的镜像 ID，已保留现有安装。"
-    else
-      previous+=("$container_id")
-    fi
-  done <<< "$inventory"
-  if ! docker compose up --help | grep -F -- '--wait-timeout' >/dev/null; then
-    fail "安装和更新需要支持 --wait-timeout 的 Docker Compose，请先升级 Compose。"
+start_profile() {
+  local profile="$1" override="$TX/verified.yml" file
+  local -a files=(-f docker-compose.yml)
+  [[ "$(docker compose config --images)" == "$RELEASE_REF" ]] || fail "启动前镜像配置发生变化。"
+  for file in docker-compose.override.yml docker-compose.override.yaml; do
+    if [[ -f "$file" ]]; then files+=(-f "$file"); break; fi
+  done
+  if need_cmd python3; then
+    python3 "$RELEASE_ROOT/scripts/install/lib/cpu_quota.py" "$profile" "$RELEASE_IMAGE" "$TX/$profile.json" \
+      > "$override" || fail "无法计算 CPU 上限；请检查 Docker 资源配置和 ANGEVOICE_CPU_LIMIT_PERCENT。"
+  else
+    # First installs have historically supported hosts without Python.
+    warn "主机缺少 Python 3，无法自动设置 Docker 硬上限；仍使用应用自身 CPU 目标。"
+    printf 'services:\n  angevoice-%s:\n    image: "%s"\n' "$profile" "$RELEASE_IMAGE" > "$override"
   fi
-  prepare_profile_image || exit $?
-
-  trap 'restore_installation "$attempted" "$profile" "$previous_image" "${previous[@]}"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  if ((${#previous[@]})); then docker stop "${previous[@]}" || exit 1; fi
-  attempted="true"
-  docker compose "${start_args[@]}" || exit 1
-  trap - EXIT INT TERM
-)
+  docker compose "${files[@]}" -f "$override" up -d --force-recreate --no-build --pull never --wait --wait-timeout 600 "angevoice-$profile"
+}

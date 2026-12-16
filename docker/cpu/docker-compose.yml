@@ -2,17 +2,9 @@ name: angevoice-cpu
 
 services:
   angevoice-cpu:
-    image: maxblack777/angevoice-cpu:v2.7.2
+    image: maxblack777/angevoice-cpu:v2.7.3
+    mem_limit: "${ANGEVOICE_MEMORY_LIMIT:-0}"
     container_name: angevoice-cpu
-    build:
-      context: ../..
-      dockerfile: docker/cpu/Dockerfile
-      args:
-        # 固定 PyTorch 版本，NAS/家用服务器复现更稳定。
-        PYTORCH_VERSION: "2.13.0"
-        # CPU 镜像预装 MOSS CPU runtime，CUDA 模型默认隐藏。
-        INSTALL_MOSS: "true"
-        INSTALL_ZIPVOICE: "true"
 
     ports:
       # 宿主机端口:容器端口。访问 http://宿主机IP:8100
@@ -29,10 +21,6 @@ services:
       # 统一模型目录：Kokoro / Hugging Face 缓存 / MOSS ONNX 全部持久化在这里。
       # 需要写权限，首次启动会把自动下载的真实模型保存到宿主机 models/。
       - ../../models:/app/models
-      # 前端资源：本地修改后重启容器即可生效。
-      - ../../src/kokoro_tts/templates/index.html:/app/src/kokoro_tts/templates/index.html:ro
-      - ../../src/kokoro_tts/templates/admin.html:/app/src/kokoro_tts/templates/admin.html:ro
-      - ../../src/kokoro_tts/static:/app/src/kokoro_tts/static:ro
       # ZipVoice 已保存音色：参考 WAV 与 profile.json 的持久化目录。
       - ../../prompts:/app/prompts
       # 合成输出目录。
@@ -49,7 +37,6 @@ services:
       # CPU 画像显式锁定 CPU，防止无 GPU NAS 误启 CUDA。
       ANGEVOICE_DEPLOYMENT_PROFILE: cpu
       KOKORO_DEVICE: cpu
-      ANGEVOICE_ENABLED_MODELS: kokoro,moss,zipvoice
       KOKORO_PROCESS_ISOLATION_ENABLED: "true"
       ZIPVOICE_PROCESS_ISOLATION_ENABLED: "true"
       ANGEVOICE_ENGINE_PROCESS_KILL_GRACE_SECONDS: "5"
@@ -79,4 +66,4 @@ services:
       retries: 5
       start_period: 300s
 
-    restart: always
+    restart: unless-stopped

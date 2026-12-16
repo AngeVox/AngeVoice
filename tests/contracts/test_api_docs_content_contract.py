@@ -37,7 +37,7 @@ def test_api_docs_content_shape_and_technical_contract():
     schema = _schema()
     assert schema["anchors"] == snapshot["anchors"]
     assert schema["copyIds"] == snapshot["copy_recipes"]
-    assert len(schema["copyIds"]) == len(set(schema["copyIds"])) == 14
+    assert len(schema["copyIds"]) == len(set(schema["copyIds"])) == len(snapshot["copy_recipes"])
     zh_source = (PACKAGE / "static/locale/docs/messages.zh-cn.js").read_text(encoding="utf-8")
     shell_source = (PACKAGE / "templates/api_docs.html").read_text(encoding="utf-8")
     for literal in [item for values in snapshot["technical_literals"].values() for item in values]:

@@ -2,6 +2,8 @@
 
 安装 AngeVoice 语音适配器后，小智可以使用内置音色，也可以用参考录音生成相似的声音。第一次接入建议从 [小智快速指南](QUICKSTART.md) 开始。已有部署可在下文查找安装参数、智控台预设和克隆配置。
 
+小智安装脚本和智控台预设目前支持 Kokoro、MOSS 和 ZipVoice。AngeVoice 本身还提供 CosyVoice 3 和 Ming-Omni，可在工作台或通过 [API](../docs/API_REFERENCE.md) 使用。
+
 - **日常对话**可选择 Kokoro 流式播放。
 - **排查连接**时可用 Kokoro 非流式，先确认能生成完整音频。
 - **克隆声音**可选择 MOSS 或 ZipVoice。ZipVoice 还需提供参考录音里实际念的文字。
@@ -137,7 +139,7 @@ docker compose -f docker-compose.yml up -d --no-deps --force-recreate xiaozhi-es
 ### 4. 测试适配器导入
 
 ```bash
-docker exec -it xiaozhi-esp32-server python - <<'PY'
+docker exec -i xiaozhi-esp32-server python - <<'PY'
 from core.providers.tts import angevoice, angevoice_stream, angevoice_clone
 print('AngeVoice adapters import OK')
 PY

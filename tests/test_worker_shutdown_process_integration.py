@@ -193,3 +193,82 @@ def test_partial_frame_close_is_bounded_and_next_spawn_uses_fresh_queues(wait_fo
             probe.kill()
             probe.join(timeout=5)
         parent.close()
+
+def _exit_while_returning_audio(_config, _spec, command_queue, result_queue, _cancel_flag):
+    request_id, command, _payload = command_queue.get(timeout=10)
+    audio = bytes(1024 * 1024)
+    if command == "synthesize":
+        result_queue.put((request_id, "result", audio))
+    else:
+        assert command == "synthesize_stream"
+        result_queue.put((request_id, "event", {"type": "audio", "data": audio}))
+    # Queue.put returns before its feeder sends the full result. The parent
+    # waits for this process to exit so it cannot consume the complete result.
+    assert result_queue._reader.poll(5)
+    os._exit(3)
+
+
+def _exit_during_active_reply_case(transport, connection):
+    from kokoro_tts.contracts.errors import EngineError
+    from kokoro_tts.workers import process_worker
+
+    client = EngineProcessClient(
+        config=SimpleNamespace(fail_unload=False),
+        spec=EngineWorkerSpec("interrupted-reply", _shutdown_factory),
+    )
+    normal_worker = process_worker._worker_main
+    try:
+        process_worker._worker_main = _exit_while_returning_audio
+        client.start()
+        original_owner = client._process
+        original_pid = original_owner.pid
+        original_queue = client._result_queue
+        original_get = original_queue.get
+        client._loaded = True
+
+        def get_after_exit(*, timeout):
+            # Force the natural race between the check of is_alive() and get().
+            original_owner.join(timeout=10)
+            assert original_owner.exitcode == 3
+            return original_get(timeout=timeout)
+
+        original_queue.get = get_after_exit
+        with pytest.raises(EngineError) as failure:
+            if transport == "offline":
+                client.request("synthesize", {}, timeout=15)
+            else:
+                assert transport == "stream"
+                list(client.stream({}, timeout=15))
+        assert failure.value.code == "worker_process_failed"
+        assert not client.alive and not client.is_loaded and not client.is_healthy
+        assert client._result_queue is None
+        process_worker._worker_main = normal_worker
+        assert client.load(timeout=15)["pid"] != original_pid
+        assert client.is_healthy and client.is_loaded
+        assert client.last_exit_reason == ""
+        client.close()
+        connection.send("active-reply-and-restart-passed")
+    finally:
+        process_worker._worker_main = normal_worker
+        client.close(kill=True)
+        connection.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="这个故障夹具使用 POSIX 管道生命周期")
+@pytest.mark.parametrize("transport", ["offline", "stream"])
+def test_exit_during_active_reply_is_bounded_and_retires_only_its_worker(transport):
+    context = mp.get_context("spawn")
+    parent, child = context.Pipe(duplex=False)
+    probe = context.Process(target=_exit_during_active_reply_case, args=(transport, child))
+    probe.start()
+    child.close()
+    try:
+        assert parent.poll(25), "已退出的 worker 不应占住请求读线程"
+        assert parent.recv() == "active-reply-and-restart-passed"
+        probe.join(timeout=5)
+        assert probe.exitcode == 0
+    finally:
+        if probe.is_alive():
+            probe.kill()
+            probe.join(timeout=5)
+        parent.close()

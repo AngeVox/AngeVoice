@@ -16,6 +16,8 @@ from typing import Any
 
 from filelock import FileLock
 
+from ..contracts.errors import ZIPVOICE_ASSETS_OFFLINE, OfflineAssetError
+
 logger = logging.getLogger(__name__)
 
 
@@ -113,10 +115,15 @@ class ZipVoiceAssetManager:
                 except OSError as exc:
                     logger.warning("ZipVoice status temporary cleanup failed (%s)", type(exc).__name__)
 
+    def _downloads_enabled(self) -> bool:
+        # ZipVoice owns its download policy independently of the global model source.
+        hub_offline = os.getenv("HF_HUB_OFFLINE", "").strip().upper() in {"1", "ON", "YES", "TRUE"}
+        return bool(getattr(self.cfg, "zipvoice_download_enabled", True)) and not hub_offline
+
     def status(self, *, full_verify: bool = False) -> dict[str, Any]:
         saved = self._read_status().get("files", {})
         files = [self._asset_status(item, saved, full_verify=full_verify) for item in self.manifest["assets"]]
-        return {
+        result = {
             "schema_version": self.manifest.get("schema_version", 1),
             "engine": "zipvoice",
             "ready": all(item["verified"] for item in files),
@@ -127,6 +134,11 @@ class ZipVoiceAssetManager:
             "status_file": str(self.status_path),
             "files": files,
         }
+        if not self._downloads_enabled() and any(
+            not item["exists"] or not item["verification_expected_sha256"] for item in files
+        ):
+            result["reason"] = ZIPVOICE_ASSETS_OFFLINE
+        return result
 
     def _asset_status(self, item: dict[str, Any], saved: dict[str, Any], *, full_verify: bool) -> dict[str, Any]:
         destination = self._destination(item)
@@ -158,8 +170,6 @@ class ZipVoiceAssetManager:
             raise ZipVoiceAssetIntegrityError(f"ZipVoice {source} asset SHA256 mismatch: {destination}")
 
     def _install_asset(self, item: dict[str, Any], destination: Path, downloader, *, force_download: bool, expected: str | None) -> None:
-        if downloader is None:
-            raise FileNotFoundError(f"ZipVoice asset unavailable or unverifiable with downloads disabled: {destination}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".angevoice-asset-", dir=destination.parent) as temporary:
             staging = Path(temporary)
@@ -184,6 +194,13 @@ class ZipVoiceAssetManager:
         if existing:
             self._check_digest(destination, digest, expected, declared=declared)
         if not existing or not expected:
+            if downloader is None:
+                raise OfflineAssetError(
+                    code=ZIPVOICE_ASSETS_OFFLINE,
+                    message="ZipVoice asset unavailable or unverifiable with downloads disabled. "
+                    "Restore the complete verified directory including the original assets_status.json "
+                    "from a trusted installation, or download and verify it online.",
+                )
             self._install_asset(
                 item, destination, downloader,
                 force_download=self._requires_forced_download(existing, declared, recorded),
@@ -230,8 +247,7 @@ class ZipVoiceAssetManager:
 
     def _ensure_locked(self) -> dict[str, Any]:
         saved = self._read_status().get("files", {})
-        download_enabled = bool(getattr(self.cfg, "zipvoice_download_enabled", True))
-        if download_enabled:
+        if self._downloads_enabled():
             try:
                 from huggingface_hub import hf_hub_download
             except ImportError as exc:

@@ -15,6 +15,7 @@ from typing import Any, Iterable, Iterator
 from fastapi import HTTPException
 
 from .config import TTSConfig
+from .workers.ownership import admitted
 from .config_ids import moss_voice_catalog
 from .engines import EngineRegistry, EngineSpec
 from .engines.base import EngineAdapter, ModelResolution
@@ -28,7 +29,12 @@ class EngineManager:
 
     def __init__(self, cfg: TTSConfig, initial_engine=None):
         self.cfg = cfg
-        self.registry = EngineRegistry()
+        self.registry = EngineRegistry(
+            enable_cosyvoice3="cosyvoice3" in getattr(cfg, "enabled_models", ()),
+            enable_ming_omni="ming-omni" in getattr(cfg, "enabled_models", ()),
+            profile=cfg.deployment_profile,
+            parameter_config=cfg,
+        )
         self._voice_profile_service = None
         # 生命周期转换有意在持有回滚边界时重入公共辅助方法
         # （切换 -> 加载/卸载/丢弃）。RLock 保持该事务原子性；
@@ -97,27 +103,44 @@ class EngineManager:
         self._idle_timer.daemon = True
         self._idle_timer.start()
 
+    def refresh_idle_timer(self) -> None:
+        """Re-arm a disabled or rescheduled timer without starting a second chain."""
+        with self._lock:
+            self.stop_idle_timer()
+            if not self._closed:
+                self._start_idle_timer()
+
     def _run_idle_check(self, interval: float) -> None:
+        timer = threading.current_thread()
         try:
-            self._check_and_unload_idle_models()
+            if self._idle_timer is timer:
+                self._check_and_unload_idle_models()
         except Exception:
             logger.debug("空闲卸载检查失败", exc_info=True)
         finally:
-            self._schedule_idle_check(interval)
+            with self._lock:
+                # A timer already inside the callback can outlive cancel().
+                if self._idle_timer is timer:
+                    self._schedule_idle_check(interval)
+
+    @staticmethod
+    def _has_runtime(engine) -> bool:
+        # A replacement may have started but failed before it could report its first frame.
+        return bool(getattr(engine, "is_loaded", False)) or getattr(engine, "owns_process", False) is True
 
     def _check_and_unload_idle_models(self) -> None:
-        timeout = float(getattr(self.cfg, "model_idle_timeout_seconds", 0) or 0)
-        if timeout <= 0:
-            return
-        now = time.monotonic()
         unloaded: list[str] = []
-        unload_current = bool(getattr(self.cfg, "model_idle_unload_current", True))
         with self._lock:
+            timeout = float(getattr(self.cfg, "model_idle_timeout_seconds", 0) or 0)
+            if timeout <= 0 or self._closed:
+                return
+            now = time.monotonic()
+            unload_current = bool(getattr(self.cfg, "model_idle_unload_current", True))
             for model_id in list(self._engines.keys()):
                 if model_id == self._current_model_id and not unload_current:
                     continue
                 engine = self._engines.get(model_id)
-                if engine is None or not getattr(engine, "is_loaded", False):
+                if engine is None or not self._has_runtime(engine):
                     continue
                 active = self._active_count(model_id)
                 if active > 0:
@@ -140,10 +163,11 @@ class EngineManager:
                     logger.warning("空闲卸载回调失败", exc_info=True)
 
     def stop_idle_timer(self) -> None:
-        self._idle_timer_stop.set()
-        if self._idle_timer is not None:
-            self._idle_timer.cancel()
-            self._idle_timer = None
+        with self._lock:
+            self._idle_timer_stop.set()
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+                self._idle_timer = None
 
     @staticmethod
     def _unload_accepts_force(unload) -> bool:
@@ -325,9 +349,9 @@ class EngineManager:
         """Return the configured preset for a canonical model ID without loading it."""
         if model_id == "moss":
             return self.cfg.moss_default_voice
-        if model_id == "zipvoice":
-            return ""
-        return self.cfg.default_voice
+        if model_id == "kokoro":
+            return self.cfg.default_voice
+        return ""
 
     def list_specs(self) -> list[EngineSpec]:
         """仅返回适合公共 UI/目录 API 的产品级模型。"""
@@ -432,7 +456,7 @@ class EngineManager:
         target_id = resolution.canonical_id
         # 保持 switch/load/active-count 注册原子性。switch_model 和
         # get_engine 可能重入上方的 RLock。
-        with self._lock:
+        with admitted(self._lock):
             self._ensure_open()
             self._touch_model(target_id)
             if target_id != self._current_model_id and self.cfg.model_unload_on_switch:
@@ -475,12 +499,21 @@ class EngineManager:
     def _unload_other_loaded_models(self, target_id: str) -> None:
         """默认保留一个热运行时以保护 NAS 内存/显存预算。"""
         for model_id, other in list(self._engines.items()):
-            if model_id == target_id or not bool(getattr(other, "is_loaded", False)):
+            if model_id == target_id:
                 continue
             if self._active_count(model_id) > 0:
                 raise HTTPException(status_code=409, detail=f"Model {model_id} is busy; cannot wake {target_id} yet")
+            if not self._has_runtime(other):
+                continue
             if not self.unload_model(model_id, force=False, raise_if_busy=False):
                 raise HTTPException(status_code=503, detail=f"Model {model_id} could not be released; cannot wake {target_id} yet")
+
+    def _prepare_cold_load(self, target_id: str) -> None:
+        # An active owner may be replacing its worker. A second cold loader's
+        # failure handler must never force-close that owner's replacement.
+        if self._active_count(target_id):
+            raise HTTPException(status_code=409, detail=f"Model {target_id} is recovering")
+        self._unload_other_loaded_models(target_id)
 
     def get_engine(self, model_id: str | None = None, *, load: bool = True, provider_hint: str | None = None):
         resolution = self.resolve_enabled_model(model_id)
@@ -489,19 +522,13 @@ class EngineManager:
         with self._lock:
             self._ensure_open()
             engine = self._engines.get(target_id)
-            needs_load = bool(load and (engine is None or not bool(getattr(engine, "is_loaded", False))))
-            unloaded_for_target = False
-            if needs_load:
-                self._unload_other_loaded_models(target_id)
-                unloaded_for_target = True
             if self._needs_provider_replacement(target_id, engine, effective_provider_hint):
                 if self._active_count(target_id) > 0:
                     raise HTTPException(status_code=409, detail="MOSS provider switch is busy")
                 self.drop_model(target_id, force=False, raise_if_busy=True)
                 engine = None
-                needs_load = bool(load)
-            if needs_load and engine is None and not unloaded_for_target:
-                self._unload_other_loaded_models(target_id)
+            if load and not getattr(engine, "is_loaded", False):
+                self._prepare_cold_load(target_id)
 
             if engine is not None and (getattr(engine, "is_healthy", True) is False):
                 logger.info("丢弃异常模型实例后重新创建：%s", target_id)
@@ -719,13 +746,14 @@ class EngineManager:
         idle_timeout = float(getattr(self.cfg, "model_idle_timeout_seconds", 0) or 0)
         idle_unloaded = bool(engine is not None and not loaded and idle_timeout > 0 and spec.id in self._last_used)
 
+        process_isolated = spec.process_isolated or bool(getattr(self.cfg, f"{spec.id}_process_isolation_enabled", False))
         snapshot: dict[str, Any] = {
             "id": spec.id,
             "name": spec.name,
             "backend": spec.backend,
             "provider": spec.provider,
             "requested_provider": spec.provider,
-            "actual_provider": spec.provider if loaded else None,
+            "actual_provider": None,
             "fallback": False,
             "fallback_reason": "",
             "experimental": spec.experimental,
@@ -733,17 +761,17 @@ class EngineManager:
             "current": spec.id == self._current_model_id,
             "loaded": loaded,
             "healthy": healthy,
-            "available": self._runtime_available(spec),
+            **self._availability_fields(spec),
             "active_count": active_count,
             "pending_rebuild": spec.id in self._pending_rebuild,
             "idle_timeout_seconds": idle_timeout,
             "idle_unload_current": bool(getattr(self.cfg, "model_idle_unload_current", True)),
             "idle_unloaded": idle_unloaded,
             "wakeable": True,
-            "process_isolated": bool(getattr(self.cfg, f"{spec.id}_process_isolation_enabled", False)) if spec.id in {"kokoro", "moss", "zipvoice"} else False,
+            "process_isolated": process_isolated,
             "process_alive": False,
             "worker_pid": None,
-            "release_guarantee": "worker_exit" if bool(getattr(self.cfg, f"{spec.id}_process_isolation_enabled", False)) else "in_process_best_effort",
+            "release_guarantee": "worker_exit" if process_isolated else "in_process_best_effort",
             "last_generation_seconds": None,
             "last_audio_seconds": None,
             "last_rtf": None,
@@ -753,7 +781,7 @@ class EngineManager:
         # loaded/device/voices 等动态值，但基础 id/name/backend 不应被静默改写。
         snapshot.update(self._static_capabilities(spec))
         snapshot["parameter_schema"] = self.registry.parameter_schema_for(spec.id)
-        snapshot["provider_policy"] = self.registry.provider_policy.as_dict(spec.id, spec.provider)
+        snapshot["provider_policy"] = self.registry.provider_policy.as_dict(spec.id, spec.provider, self.cfg)
         protected_keys = {"id", "name", "backend", "provider", "experimental", "enabled"}
         runtime_metadata = {key: value for key, value in runtime.items() if key not in protected_keys}
         snapshot.update(runtime_metadata)
@@ -762,8 +790,7 @@ class EngineManager:
 
     def _static_capabilities(self, spec: EngineSpec) -> dict[str, Any]:
         capabilities = self.registry.capabilities_for(spec, self.cfg).as_dict()
-        if spec.id in {"kokoro", "moss", "zipvoice"}:
-            capabilities["default_voice"] = self.default_voice_for(spec.id)
+        capabilities["default_voice"] = self.default_voice_for(spec.id)
         if spec.id == "kokoro":
             capabilities["voices"] = self.cfg.get_voices()
         if spec.id == "moss":
@@ -780,6 +807,16 @@ class EngineManager:
             logger.debug("读取模型元数据失败", exc_info=True)
             return {}
         return value if isinstance(value, dict) else {}
+
+    def _availability_fields(self, spec: EngineSpec) -> dict[str, Any]:
+        native_assets = self.registry.native_asset_status(spec.id)
+        if native_assets is None:
+            return {"available": self._runtime_available(spec)}
+        return {
+            "available": native_assets["ready"],
+            "availability_reason": native_assets["reason"],
+            "asset_repair_supported": native_assets["repair_supported"],
+        }
 
     def _runtime_available(self, spec: EngineSpec) -> bool:
         if spec.id == "kokoro":

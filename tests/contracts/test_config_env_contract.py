@@ -74,7 +74,8 @@ STR_ENV_KEY_ORDER = (
 FLOAT_ENV_KEY_ORDER = (
     "KOKORO_DEFAULT_SPEED", "KOKORO_REQUEST_TIMEOUT_SECONDS", "ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS",
     "KOKORO_STREAM_CHUNK_SECONDS", "KOKORO_STREAM_PREBUFFER_SECONDS", "ANGEVOICE_MODEL_SWITCH_TIMEOUT_SECONDS",
-    "MOSS_PROMPT_AUDIO_MAX_SECONDS", "ZIPVOICE_PROMPT_AUDIO_MAX_SECONDS", "ZIPVOICE_GUIDANCE_SCALE",
+    "MOSS_PROMPT_AUDIO_MAX_SECONDS", "ZIPVOICE_PROMPT_AUDIO_MAX_SECONDS",
+    "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS", "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS", "ZIPVOICE_GUIDANCE_SCALE",
     "ZIPVOICE_T_SHIFT", "ZIPVOICE_TARGET_RMS", "ZIPVOICE_FEAT_SCALE", "ZIPVOICE_CUDA_MAX_DURATION",
     "MOSS_STREAM_CHUNK_SECONDS", "MOSS_STREAM_PREBUFFER_SECONDS", "MOSS_MAX_CLIP_RATIO",
     "MOSS_OUTPUT_TARGET_PEAK", "MOSS_OUTPUT_GAIN", "KOKORO_RATE_LIMIT_QPS",
@@ -108,6 +109,7 @@ BOOL_ENV_KEY_ORDER = (
 INT_ENV_KEY_ORDER = (
     "KOKORO_PORT",
     "KOKORO_WORKERS",
+    "ANGEVOICE_CPU_LIMIT_PERCENT",
     "KOKORO_MAX_CONCURRENT_REQUESTS",
     "KOKORO_MAX_TEXT_LENGTH",
     "KOKORO_SEGMENT_LENGTH",
@@ -124,6 +126,8 @@ INT_ENV_KEY_ORDER = (
     "ZIPVOICE_CPU_THREADS",
     "ZIPVOICE_CUDA_DEVICE_INDEX",
     "ZIPVOICE_NUM_STEPS",
+    "COSYVOICE3_SEED",
+    "MING_OMNI_SEED",
     "ZIPVOICE_PROMPT_UPLOAD_MAX_BYTES",
     "MOSS_PROMPT_UPLOAD_MAX_BYTES",
     "KOKORO_TTS_REQUEST_MAX_BYTES",
@@ -179,11 +183,20 @@ def test_mapping_tables_match_the_checked_in_surface() -> None:
     assert {
         env: {"attr": spec.attr, "min": spec.min_value, "max": spec.max_value}
         for env, spec in sorted(config_env.INT_ENV.items())
-    } == SNAPSHOT["int_env"]
+    } == {
+        **SNAPSHOT["int_env"],
+        "ANGEVOICE_CPU_LIMIT_PERCENT": {"attr": "cpu_limit_percent", "min": 0, "max": 100},
+        "COSYVOICE3_SEED": {"attr": "cosyvoice3_seed", "min": 0, "max": 2147483647},
+        "MING_OMNI_SEED": {"attr": "ming_omni_seed", "min": 0, "max": 2147483647},
+    }
     assert {
         env: {"attr": spec.attr, "min": spec.min_value, "max": spec.max_value}
         for env, spec in sorted(config_env.FLOAT_ENV.items())
-    } == SNAPSHOT["float_env"]
+    } == {
+        **SNAPSHOT["float_env"],
+        "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS": {"attr": "cosyvoice3_prompt_audio_max_seconds", "min": 1.0, "max": 15.0},
+        "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS": {"attr": "ming_omni_prompt_audio_max_seconds", "min": 1.0, "max": 8.0},
+    }
     assert tuple(config_env.STR_ENV) == STR_ENV_KEY_ORDER
     assert tuple(config_env.FLOAT_ENV) == FLOAT_ENV_KEY_ORDER
     assert tuple(config_env.BOOL_ENV) == BOOL_ENV_KEY_ORDER
@@ -333,7 +346,7 @@ def test_all_mapping_attributes_are_ttsconfig_fields_and_env_names_are_unique() 
 
 
 def test_cache_integer_declarations_preserve_mapping_content_order_and_owners() -> None:
-    assert len(config_env.INT_ENV) == 37
+    assert len(config_env.INT_ENV) == 40
     assert sum(
         len(mapping)
         for mapping in (
@@ -342,7 +355,7 @@ def test_cache_integer_declarations_preserve_mapping_content_order_and_owners() 
             config_env.FLOAT_ENV,
             config_env.BOOL_ENV,
         )
-    ) == 158
+    ) == 163
     assert tuple(
         (item.env_name, item.attr, item.min_value, item.max_value)
         for item in config_env_domain.CACHE_INT_DECLARATIONS

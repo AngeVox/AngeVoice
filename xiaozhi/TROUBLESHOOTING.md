@@ -2,7 +2,7 @@
 
 ## 1. 小智容器访问不到 AngeVoice
 
-在宿主机测试：
+请把 `8101` 换成实际安装端口。先在 AngeVoice 宿主机测试：
 
 ```bash
 curl http://127.0.0.1:8101/health
@@ -33,7 +33,7 @@ http_url: http://192.168.1.10:8101
 执行：
 
 ```bash
-docker exec -it xiaozhi-esp32-server python - <<'PY'
+docker exec -i xiaozhi-esp32-server python - <<'PY'
 from core.providers.tts import angevoice, angevoice_stream, angevoice_clone
 print('OK')
 PY
@@ -57,15 +57,7 @@ docker exec -it xiaozhi-esp32-server ls -lah /opt/xiaozhi-esp32-server/core/prov
 
 ## 4. MOSS 克隆没有变成新声音
 
-先确认 AngeVoice 侧已启用 MOSS 模型：
-
-```text
-ANGEVOICE_ENABLED_MODELS=kokoro,moss
-```
-
-CPU、GPU 与 legacy-gpu 都使用同一个公开模型 ID；实际 Provider 由 AngeVoice 当前部署画像决定。
-
-如果 AngeVoice 只启用了 `kokoro`，小智里选择 `moss` 会请求失败。
+在 AngeVoice 管理后台或通过 `GET /v1/models` 检查是否已启用 `moss`。CPU、标准 GPU 和 Legacy GPU 都用这个模型 ID。Docker 和飞牛默认开放五个模型；如果自行限制过 `ANGEVOICE_ENABLED_MODELS`，请在原列表中补上 `moss`，不要删掉其他要用的模型。
 
 确认参考音频路径：
 
@@ -101,11 +93,7 @@ format: pcm_s16le
 
 ## 6. ZipVoice 克隆失败或不像参考音色
 
-先确认 AngeVoice 侧启用了 ZipVoice：
-
-```text
-ANGEVOICE_ENABLED_MODELS=kokoro,moss,zipvoice
-```
+先在 AngeVoice 侧确认已启用 `zipvoice`，并在工作台用同一份录音和原文试一次。
 
 小智配置里必须同时填写：
 
@@ -119,7 +107,7 @@ prompt_text: 参考音频实际朗读文本
 
 ## 7. 401 Unauthorized
 
-如果 AngeVoice 启用了 `KOKORO_API_KEY`，小智配置里必须填：
+在 AngeVoice「管理后台 → 访问与安全 → 登录与密钥」查看实际访问密钥。`KOKORO_API_KEY=auto` 表示自动生成，不要把 `auto` 当作密钥填到小智中：
 
 ```yaml
 api_key: "你的 KOKORO_API_KEY"
@@ -127,4 +115,4 @@ api_key: "你的 KOKORO_API_KEY"
 
 ## 8. MOSS 或 ZipVoice 很慢
 
-免费 CPU 或低配 NAS 上 MOSS 克隆、ZipVoice 克隆可能很慢。建议先用 Kokoro 流式跑通，再启用克隆模型。
+只使用 CPU 或使用低配 NAS 时， MOSS 克隆、ZipVoice 克隆可能很慢。建议先用 Kokoro 流式跑通，再启用克隆模型。

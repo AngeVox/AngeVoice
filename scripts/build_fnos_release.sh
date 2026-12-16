@@ -9,8 +9,13 @@ if [[ "${1:-}" == "--sign" ]]; then
   SIGN=true
   shift
 fi
+IMAGE_LOCK=""
+if [[ "${1:-}" == "--image-lock" ]]; then
+  IMAGE_LOCK="${2:?--image-lock requires a reviewed release-images.json}"
+  shift 2
+fi
 if [[ "$#" -gt 1 || "${1:-}" == -* ]]; then
-  echo "用法: $0 [--sign] [OUTPUT.fpk]" >&2
+  echo "用法: $0 [--sign] [--image-lock release-images.json] [OUTPUT.fpk]" >&2
   exit 2
 fi
 if [[ "$SIGN" == true ]] && ! command -v fnpack >/dev/null; then
@@ -38,6 +43,10 @@ if [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+([-.].*)?$ ]]; then
 else
   IMAGE_TAG="v${VERSION}"
 fi
+if [[ "$SIGN" == true && ! -f "$IMAGE_LOCK" ]]; then
+  echo "签名前必须使用 --image-lock 指定已核验的 release-images.json。" >&2
+  exit 1
+fi
 OUT="${1:-$ROOT/dist/AngeVoice_v${VERSION}.fpk}"
 OUT_DIR="$(dirname -- "$OUT")"
 OUT_NAME="$(basename -- "$OUT")"
@@ -46,8 +55,9 @@ mkdir -p "$OUT_DIR"
   echo "fnOS 打包目录不完整" >&2
   exit 1
 }
-python3 - "$PKG" <<'PYVALIDATE'
+PYTHONPATH="$ROOT/scripts" python3 - "$PKG" <<'PYVALIDATE'
 from configparser import ConfigParser
+from validate_fnos_package_images import extract_image_references
 import json, re, sys
 from pathlib import Path
 p = Path(sys.argv[1])
@@ -81,7 +91,7 @@ for profile, service, image in (
 ):
     assert f'  {service}:' in compose
     assert f'profiles: ["{profile}"]' in compose
-    assert image in compose
+    assert any(ref.startswith(image) for ref in extract_image_references(compose)), image
 assert compose.count('profiles:') == 3
 for item in ('${TRIM_PKGVAR}/credentials:/app/credentials', '${TRIM_PKGVAR}/config:/app/config', '${TRIM_PKGVAR}/prompts:/app/prompts'):
     assert compose.count(item) == 3, item
@@ -99,30 +109,36 @@ assert 'wizard_ffmpeg_enabled' in compose
 for name in ('install', 'config', 'upgrade'):
     wizard = json.loads((p / 'wizard' / name).read_text(encoding='utf-8'))
     assert 'wizard_ffmpeg_enabled' in json.dumps(wizard, ensure_ascii=False)
+validator = (p / 'cmd' / 'validate_setup').read_text(encoding='utf-8')
+assert 'wizard_enabled_models' in validator and 'validate_setup()' in validator
 for name in ('install_callback', 'config_callback', 'upgrade_callback'):
     callback = (p / 'cmd' / name).read_text(encoding='utf-8')
-    assert 'COMPOSE_PROFILES' in callback
+    assert '/validate_setup' in callback and 'COMPOSE_PROFILES' in callback
     assert 'wizard_run_mode' not in callback
 PYVALIDATE
 STAGE="$(mktemp -d -- "$OUT_DIR/.angevoice-fpk.XXXXXX")"
 trap 'rm -rf -- "$STAGE"' EXIT
 mkdir -p "$STAGE/root"
 cp -a "$PKG/app" "$STAGE/app"
-IMAGE_TAG="$IMAGE_TAG" python3 - "$STAGE/app/docker/docker-compose.yaml" <<'PYCOMPOSE'
-import os, re, sys
+IMAGE_TAG="$IMAGE_TAG" IMAGE_LOCK="$IMAGE_LOCK" PYTHONPATH="$ROOT/scripts" python3 - "$STAGE/app/docker/docker-compose.yaml" <<'PYCOMPOSE'
+import json, os, sys
 from pathlib import Path
+from validate_fnos_package_images import normalize_fnos_image_tags
+from release_images import validate_lock
+
 compose = Path(sys.argv[1])
-image_tag = os.environ['IMAGE_TAG']
-text = compose.read_text(encoding='utf-8')
-text, count = re.subn(
-    r'(maxblack777/angevoice-(?:cpu|gpu|legacy-gpu):)[^\s"\']+',
-    rf'\1{image_tag}',
-    text,
-)
-if count != 3:
-    raise SystemExit(f'expected to normalize 3 AngeVoice images, got {count}')
-compose.write_text(text, encoding='utf-8')
+tag = os.environ["IMAGE_TAG"]
+lock_path = os.environ.get("IMAGE_LOCK")
+images = validate_lock(json.loads(Path(lock_path).read_bytes()), tag) if lock_path else None
+text = normalize_fnos_image_tags(compose.read_text(encoding="utf-8"), tag, images)
+compose.write_text(text, encoding="utf-8")
 PYCOMPOSE
+VERIFY=(--tag "$IMAGE_TAG")
+if [[ -n "$IMAGE_LOCK" ]]; then VERIFY+=(--image-lock "$IMAGE_LOCK"); fi
+if [[ "$SIGN" == true ]]; then
+  # Confirm the tag actually serves all reviewed platforms and digests BEFORE fnpack sees any signing key.
+  python3 "$ROOT/scripts/validate_fnos_package_images.py" "$STAGE/app/docker/docker-compose.yaml" "${VERIFY[@]}"
+fi
 APP_MD5=""
 if [[ "$SIGN" == false ]]; then
   tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf "$STAGE/root/app.tgz" -C "$STAGE/app" .
@@ -141,6 +157,12 @@ out.write_text(text, encoding='utf-8')
 PYMANIFEST
 for item in ICON.PNG ICON_256.PNG cmd config i18n wizard; do
   cp -a "$PKG/$item" "$STAGE/root/"
+done
+# 兼容已有的 Windows 检出目录，仅处理暂存副本。
+for hook in "$STAGE/root/cmd/"*; do
+  sed -i 's/\r$//' "$hook"
+  chmod 755 "$hook"
+  bash -n "$hook"
 done
 # fnpack 只保留包根的标准文件，完整许可文件放在应用载荷内。
 LICENSE_DIR="$STAGE/root"
@@ -170,7 +192,6 @@ mkdir "$STAGE/result"
 CANDIDATE="$STAGE/result/$OUT_NAME"
 if [[ "$SIGN" == true ]]; then
   mv "$STAGE/app" "$STAGE/root/app"
-  chmod a+x "$STAGE/root/cmd/"*
   (cd "$STAGE/root" && fnpack build)
   mv "$STAGE/root/AngeVoice.fpk" "$CANDIDATE"
 else
@@ -191,7 +212,7 @@ for entry in i18n/{zh-CN,en-US}; do
     exit 1
   fi
 done
-python3 "$ROOT/scripts/validate_fnos_package_images.py" "$CANDIDATE" --no-remote >/dev/null
+python3 "$ROOT/scripts/validate_fnos_package_images.py" "$CANDIDATE" --no-remote "${VERIFY[@]}" >/dev/null
 (cd "$STAGE/result" && sha256sum -- "$OUT_NAME" > "$OUT_NAME.sha256")
 mv -fT -- "$CANDIDATE" "$OUT"
 mv -fT -- "$CANDIDATE.contents.txt" "$OUT.contents.txt"

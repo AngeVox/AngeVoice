@@ -38,6 +38,31 @@ def _cfg(tmp_path: Path) -> TTSConfig:
     )
 
 
+
+
+def test_native_catalog_does_not_inherit_another_models_preset(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg.enabled_models = [*cfg.enabled_models, "cosyvoice3", "ming-omni"]
+    cfg.default_model = "ming-omni"
+    cfg.default_voice = "configured_kokoro"
+    cfg.moss_default_voice = "Xiaoyu"
+    app = create_app(config=cfg)
+    with TestClient(app) as client:
+        response = client.get("/v1/tts/capabilities")
+        assert response.status_code == 200, response.text
+        data = response.json()
+        by_id = {item["id"]: item for item in data["models"]}
+        assert data["defaults"]["model"] == "ming-omni"
+        assert data["defaults"]["voice"] == ""
+        assert by_id["kokoro"]["default_voice"] == "configured_kokoro"
+        assert by_id["moss"]["default_voice"] == "Xiaoyu"
+        for model in ("zipvoice", "cosyvoice3", "ming-omni"):
+            assert by_id[model]["default_voice"] == ""
+        assert "voice_design" in by_id["ming-omni"]["modes"]
+        assert by_id["ming-omni"]["supports_style_prompt"] is False
+        voice_response = client.get("/v1/audio/voices", params={"model": "ming-omni"})
+        assert voice_response.status_code == 200, voice_response.text
+        assert voice_response.json()["default_voice"] == ""
 def test_voice_profile_service_is_single_owner_for_profile_adapter(tmp_path):
     manager = EngineManager(_cfg(tmp_path))
     state = ServiceState(_cfg(tmp_path), model_manager=manager)
@@ -574,10 +599,42 @@ def test_frontend_renders_engine_parameter_schema_without_hardcoded_fields():
     js = (root / "static" / "app.js").read_text(encoding="utf-8")
     capabilities = (root / "static" / "studio" / "model-capabilities.js").read_text(encoding="utf-8")
     html = (root / "templates" / "index.html").read_text(encoding="utf-8")
-    imports = js[: js.index("const bootstrapEl")]
-    assert "modelParameterSchema" in imports
-    assert "modelParameterSchema(model)" in js
+    parameters = (root / "static" / "studio" / "engine-parameters.js").read_text(encoding="utf-8")
+    assert "from './studio/engine-parameters.js'" in js
+    assert "modelParameterSchema(model)" in parameters
+    assert "spec.advanced && !spec.required" in parameters
     assert "Array.isArray(model?.parameter_schema)" in capabilities
     assert "model.parameter_schema" in capabilities
-    assert "collectEngineParams" in js
+    assert "engineParameters.collect()" in js
     assert "engine-parameter-fields" in html
+
+
+@pytest.mark.parametrize("model", ["moss", "zipvoice"])
+@pytest.mark.parametrize("requested,allowed", [("cuda", True), ("cuda", False), ("cpu", True)])
+def test_catalog_fallback_matches_config(tmp_path, model, requested, allowed):
+    cfg = _cfg(tmp_path)
+    setattr(cfg, f"{model}_execution_provider", requested)
+    setattr(cfg, f"{model}_cuda_enabled", True)
+    setattr(cfg, f"{model}_auto_fallback_cpu", allowed)
+    manager = EngineManager(cfg)
+    try:
+        item = next(item for item in manager.list_models() if item["id"] == model)
+        assert item["provider_policy"]["requested_provider"] == requested
+        assert item["provider_policy"]["fallback_allowed"] is (allowed and requested == "cuda")
+    finally:
+        manager.stop_idle_timer()
+
+
+def test_moss_rejects_silent_ort_cpu_session_when_fallback_disabled(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from kokoro_tts.moss_engine import MossNanoEngine
+
+    cfg = _cfg(tmp_path)
+    cfg.moss_auto_fallback_cpu = False
+    engine = MossNanoEngine(cfg, "cuda", process_isolation=False)
+    cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+    monkeypatch.setattr(engine, "_ensure_import_path", lambda: None)
+    monkeypatch.setattr(engine, "_create_runtime", lambda provider: SimpleNamespace(sessions={"tts": cpu}))
+    with pytest.raises(RuntimeError, match="CPU fallback is disabled"):
+        engine.load()
+    assert not engine.is_loaded

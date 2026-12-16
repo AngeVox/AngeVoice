@@ -6,13 +6,16 @@ name: angevoice-fnos
 services:
   angevoice-cpu:
     profiles: ["cpu"]
-    image: maxblack777/angevoice-cpu:v2.7.2
+    image: maxblack777/angevoice-cpu:v2.7.3
     container_name: angevoice-cpu
+    mem_limit: "${wizard_memory_limit_gib:-0}g"
+    cpus: "${wizard_cpu_quota_cores:-0}"
     ports:
       - "${wizard_http_port:-8101}:8000"
     env_file:
       - ./angevoice.env
     environment:
+      ANGEVOICE_FNOS_CPU_QUOTA_CORES: "${wizard_cpu_quota_cores:-0}"
       KOKORO_ADMIN_ENABLED: "true"
       ANGEVOICE_ADMIN_USERNAME: "${wizard_admin_username:-admin}"
       ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-admin123}"
@@ -22,7 +25,7 @@ services:
       ANGEVOICE_FFMPEG_TIMEOUT_SECONDS: "30"
       ANGEVOICE_DEPLOYMENT_PROFILE: "cpu"
       KOKORO_DEVICE: "cpu"
-      ANGEVOICE_ENABLED_MODELS: "kokoro,moss,zipvoice"
+      ANGEVOICE_ENABLED_MODELS: "${wizard_enabled_models:-kokoro,moss,zipvoice,cosyvoice3,ming-omni}"
       ANGEVOICE_DEFAULT_MODEL: "kokoro"
       KOKORO_PROCESS_ISOLATION_ENABLED: "true"
       MOSS_PROCESS_ISOLATION_ENABLED: "true"
@@ -60,13 +63,16 @@ services:
 
   angevoice-gpu:
     profiles: ["gpu"]
-    image: maxblack777/angevoice-gpu:v2.7.2
+    image: maxblack777/angevoice-gpu:v2.7.3
     container_name: angevoice-gpu
+    mem_limit: "${wizard_memory_limit_gib:-0}g"
+    cpus: "${wizard_cpu_quota_cores:-0}"
     ports:
       - "${wizard_http_port:-8101}:8000"
     env_file:
       - ./angevoice.env
     environment:
+      ANGEVOICE_FNOS_CPU_QUOTA_CORES: "${wizard_cpu_quota_cores:-0}"
       KOKORO_ADMIN_ENABLED: "true"
       ANGEVOICE_ADMIN_USERNAME: "${wizard_admin_username:-admin}"
       ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-admin123}"
@@ -76,7 +82,7 @@ services:
       ANGEVOICE_FFMPEG_TIMEOUT_SECONDS: "30"
       ANGEVOICE_DEPLOYMENT_PROFILE: "gpu"
       KOKORO_DEVICE: "cuda"
-      ANGEVOICE_ENABLED_MODELS: "kokoro,moss,zipvoice"
+      ANGEVOICE_ENABLED_MODELS: "${wizard_enabled_models:-kokoro,moss,zipvoice,cosyvoice3,ming-omni}"
       ANGEVOICE_DEFAULT_MODEL: "kokoro"
       KOKORO_PROCESS_ISOLATION_ENABLED: "true"
       MOSS_PROCESS_ISOLATION_ENABLED: "true"
@@ -126,13 +132,16 @@ services:
 
   angevoice-legacy-gpu:
     profiles: ["legacy-gpu"]
-    image: maxblack777/angevoice-legacy-gpu:v2.7.2
+    image: maxblack777/angevoice-legacy-gpu:v2.7.3
     container_name: angevoice-legacy-gpu
+    mem_limit: "${wizard_memory_limit_gib:-0}g"
+    cpus: "${wizard_cpu_quota_cores:-0}"
     ports:
       - "${wizard_http_port:-8101}:8000"
     env_file:
       - ./angevoice.env
     environment:
+      ANGEVOICE_FNOS_CPU_QUOTA_CORES: "${wizard_cpu_quota_cores:-0}"
       KOKORO_ADMIN_ENABLED: "true"
       ANGEVOICE_ADMIN_USERNAME: "${wizard_admin_username:-admin}"
       ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-admin123}"
@@ -144,7 +153,7 @@ services:
       KOKORO_DEVICE: "cuda"
       KOKORO_REQUEST_TIMEOUT_SECONDS: "600"
       KOKORO_SEGMENT_LENGTH: "100"
-      ANGEVOICE_ENABLED_MODELS: "kokoro,moss,zipvoice"
+      ANGEVOICE_ENABLED_MODELS: "${wizard_enabled_models:-kokoro,moss,zipvoice,cosyvoice3,ming-omni}"
       ANGEVOICE_DEFAULT_MODEL: "kokoro"
       KOKORO_PROCESS_ISOLATION_ENABLED: "true"
       MOSS_PROCESS_ISOLATION_ENABLED: "true"
@@ -153,10 +162,10 @@ services:
       ANGEVOICE_ENGINE_PROCESS_KILL_GRACE_SECONDS: "5"
       ANGEVOICE_STARTUP_PRELOAD_ENABLED: "false"
       ANGEVOICE_STARTUP_PRELOAD_MODEL: "kokoro"
-      MOSS_EXECUTION_PROVIDER: "cpu"
-      MOSS_CUDA_ENABLED: "false"
-      ZIPVOICE_EXECUTION_PROVIDER: "cpu"
-      ZIPVOICE_CUDA_ENABLED: "false"
+      MOSS_EXECUTION_PROVIDER: "cuda"
+      MOSS_CUDA_ENABLED: "true"
+      ZIPVOICE_EXECUTION_PROVIDER: "cuda"
+      ZIPVOICE_CUDA_ENABLED: "true"
       ZIPVOICE_AUTO_FALLBACK_CPU: "true"
       ZIPVOICE_MODEL_ROOT: "/app/models/zipvoice"
       ZIPVOICE_PROFILES_DIR: "/app/prompts/zipvoice"

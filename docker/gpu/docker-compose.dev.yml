@@ -1,0 +1,21 @@
+# Development only: intentionally distinct from a versioned release image.
+services:
+  angevoice-gpu:
+    image: angevoice-gpu:dev
+    build:
+      context: ../..
+      dockerfile: docker/gpu/Dockerfile
+      args:
+        NATIVE_BUNDLE_REQUIRED: "${NATIVE_BUNDLE_REQUIRED:-0}"
+        NATIVE_MANIFEST_SHA256: "${NATIVE_MANIFEST_SHA256:-}"
+        PYTORCH_VERSION: "2.13.0"
+        TORCHAUDIO_VERSION: "2.11.0"
+        TORCHCODEC_VERSION: "0.13.0"
+        INSTALL_MOSS: "true"
+        INSTALL_ZIPVOICE: "true"
+        # MOSS 使用 CUDA provider；ZipVoice 请求 CUDA provider，并在失败时回退冻结 CPU ONNX INT8 runtime。
+        MOSS_RUNTIME_PACKAGE: "onnxruntime-gpu==1.20.2"
+    volumes:
+      - ../../src/kokoro_tts/templates/index.html:/app/src/kokoro_tts/templates/index.html:ro
+      - ../../src/kokoro_tts/templates/admin.html:/app/src/kokoro_tts/templates/admin.html:ro
+      - ../../src/kokoro_tts/static:/app/src/kokoro_tts/static:ro

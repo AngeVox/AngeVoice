@@ -58,7 +58,7 @@ angevoice_clone    AngeVoice 克隆非流式
 
 ## 会写入哪些模型配置？
 
-脚本会向 `ai_model_config` 写入这些 TTS 预设：
+小智安装脚本为 Kokoro、MOSS 和 ZipVoice 写入以下八个 TTS 预设（`ai_model_config`），不含 CosyVoice 3 或 Ming-Omni：
 
 ```text
 AngeVoice Kokoro 非流式

@@ -174,6 +174,8 @@ def test_admin_config_routes_expose_schema_and_reject_unknown(monkeypatch, tmp_p
         enabled_models=["kokoro", "moss-nano-cpu"],
         default_model="kokoro",
         admin_enabled=True,
+        admin_credentials_file=tmp_path / "admin-credentials.json",
+        api_key_file=tmp_path / "api-key",
         runtime_config_file=tmp_path / "runtime-config.json",
     )
     client = TestClient(create_app(config=cfg))

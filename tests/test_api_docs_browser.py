@@ -90,7 +90,7 @@ const root = documentRef.getElementById('docs-content');
 const buttons = () => descendants(root, node => node.tagName === 'button' && node.dataset.copyId);
 const articles = () => descendants(root, node => node.tagName === 'article');
 if (documentRef.title !== 'AngeVoice API Docs' || documentRef.documentElement.lang !== 'en') throw new Error('saved en locale was not restored');
-if (articles().length !== 9 || buttons().length !== 14 || documentRef.getElementById('docs-nav').children.length !== 9) throw new Error('Docs structure is incomplete');
+if (articles().length !== 9 || buttons().length !== 15 || documentRef.getElementById('docs-nav').children.length !== 9) throw new Error('Docs structure is incomplete');
 if (documentRef.getElementById('auth-pill').textContent !== en['docs.auth.required']) throw new Error('authRequired=true copy is wrong');
 if ((root.listeners.get('click') || []).length !== 1) throw new Error('delegated listener was bound more than once');
 if (!descendants(root, node => node.tagName === 'code').length || !descendants(root, node => node.tagName === 'strong').length) throw new Error('inline semantics were not rendered');

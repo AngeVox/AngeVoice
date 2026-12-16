@@ -107,14 +107,17 @@ class TestSynthesizeStream:
         assert results[0]["type"] == "error"
         assert "未加载" in results[0]["message"]
 
-    def test_empty_text(self):
+    @pytest.mark.parametrize("loaded, expected", [(False, "未加载"), (True, "文本不能为空")])
+    def test_empty_text(self, loaded, expected):
         from kokoro_tts.engine import TTSEngine
         from kokoro_tts.config import TTSConfig
 
         engine = TTSEngine(TTSConfig())
+        engine._loaded = loaded
         results = list(engine.synthesize_stream(""))
         assert len(results) == 1
         assert results[0]["type"] == "error"
+        assert expected in results[0]["message"]
 
     def test_text_too_long(self):
         from kokoro_tts.engine import TTSEngine

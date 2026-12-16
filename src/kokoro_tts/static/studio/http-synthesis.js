@@ -45,7 +45,28 @@ function normalizedSnapshot(snapshot = {}) {
     requiresPromptText: Boolean(snapshot.requiresPromptText),
     requiresPromptAudio: Boolean(snapshot.requiresPromptAudio),
     autoplay: snapshot.autoplay !== false,
+    waking: Boolean(snapshot.waking),
   });
+}
+
+// /api/tts below explicitly requests a complete PCM WAV. Check only the
+// returned container headers, without decoding or copying a long recording.
+async function completeStudioWav(blob) {
+  if (blob.size <= 44 || /^(text\/|application\/json)/i.test(blob.type)) return false;
+  const view = new DataView(await blob.slice(0, 65536).arrayBuffer());
+  const tag = offset => String.fromCharCode(...new Uint8Array(view.buffer, offset, 4));
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE' || view.getUint32(4, true) + 8 !== blob.size) return false;
+  let alignment = 0;
+  for (let pos = 12; pos + 8 <= view.byteLength;) {
+    const length = view.getUint32(pos + 4, true);
+    if (pos + 8 + length > blob.size) return false;
+    if (tag(pos) === 'fmt ' && length >= 16 && pos + 24 <= view.byteLength) {
+      alignment = view.getUint16(pos + 20, true);
+    }
+    if (tag(pos) === 'data') return alignment > 0 && length > 0 && length % alignment === 0;
+    pos += 8 + length + (length & 1);
+  }
+  return false;
 }
 
 function validationDescriptor(snapshot) {
@@ -171,10 +192,10 @@ export function createHttpSynthesisController({
       onBusyChange(true);
       onStart({ requestId: operation.clientRequestId });
       onRequestId(operation.clientRequestId);
-      const generatingCopy = snapshot.requiresPromptText
-        ? descriptor('studio.synthesis.http.generating_conditioned')
-        : descriptor('studio.synthesis.http.generating');
-      onProgress(generatingCopy);
+      const generatingCopy = snapshot.waking ? descriptor('studio.synthesis.waking')
+        : snapshot.requiresPromptText ? descriptor('studio.synthesis.http.generating_conditioned')
+          : descriptor('studio.synthesis.http.generating');
+      onProgress(generatingCopy, false, { kind: 'loading', sticky: true });
 
       try {
         const response = await sendRequest('/api/tts', {
@@ -196,6 +217,12 @@ export function createHttpSynthesisController({
         }
         const blob = await response.blob();
         if (!current(operation)) return { status: 'superseded' };
+        const complete = response.status === 200 && await completeStudioWav(blob);
+        if (!current(operation)) return { status: 'superseded' };
+        if (!complete) {
+          onProgress(descriptor('studio.synthesis.incomplete'), true);
+          return { status: 'error', requestId: operation.serverRequestId };
+        }
         onBlob(blob, { autoplay: snapshot.autoplay, requestId: operation.serverRequestId });
         onProgress(descriptor('studio.synthesis.http.completed'));
         return { status: 'completed', blob, requestId: operation.serverRequestId };

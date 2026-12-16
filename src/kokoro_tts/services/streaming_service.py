@@ -5,8 +5,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Iterator, TYPE_CHECKING
 
+from fastapi import HTTPException
+
 from ..contracts import CancellationContext, StreamingRequest, StreamingResult
+from ..engines.capabilities import capabilities_for
 from ..validation import validate_model_speed
+from ..workers.ownership import current_scope
 from .request_preparation import PreparedStreamingRequest, RequestPreparation, adapter_kwargs
 
 if TYPE_CHECKING:
@@ -34,6 +38,10 @@ class StreamingService:
         self.state = state
         self.cfg = state.cfg
 
+    def ensure_streaming_available(self, model_id: str) -> None:
+        if capabilities_for(model_id, self.cfg).stream_mode == "non_streaming":
+            raise HTTPException(status_code=400, detail="当前模型仅支持整段合成，请使用 /api/tts")
+
     def build_request(
         self,
         *,
@@ -52,13 +60,15 @@ class StreamingService:
         request_id: str = "",
     ) -> StreamingRequest:
         preparation = RequestPreparation(self.state, model_id, text_normalization, request_id)
+        self.ensure_streaming_available(preparation.model_id)
         condition = preparation.resolve_condition(
             voice,
             prompt_audio_path=prompt_audio_path,
             prompt_audio_id=prompt_audio_id,
             prompt_text=prompt_text,
         )
-        clean_text = preparation.text(text)
+        generation = preparation.generation(parameter_source, engine_params)
+        clean_text = preparation.task_text(text, generation, streaming=True)
         condition = preparation.prepare_condition(condition)
         return PreparedStreamingRequest(
             text=clean_text,
@@ -68,7 +78,7 @@ class StreamingService:
             audio_format=str(audio_format or self.cfg.stream_format),
             binary=bool(binary),
             condition=condition,
-            generation=preparation.generation(parameter_source, engine_params),
+            generation=generation,
             request_id=request_id,
             runtime_model_id=preparation.runtime_model_id,
         )
@@ -94,6 +104,9 @@ class StreamingService:
                         event_type = str(chunk.get("type") or "")
                         if event_type in {"done", "cancelled", "error", "segment_error"}:
                             saw_terminal_frame = True
+                        scope = current_scope()
+                        if event_type == "done" and scope is not None and scope.receipt:
+                            chunk = {**chunk, "worker_runtime": dict(scope.receipt)}
                         yield StreamingResult.from_frame(
                             chunk,
                             model_id=request.model_id,

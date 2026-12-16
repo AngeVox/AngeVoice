@@ -58,23 +58,29 @@ export function createReferenceRecorderController({
   const onTemporaryReference = callbacks.onTemporaryReference ?? (() => {});
   const onLongRecording = callbacks.onLongRecording ?? (() => {});
   const supportsVoiceClone = callbacks.supportsVoiceClone ?? (() => false);
+  const maxSeconds = callbacks.maxSeconds ?? (() => 15);
   const supportsProfiles = callbacks.supportsProfiles ?? (() => false);
   const expandProfiles = callbacks.expandProfiles ?? (() => {});
   let recorder = null;
   let startPromise = null;
+  // Permission prompts and AudioContext.close() can outlive their UI session.
+  let generation = 0;
+  let finishing = false;
 
   function setControls(active, starting = false) {
     if (elements.startButton) elements.startButton.disabled = Boolean(active || starting);
-    if (elements.stopButton) elements.stopButton.disabled = !active;
+    if (elements.stopButton) elements.stopButton.disabled = !(active || starting);
   }
 
   async function release(target) {
     if (!target) return;
     if (target.processor) target.processor.onaudioprocess = null;
-    target.processor?.disconnect();
-    target.source?.disconnect();
-    target.silentGain?.disconnect();
-    target.stream?.getTracks().forEach(track => track.stop());
+    for (const track of target.stream?.getTracks() || []) {
+      try { track.stop(); } catch (_) { /* already released */ }
+    }
+    for (const node of [target.processor, target.source, target.silentGain]) {
+      try { node?.disconnect(); } catch (_) { /* partially initialized node */ }
+    }
     try {
       await target.context?.close();
     } catch (_) {
@@ -84,11 +90,23 @@ export function createReferenceRecorderController({
 
   async function stop({ discard = false, stoppedAtLimit = false } = {}) {
     const current = recorder;
-    if (!current) return null;
+    if (!current && !startPromise && !(discard && finishing)) return null;
+    const ticket = ++generation;
     recorder = null;
-    await release(current);
+    startPromise = null;
+    finishing = Boolean(current && !discard);
     setControls(false);
-    if (discard || !current.chunks.length) {
+    if (elements.startButton) elements.startButton.disabled = finishing;
+    if (!finishing) {
+      onStatus(descriptor('studio.record.cancelled'), false);
+      await release(current);
+      return null;
+    }
+    await release(current);
+    if (ticket !== generation) return null;
+    finishing = false;
+    setControls(false);
+    if (!current.chunks.length) {
       onStatus(descriptor('studio.record.cancelled'), false);
       return null;
     }
@@ -123,7 +141,7 @@ export function createReferenceRecorderController({
     return file;
   }
 
-  async function startRecording() {
+  async function startRecording(ticket) {
     if (!supportsVoiceClone()) return false;
     if (supportsProfiles()) expandProfiles();
     if (!env.isSecureContext()) {
@@ -134,10 +152,12 @@ export function createReferenceRecorderController({
       onProgress(descriptor('studio.record.unsupported'), true);
       return false;
     }
-    if (recorder) await stop({ discard: true });
 
+    const requested = Number(maxSeconds());
+    const limit = requested > 0 ? Math.min(15, requested) : 15;
     const pending = {};
     setControls(false, true);
+    onStatus(descriptor('studio.record.waiting'), false);
     try {
       pending.stream = await env.getUserMedia({
         audio: {
@@ -147,6 +167,10 @@ export function createReferenceRecorderController({
           autoGainControl: false,
         },
       });
+      if (ticket !== generation) {
+        await release(pending);
+        return false;
+      }
       pending.context = new env.AudioContext();
       pending.source = pending.context.createMediaStreamSource(pending.stream);
       pending.processor = pending.context.createScriptProcessor(4096, 1, 1);
@@ -157,33 +181,36 @@ export function createReferenceRecorderController({
         chunks: [],
         sampleRate: pending.context.sampleRate,
         totalFrames: 0,
+        maxFrames: Math.floor(pending.context.sampleRate * limit),
         autoStopping: false,
       };
       recorder = session;
       pending.processor.onaudioprocess = event => {
         if (recorder !== session) return;
         const active = session;
-        const samples = new Float32Array(event.inputBuffer.getChannelData(0));
+        const input = event.inputBuffer.getChannelData(0);
+        const samples = input.slice(0, active.maxFrames - active.totalFrames);
         active.chunks.push(samples);
         active.totalFrames += samples.length;
         const seconds = active.totalFrames / active.sampleRate;
-        if (seconds >= RECORDING_AUTO_STOP_SECONDS && !active.autoStopping) {
+        if ((active.totalFrames >= active.maxFrames || seconds >= RECORDING_AUTO_STOP_SECONDS) && !active.autoStopping) {
           active.autoStopping = true;
           onProgress(descriptor('studio.record.limit_reached'), false, { kind: 'warning' });
           void stop({ stoppedAtLimit: true });
           return;
         }
-        onStatus(descriptor('studio.record.active', { seconds: seconds.toFixed(1) }), true);
+        onStatus(descriptor('studio.record.active', { limit, seconds: seconds.toFixed(1) }), true);
       };
       pending.source.connect(pending.processor);
       pending.processor.connect(pending.silentGain);
       pending.silentGain.connect(pending.context.destination);
       setControls(true);
-      onStatus(descriptor('studio.record.active', { seconds: '0.0' }), true);
+      onStatus(descriptor('studio.record.active', { limit, seconds: '0.0' }), true);
       return true;
     } catch (error) {
-      if (recorder) recorder = null;
+      if (ticket === generation) recorder = null;
       await release(pending);
+      if (ticket !== generation) return false;
       setControls(false);
       const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError';
       if (denied) {
@@ -198,7 +225,8 @@ export function createReferenceRecorderController({
 
   function start() {
     if (startPromise) return startPromise;
-    const operation = startRecording();
+    if (recorder || finishing) return Promise.resolve(Boolean(recorder));
+    const operation = startRecording(++generation);
     startPromise = operation;
     void operation.then(
       () => {
@@ -216,7 +244,7 @@ export function createReferenceRecorderController({
     stop,
     discard: () => stop({ discard: true }),
     get active() {
-      return Boolean(recorder);
+      return Boolean(recorder || startPromise || finishing);
     },
   });
 }

@@ -17,6 +17,7 @@ from .config_env_domain import (
     parse_int_env,
 )
 from .model_source_metadata import MODEL_SOURCE_METADATA
+from .native_seed import SEED_MAX
 from .rate_limit_config_metadata import RATE_LIMIT_CONFIG_BY_KEY
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,12 @@ class FloatEnvSpec(NamedTuple):
 
 
 def get_env_int(name: str, default: int) -> int:
+    if name == "ANGEVOICE_CPU_LIMIT_PERCENT" and name in os.environ:
+        # A typo must never turn a NAS budget into an unrestricted process.
+        raw = os.environ[name].strip()
+        if not raw.isascii() or not raw.isdecimal() or not 0 <= int(raw) <= 100:
+            raise ValueError(f"{name} must be an integer from 0 to 100")
+        return int(raw)
     return parse_int_env(name, default, warning_sink=logger.warning)
 
 
@@ -114,6 +121,7 @@ STR_ENV: dict[str, str] = {
 INT_ENV: dict[str, IntEnvSpec] = {
     "KOKORO_PORT": IntEnvSpec("port", 1),
     "KOKORO_WORKERS": IntEnvSpec("workers", 1),
+    "ANGEVOICE_CPU_LIMIT_PERCENT": IntEnvSpec("cpu_limit_percent", 0, 100),
     "KOKORO_MAX_CONCURRENT_REQUESTS": IntEnvSpec("max_concurrent_requests", 1),
     "KOKORO_MAX_TEXT_LENGTH": IntEnvSpec("max_text_length", 1),
     "KOKORO_SEGMENT_LENGTH": IntEnvSpec("segment_length", 20),
@@ -140,6 +148,8 @@ INT_ENV: dict[str, IntEnvSpec] = {
     "ZIPVOICE_CPU_THREADS": IntEnvSpec("zipvoice_cpu_threads", 1),
     "ZIPVOICE_CUDA_DEVICE_INDEX": IntEnvSpec("zipvoice_cuda_device_index", 0),
     "ZIPVOICE_NUM_STEPS": IntEnvSpec("zipvoice_num_steps", 1, 32),
+    "COSYVOICE3_SEED": IntEnvSpec("cosyvoice3_seed", 0, SEED_MAX),
+    "MING_OMNI_SEED": IntEnvSpec("ming_omni_seed", 0, SEED_MAX),
     "ZIPVOICE_PROMPT_UPLOAD_MAX_BYTES": IntEnvSpec("zipvoice_prompt_upload_max_bytes", 1),
     "MOSS_PROMPT_UPLOAD_MAX_BYTES": IntEnvSpec("moss_prompt_upload_max_bytes", 1),
     "KOKORO_TTS_REQUEST_MAX_BYTES": IntEnvSpec("tts_request_max_bytes", 1024),
@@ -174,6 +184,8 @@ FLOAT_ENV: dict[str, FloatEnvSpec] = {
     "ANGEVOICE_MODEL_SWITCH_TIMEOUT_SECONDS": FloatEnvSpec("model_switch_timeout_seconds", 1.0),
     "MOSS_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("moss_prompt_audio_max_seconds", 0.0),
     "ZIPVOICE_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("zipvoice_prompt_audio_max_seconds", 0.1, 30.0),
+    "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("cosyvoice3_prompt_audio_max_seconds", 1.0, 15.0),
+    "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("ming_omni_prompt_audio_max_seconds", 1.0, 8.0),
     "ZIPVOICE_GUIDANCE_SCALE": FloatEnvSpec("zipvoice_guidance_scale", 0.0, 20.0),
     "ZIPVOICE_T_SHIFT": FloatEnvSpec("zipvoice_t_shift", 0.01, 1.0),
     "ZIPVOICE_TARGET_RMS": FloatEnvSpec("zipvoice_target_rms", 0.0, 1.0),

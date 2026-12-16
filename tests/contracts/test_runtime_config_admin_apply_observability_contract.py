@@ -49,6 +49,7 @@ MISSING_CONVERGENCE_FIELDS = {
     "restart_completed",
 }
 RESTART_FIELDS = {
+    "cpu_limit_percent",
     "max_concurrent_requests",
     "startup_preload_enabled",
     "startup_preload_model",
@@ -916,7 +917,7 @@ class TestAdminSchemaApplyMetadata:
             if field.rebuild_moss
         }
         assert restart == RESTART_FIELDS
-        assert len(restart) == 10
+        assert len(restart) == 11
         assert rebuild == REBUILD_FIELDS
         assert len(rebuild) == 8
         assert {

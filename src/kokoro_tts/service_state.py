@@ -34,7 +34,7 @@ class ServiceState(
         self.cfg = cfg
         self.model_manager = model_manager or EngineManager(cfg, initial_engine=eng)
         self.parameter_schema = getattr(self.model_manager.registry, "parameter_schema", EngineParameterSchema())
-        self.voice_profiles = VoiceProfileService(cfg)
+        self.voice_profiles = VoiceProfileService(cfg, getattr(self.model_manager.registry, "cosyvoice3_settings", None))
         self.zipvoice_profiles = self.voice_profiles.store_for("zipvoice")  # legacy compatibility alias
         self.model_manager.bind_voice_profile_service(self.voice_profiles)
         self.eng = eng or self.model_manager.get_engine(self.model_manager.current_model_id, load=False)
@@ -52,7 +52,7 @@ class ServiceState(
         self._cache_bytes = 0
         self.cache_lock = threading.Lock()
         self.active_requests: dict[str, dict] = {}
-        self.active_batch_ids: set[str] = set()
+        self.reserved_request_ids: set[str] = set()
         self.cancelled_requests: set[str] = set()
         self.stats_lock = threading.Lock()
         self.output_lock = threading.Lock()

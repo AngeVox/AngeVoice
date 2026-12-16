@@ -2,19 +2,9 @@ name: angevoice-gpu
 
 services:
   angevoice-gpu:
-    image: maxblack777/angevoice-gpu:v2.7.2
+    image: maxblack777/angevoice-gpu:v2.7.3
+    mem_limit: "${ANGEVOICE_MEMORY_LIMIT:-0}"
     container_name: angevoice-gpu
-    build:
-      context: ../..
-      dockerfile: docker/gpu/Dockerfile
-      args:
-        PYTORCH_VERSION: "2.13.0"
-        TORCHAUDIO_VERSION: "2.11.0"
-        TORCHCODEC_VERSION: "0.13.0"
-        INSTALL_MOSS: "true"
-        INSTALL_ZIPVOICE: "true"
-        # MOSS 使用 CUDA provider；ZipVoice 请求 CUDA provider，并在失败时回退冻结 CPU ONNX INT8 runtime。
-        MOSS_RUNTIME_PACKAGE: "onnxruntime-gpu==1.20.2"
 
     ports:
       - "8101:8000"
@@ -26,9 +16,6 @@ services:
 
     volumes:
       - ../../models:/app/models
-      - ../../src/kokoro_tts/templates/index.html:/app/src/kokoro_tts/templates/index.html:ro
-      - ../../src/kokoro_tts/templates/admin.html:/app/src/kokoro_tts/templates/admin.html:ro
-      - ../../src/kokoro_tts/static:/app/src/kokoro_tts/static:ro
       # 六类 RC 持久化目录必须与 CPU 画像一致，避免换画像后丢凭据/Profile/配置。
       - ../../prompts:/app/prompts
       - ../../outputs:/app/outputs
@@ -40,7 +27,6 @@ services:
       ANGEVOICE_DEPLOYMENT_PROFILE: gpu
       KOKORO_DEVICE: cuda
       # GPU 镜像对 ZipVoice 默认请求 CUDA provider；实际 provider 与 fallback 状态由诊断接口展示。
-      ANGEVOICE_ENABLED_MODELS: kokoro,moss,zipvoice
       ANGEVOICE_DEFAULT_MODEL: kokoro
       KOKORO_PROCESS_ISOLATION_ENABLED: "true"
       ZIPVOICE_PROCESS_ISOLATION_ENABLED: "true"
@@ -90,4 +76,4 @@ services:
       retries: 5
       start_period: 300s
 
-    restart: always
+    restart: unless-stopped

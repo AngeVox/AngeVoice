@@ -1,51 +1,28 @@
-# 许可证与署名合规
+# 许可证与署名
 
-AngeVoice 框架代码按 Apache License 2.0 发布，许可证见 `../LICENSE`，项目版权与署名信息记录在 `../NOTICE`。
+AngeVoice 框架按 [Apache License 2.0](../LICENSE) 发布，版权信息见 [NOTICE](../NOTICE)。模型、运行库、音色和其他资源分别遵循各自的使用条款。AngeVoice 不主张拥有第三方模型权重、分词资产、训练数据、录音或上游代码的所有权。
 
-AngeVoice 使用的三个核心模型/运行时集成 Kokoro、MOSS-TTS-Nano 与 ZipVoice，上游同样按 Apache License 2.0 提供。许可证兼容降低了公开分发复杂度，但仍必须保留上游署名和随包许可证声明。其他依赖以及运行时下载的资产仍以各自上游许可证为准。
+## 模型来自哪里
 
-## 核心上游集成
+| 模型 | 原始来源 | AngeVoice 使用的版本 |
+| --- | --- | --- |
+| Kokoro | [hexgrad](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh) | Kokoro-82M v1.1 Chinese |
+| MOSS-TTS-Nano | [OpenMOSS](https://github.com/OpenMOSS/MOSS-TTS-Nano) | [ONNX 语音模型](https://modelscope.cn/models/openmoss/MOSS-TTS-Nano-100M-ONNX)和[音频分词器](https://modelscope.cn/models/openmoss/MOSS-Audio-Tokenizer-Nano-ONNX) |
+| ZipVoice | [k2-fsa](https://github.com/k2-fsa/ZipVoice) | ZipVoice-Distill，另用 [Vocos 声码器](https://huggingface.co/charactr/vocos-mel-24khz) |
+| CosyVoice 3 | [FunAudioLLM](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512) | [audio-cpp 提供的 Q8_0 GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/e6b3a235765c7ded60d53f3bd40429cec9157c31/CosyVoice3-GGUF) |
+| Ming-Omni | [inclusionAI](https://huggingface.co/inclusionAI/Ming-omni-tts-0.5B) | [AngeVox 提供的非官方原精度 GGUF、模型配置和兼容补丁](https://huggingface.co/AngeVox/Ming-Omni-TTS-0.5B-GGUF/tree/be586c09a7d2612a1242f53304ffd649a3a48014) |
 
-| 组件 | 上游来源 | 许可证 | 在 AngeVoice 中的用途 |
-| --- | --- | --- | --- |
-| Kokoro / Kokoro-82M v1.1 Chinese | `hexgrad/Kokoro-82M-v1.1-zh` | Apache License 2.0 | 默认中文 TTS 模型集成 |
-| MOSS-TTS-Nano | `OpenMOSS/MOSS-TTS-Nano` | Apache License 2.0 | CPU/CUDA 合成与参考音频克隆运行时 |
-| ZipVoice / ZipVoice-Distill | `k2-fsa/ZipVoice` | Apache License 2.0 | 零样本音色克隆与随包推理源码 |
+这五款模型的上游声明为 Apache-2.0，Vocos 声码器为 MIT。格式转换不改变原模型的许可。CosyVoice 3 和 Ming-Omni 用到的 audio.cpp 运行库也采用 Apache-2.0，但它的子组件有各自的许可。具体版本、署名和改动见[第三方声明](../THIRD_PARTY_NOTICES.md)和[许可证索引](../licenses/README.md)。
 
-仓库在 `../vendor/ZipVoice/LICENSE` 保留了随包 ZipVoice 的上游许可证。AngeVoice 不声明拥有第三方模型权重、音色、分词资产、训练数据或上游运行时代码的所有权。
+## 安装包里有什么
 
-## 其他运行时资产
+- **源码仓库和发行 ZIP** 包含 AngeVoice 源码、ZipVoice 推理源码、构建脚本和许可证，不包含编译好的 audio.cpp 库或 GGUF 权重。
+- **正式 Docker 镜像** 内置 OpenMOSS 和 ZipVoice 推理组件、CosyVoice 3 与 Ming-Omni 各自的 audio.cpp 运行库及 Ming 模型配置。模型权重按需下载。每个镜像只带对应模式的原生库。
+- **飞牛 FPK** 负责安装和配置，运行时使用同版本 Docker 镜像。原生库在镜像里，不在 FPK 里。
+- **Python wheel 和 Python 源码包** 按 `pyproject.toml` 中的 `license-files` 携带声明。使用其他模型时，按需另备 OpenMOSS、ZipVoice 推理源码、原生库、模型配置和权重。
 
-ZipVoice 可能在运行时获取 Vocos `charactr/vocos-mel-24khz` 声码器资产。这些资产记录在 `../THIRD_PARTY_NOTICES.md`，仍遵循其上游 MIT 条款。
+## 再分发前检查
 
-## Docker 镜像再分发
-
-Dockerfile 会将 AngeVoice 法务材料复制到镜像中，并在可用时保留随包或下载得到的上游许可证材料。分发预构建镜像或派生包时应保留：
-
-```text
-/app/LICENSE
-/app/NOTICE
-/app/THIRD_PARTY_NOTICES.md
-/app/ACKNOWLEDGEMENTS.md
-/app/licenses/
-```
-
-## 发布检查清单
-
-发布源码包、wheel、Docker 镜像或 fnOS/FPK 包前，请确认：
-
-1. 保留 AngeVoice 的 Apache License 2.0 `LICENSE` 文件。
-2. 保留 AngeVoice 版权与署名 `NOTICE` 文件。
-3. 保留 `THIRD_PARTY_NOTICES.md` 与 `ACKNOWLEDGEMENTS.md`。
-4. 保留随包或运行时下载第三方项目附带的上游许可证文件。
-5. 在公开文档中保留 Kokoro、MOSS-TTS-Nano 与 ZipVoice 署名。
-6. 不声明拥有第三方模型资产，也不移除 Vocos 等非 Apache 依赖的许可证条款。
-
-## 相关文件
-
-- `../LICENSE`
-- `../NOTICE`
-- `../THIRD_PARTY_NOTICES.md`
-- `../ACKNOWLEDGEMENTS.md`
-- `../licenses/README.md`
-- `../vendor/ZipVoice/LICENSE`
+1. 保留 `LICENSE`、`NOTICE`、[第三方声明](../THIRD_PARTY_NOTICES.md)、[致谢](../ACKNOWLEDGEMENTS.md)和所分发组件的上游授权文件。按许可要求标注修改。
+2. 分发 Docker 镜像时，保留 `/app/` 下的上述文件、`/app/licenses/` 和 `/opt/angevoice/native-licenses/`。单独分发原生库时，一并保留对应的运行库和子组件声明。
+3. 如果另外附带模型文件、编解码器或其他二进制依赖，按实际打包内容逐项核对条款。使用他人的声音前，请先取得录音和声音使用授权。

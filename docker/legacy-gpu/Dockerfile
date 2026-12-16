@@ -11,7 +11,7 @@ RUN apt-get update && \
       ca-certificates \
       git \
       libsndfile1 \
-      libgomp1 \
+      libgomp1 libatomic1 libstdc++6 \
       ffmpeg \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -54,8 +54,7 @@ ENV ZIPVOICE_REPO_PATH=/opt/ZipVoice
 ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH}
 
 # MOSS-TTS-Nano ONNX 推理运行时也预装在 legacy GPU 镜像中，
-# 用户可在验证后启用 MOSS CUDA 而无需重新构建镜像。
-# Compose 配置默认隐藏该 CUDA 模型。
+# Compose 默认启用 MOSS CUDA，允许在不可用时回退到 CPU。
 # 保留上游 OpenMOSS 许可证到预构建镜像中。
 RUN if [ "$INSTALL_MOSS" = "true" ]; then \
       mkdir -p "$MOSS_TTS_NANO_PATH" && \
@@ -107,7 +106,7 @@ RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
 
 # 构建阶段验证已安装依赖元数据一致性，尽早发现运行时依赖冲突。
 RUN python3 -m pip check && \
-    python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
+    python3 -c "from importlib.metadata import version; import jieba, tempfile; scratch = tempfile.TemporaryDirectory(); jieba.dt.tmp_dir = scratch.name; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); scratch.cleanup(); print('Packaging tools and jieba smoke check: OK')"
 
 # 仅更新 Ubuntu 主来源的系统组件，不更新 NVIDIA 附加来源的运行库。
 RUN apt-get -o Dir::Etc::sourceparts=- update && \
@@ -119,6 +118,23 @@ RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline
 
 # Validate actual reference/output audio I/O, not only runtime imports.
 RUN python3 scripts/check_runtime_audio_io.py
+
+# The release workflow requires a pinned native bundle. Local dev builds may omit it.
+ARG TARGETARCH
+ARG NATIVE_BUNDLE_REQUIRED=0
+ARG NATIVE_MANIFEST_SHA256
+RUN --mount=type=bind,source=.,target=/release-inputs,ro \
+    set -eu; \
+    if [ -n "${NATIVE_MANIFEST_SHA256:-}" ]; then \
+      python3 /app/scripts/stage_native_runtime.py \
+        --bundle /release-inputs/docker/native-bundle --profile legacy-gpu --cuda-profile cu118 \
+        --arch "$TARGETARCH" --manifest-sha256 "$NATIVE_MANIFEST_SHA256" \
+        --dest /opt/angevoice/native; \
+    elif [ "$NATIVE_BUNDLE_REQUIRED" != 0 ]; then \
+      echo "Missing NATIVE_MANIFEST_SHA256: a release requires the native runtime bundle." >&2; exit 1; \
+    fi
+COPY licenses/native/ /opt/angevoice/native-licenses/
+ENV ANGEVOICE_NATIVE_ROOT=/opt/angevoice/native ANGEVOICE_NATIVE_PROVIDER=cuda
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

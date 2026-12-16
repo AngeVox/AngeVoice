@@ -48,17 +48,21 @@ class _HttpProbeRedirectHandler(HTTPRedirectHandler):
         return request
 
 
-def open_probe(url: str, *, timeout: float, method: str = "GET"):
+def open_probe(url: str, *, timeout: float, method: str = "GET", sample_bytes: int = 0):
     """Open a validated probe; callers own the response and failure semantics.
 
-    Only GET (bounded country read) and HEAD (reachability) are supported. Errors
-    are deliberately propagated so the existing country/cache/fallback policies
-    stay with model_sources. This transport does not load models or log URLs.
+    GET supports a bounded byte range as well as the country probe. HEAD is for
+    reachability. Errors stay with the caller; URLs are never logged here.
     """
     _validate_probe_url(url)
     if method not in {"GET", "HEAD"}:
         raise ValueError("Unsupported model-source probe method")
     headers = {"User-Agent": "AngeVoice/model-source-probe"} if method == "HEAD" else {}
+    if sample_bytes:
+        if method != "GET" or not 1 <= sample_bytes <= 256 * 1024:
+            raise ValueError("Invalid model-source sample size")
+        headers["Range"] = f"bytes=0-{sample_bytes - 1}"
+        headers["Accept-Encoding"] = "identity"
     request = Request(url, method=method, headers=headers)
     try:
         return build_opener(_HttpProbeRedirectHandler()).open(request, timeout=timeout)

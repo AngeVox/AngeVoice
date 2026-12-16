@@ -347,41 +347,6 @@ class TestConfigStreamFields:
         assert config.stream_format == "wav"
 
 
-class TestSynthesizeStreamLogic:
-    """synthesize_stream 逻辑测试（不需要模型）"""
-
-    def test_engine_not_loaded_yields_error(self):
-        from kokoro_tts.engine import TTSEngine
-        from kokoro_tts.config import TTSConfig
-
-        engine = TTSEngine(TTSConfig())
-        results = list(engine.synthesize_stream("你好"))
-        assert len(results) == 1
-        assert results[0]["type"] == "error"
-        assert "未加载" in results[0]["message"]
-
-    def test_empty_text_yields_error(self):
-        from kokoro_tts.engine import TTSEngine
-        from kokoro_tts.config import TTSConfig
-
-        engine = TTSEngine(TTSConfig())
-        results = list(engine.synthesize_stream(""))
-        assert len(results) == 1
-        assert results[0]["type"] == "error"
-
-    def test_text_too_long_yields_error(self):
-        from kokoro_tts.engine import TTSEngine
-        from kokoro_tts.config import TTSConfig
-
-        config = TTSConfig(max_text_length=10)
-        engine = TTSEngine(config)
-        engine._loaded = True  # 需要标记已加载才能走到长度检查
-        results = list(engine.synthesize_stream("这是一段超过十个字符的文本"))
-        assert len(results) == 1
-        assert results[0]["type"] == "error"
-        assert "过长" in results[0]["message"]
-
-
 @pytest.mark.asyncio
 async def test_v1_admin_cache_clear_alias_requires_admin_auth(mock_engine, tmp_path):
     """The legacy /v1/admin alias must not be callable with normal API credentials."""

@@ -217,6 +217,58 @@ def test_default_restore_alias_and_private_catalog_contracts() -> None:
     assert aliases["globalCatalogType"] == "undefined"
 
 
+def test_regional_english_respects_saved_language_and_blocked_storage() -> None:
+    snapshot = """console.log(JSON.stringify({
+        lang: document.documentElement.lang,
+        stored: storage.get('angevoice.locale.v1')
+    }));"""
+    assert _runtime_result(language="en-GB", actions=snapshot) == {"lang": "en", "stored": "en"}
+    assert _runtime_result(language="en-GB", saved="zh-CN", actions=snapshot) == {"lang": "zh-CN", "stored": "zh-CN"}
+    blocked = _runtime_result(
+        language="EN-au",
+        ready_state="loading",
+        actions="""
+          Object.defineProperty(globalThis, 'localStorage', { get() { throw Error('blocked'); } });
+          document.fire('DOMContentLoaded');
+          const initial = runtime.getCurrentLocale();
+          runtime.applyLocale('zh-CN');
+          console.log(JSON.stringify({ initial, switched: runtime.getCurrentLocale(), writes: storageWrites.length }));
+        """,
+    )
+    assert blocked == {"initial": "en", "switched": "zh-CN", "writes": 0}
+
+
+def test_voice_name_is_literal_text_not_a_replacement_or_nested_slot() -> None:
+    result = _runtime_result(
+        actions="""
+          const params = { name: 'A$& $$ {state} <b>', state: 'unexpected' };
+          const translate = locale => runtime.translate('profile.shared_selected', params, locale);
+          console.log(JSON.stringify({ en: translate('en'), zh: translate('zh-CN') }));
+        """,
+    )
+    assert result == {"en": "Selected: A$& $$ {state} <b>", "zh": "已选用：A$& $$ {state} <b>"}
+
+
+def test_cpu_limit_units_and_zero_keep_the_external_quota_in_both_languages() -> None:
+    limits = ADMIN.parent / "admin" / "resource-limits.js"
+    result = _runtime_result(
+        actions=f"""
+          const {{cpuLimitSummary}} = await import({json.dumps(limits.as_uri())});
+          const facts = {{ percent: 80, mode: 'hard', effective_cpus: 1, quota_cpus: 1, target_cpus: 0.8 }};
+          function status(locale) {{
+            const t = (key, args) => runtime.translate(key, args, locale);
+            const limited = cpuLimitSummary(facts, t);
+            const disabled = cpuLimitSummary({{...facts, mode: 'disabled', percent: 0, target_cpus: 0}}, t);
+            const value = (summary, key) => Object.fromEntries(summary.rows)[t(key)];
+            return [value(limited, 'resources.budget'), value(disabled, 'resources.active'), value(disabled, 'resources.quota')];
+          }}
+          console.log(JSON.stringify({{en: status('en'), zh: status('zh-CN')}}));
+        """,
+    )
+    assert result["en"] == ["0.8 CPU cores", "No app limit", "1 CPU core"]
+    assert result["zh"] == ["0.8 核", "应用不限制", "1 核"]
+
+
 def test_translate_and_apply_locale_contracts() -> None:
     result = _runtime_result(
         actions="""
@@ -350,9 +402,8 @@ def test_catalogs_are_frozen_side_effect_free_native_esm_modules() -> None:
     payload = json.loads(completed.stdout)
     assert payload["exportsOnlyMessages"] is True
     assert payload["allFrozen"] is True
-    assert payload["zhDomainCounts"][:3] == [15, 192, 375]
-    assert payload["enDomainCounts"][:3] == [15, 192, 375]
-    assert payload["zhDomainCounts"][3] == payload["enDomainCounts"][3]
+    assert payload["zhDomainCounts"] == payload["enDomainCounts"]
+    assert all(payload["zhDomainCounts"])
     assert payload["zhCount"] == payload["enCount"] == sum(payload["zhDomainCounts"])
     assert payload["sameKeys"] is True
 
@@ -418,7 +469,7 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
         "studio.error.invalid_pinyin_tag": "请检查拼音标记。每对尖括号内写一个带声调数字的音节，例如 chang2。",
         "studio.error.generation_failed": "暂时没能生成语音。请重试，或请管理员查看诊断。",
         "studio.error.session_expired": "访问会话已失效，请在设置中重新输入 API Key。",
-        "studio.error.websocket_failed": "WebSocket 连接失败",
+        "studio.error.websocket_failed": "流式连接失败。请检查网络，或关闭「边生成边播放」后重试。",
         "studio.error.reference_audio_read_failed": "参考音频读取失败",
         "studio.error.stream_synthesis_failed": "流式合成失败",
         "studio.error.stream_playback_failed": "流式播放处理失败，已停止本次合成",
@@ -440,7 +491,7 @@ def test_studio_error_catalog_is_exact_bilingual_and_placeholder_compatible() ->
         "studio.error.invalid_pinyin_tag": "Check the pinyin tag. Put one syllable and its tone number, such as chang2, in each pair of angle brackets.",
         "studio.error.generation_failed": "Speech could not be generated. Try again or ask the administrator to check diagnostics.",
         "studio.error.session_expired": "The access session has expired. Enter the API key again in Settings.",
-        "studio.error.websocket_failed": "WebSocket connection failed",
+        "studio.error.websocket_failed": "Streaming connection failed. Check your connection or turn off streaming and try again.",
         "studio.error.reference_audio_read_failed": "Could not read the reference audio",
         "studio.error.stream_synthesis_failed": "Streaming synthesis failed",
         "studio.error.stream_playback_failed": "Streaming playback failed and this synthesis was stopped",
@@ -543,7 +594,8 @@ def test_admin_removes_lite_map_and_rerenders_safe_locale_dependent_regions() ->
     assert "escapeHtml(t(tab.labelKey))" in source
     copy_source = source[source.index("function currentAdminPresentationCopy") : source.index("const $ =")]
     passive_keys = re.findall(r"t\('presentation\.([a-z0-9_]+)'", copy_source)
-    assert len(passive_keys) == len(set(passive_keys)) == 79
+    assert len(passive_keys) == len(set(passive_keys))
+    assert {"asset_missing_spec", "asset_setup_spec", "mode_voice_clone", "mode_music_generation"} <= set(passive_keys)
     assert {
         "load": "action.load",
         "switch": "action.switch",

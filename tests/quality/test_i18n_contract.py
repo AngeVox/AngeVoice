@@ -65,6 +65,8 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.moss_stream_prebuffer_seconds.label
     config.field.moss_stream_prebuffer_seconds.help
     config.field.moss_stream_queue_max_items.label
+    config.field.cpu_limit_percent.label
+    config.field.cpu_limit_percent.help
     config.field.max_concurrent_requests.label
     config.field.request_timeout_seconds.label
     config.field.model_idle_timeout_seconds.label
@@ -249,6 +251,11 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                 {
                     "studio.auth.required_admin",
                     "studio.auth.required_file",
+                    "engine.parameter.required",
+                    "error.zipvoice_assets_offline",
+                    "ming.background_required",
+                    "ming.reference_required",
+                    "ming.too_long",
                     "studio.compose.text_required",
                     "studio.error.browser_origin_forbidden",
                     "studio.error.session_remove_failed",
@@ -275,6 +282,10 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "studio.session.removed",
                     "studio.session.saved",
                     "studio.session.token_required",
+                    "playback.manual",
+                    "studio.record.waiting",
+                    "studio.synthesis.waking",
+                    "studio.synthesis.incomplete",
                     "studio.record.active",
                     "studio.record.cancelled",
                     "studio.record.complete",
@@ -308,8 +319,10 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "profile.delete_failed",
                     "profile.delete_missing",
                     "profile.deleted",
+                    "profile.id_hint",
                     "profile.name_required",
                     "profile.name_updated",
+                    "profile.save_conflict",
                     "profile.save_failed",
                     "profile.save_requirements",
                     "profile.saved",
@@ -326,6 +339,7 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
             keys=frozenset(
                 {
                     "subnav.config.runtime",
+                    "subnav.config.resources",
                     "subnav.config.quality",
                     "nav.config.text",
                     "config.group.service.label",
@@ -1050,12 +1064,12 @@ def scan_admin_catalog_references(root: Path = PACKAGE_ROOT) -> I18nScanReport:
 
 
 def test_zh_and_en_catalogs_have_identical_keys_and_placeholders() -> None:
-    expected_counts = {"common": 15, "studio": 192, "admin": 375}
-    for domain, expected in expected_counts.items():
+    domain_sizes = []
+    for domain in ("common", "studio", "admin"):
         zh_domain = _domain_catalog(domain, "zh-cn")
         en_domain = _domain_catalog(domain, "en")
-        assert len(zh_domain) == len(en_domain) == expected
-        assert set(zh_domain) == set(en_domain)
+        assert zh_domain and set(zh_domain) == set(en_domain)
+        domain_sizes.append(len(zh_domain))
         for key in zh_domain:
             assert PLACEHOLDER.findall(zh_domain[key]) == PLACEHOLDER.findall(en_domain[key]), key
             assert not re.search(r"</?[A-Za-z][^>]*>", zh_domain[key]), key
@@ -1069,7 +1083,7 @@ def test_zh_and_en_catalogs_have_identical_keys_and_placeholders() -> None:
 
     zh = _catalog("zh-cn")
     en = _catalog("en")
-    assert len(zh) == len(en) == sum(expected_counts.values()) + len(docs_zh)
+    assert len(zh) == len(en) == sum(domain_sizes) + len(docs_zh)
     assert set(zh) == set(en)
     for key in zh:
         assert PLACEHOLDER.findall(zh[key]) == PLACEHOLDER.findall(en[key]), key
@@ -1114,13 +1128,14 @@ def test_admin_catalog_keys_are_all_referenced_by_admin_production_sources() -> 
         if key.startswith(("config.field.", "config.group.", "config.profile."))
     }
     assert metadata_keys == text_config_metadata_keys | REMAINING_ADMIN_METADATA_KEYS
-    assert len(REMAINING_ADMIN_METADATA_KEYS) == 147
+    assert len(REMAINING_ADMIN_METADATA_KEYS) == 149
     assert text_config_metadata_keys <= report.referenced
     assert REMAINING_ADMIN_METADATA_KEYS <= report.referenced
     assert not report.errors, "\n".join(report.errors)
-    assert len(admin_keys) == 375
     assert admin_keys <= report.referenced
-    assert report.referenced - admin_keys == {"top.api", "top.language", "language.zh", "language.en"}
+    assert report.referenced - admin_keys == {
+        "top.api", "top.language", "language.zh", "language.en", "error.zipvoice_assets_offline",
+    }
 
 
 def test_pages_load_the_explicit_runtime_before_consumers_without_catalog_tags() -> None:

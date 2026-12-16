@@ -96,7 +96,7 @@ class ZipVoiceTorchCudaRuntime:
         feature_extractor = VocosFbank()
         return model, vocoder, tokenizer, feature_extractor, generate_sentence, torch, sample_rate, device
 
-    def synthesize(self, *, text: str, prompt_audio_path: str, prompt_text: str, speed: float = 1.0, num_steps: int | None = None, remove_long_sil: bool | None = None) -> bytes:
+    def synthesize(self, *, text: str, prompt_audio_path: str, prompt_text: str, speed: float = 1.0, num_steps: int | None = None, remove_long_sil: bool | None = None, generation=None) -> bytes:
         self.load()
         prompt_text, steps, remove_sil = prepare_reference(
             self.cfg, prompt_audio_path=prompt_audio_path, prompt_text=prompt_text,
@@ -116,7 +116,7 @@ class ZipVoiceTorchCudaRuntime:
                     feature_extractor=self.feature_extractor,
                     device=self.device,
                     num_step=steps,
-                    **generation_settings(self.cfg, speed=speed),
+                    **generation_settings(self.cfg, speed=speed, generation=generation),
                     sampling_rate=self.sample_rate,
                     max_duration=float(getattr(self.cfg, "zipvoice_cuda_max_duration", 36.0)),
                     remove_long_sil=remove_sil,

@@ -4,9 +4,11 @@
 
 如果还没安装，先按 [AngeVoice 安装指南](../README.md#安装与启动)完成安装。从电脑打开实际的 NAS 地址和端口，先在工作台生成一段 Kokoro 语音。
 
-在「管理后台 → 访问与安全 → 登录与密钥」获取访问密钥。Docker 默认会生成密钥。小智连接同一台 Docker 宿主机上的 AngeVoice 可用 `host.docker.internal`。两者在不同机器时，填写 AngeVoice 那台 NAS 的局域网地址。把下面示例的地址和端口换成实际值，CPU、GPU 和旧显卡兼容模式的默认端口分别是 8100、8101 和 8102。
+在「管理后台 → 访问与安全 → 登录与密钥」获取访问密钥。Docker 默认会生成密钥。小智连接同一台 Docker 宿主机上的 AngeVoice 可用 `host.docker.internal`。两者在不同机器时，填写 AngeVoice 那台 NAS 的局域网地址。把下面示例的地址和端口换成实际值，Docker 的 CPU、GPU 和旧显卡兼容模式默认端口分别为 8100、8101 和 8102；飞牛应用默认使用 8101。
 
 ## 2. 安装适配器
+
+小智安装脚本提供 Kokoro、MOSS 和 ZipVoice 选项。第一次建议用 Kokoro。CosyVoice 3 和 Ming-Omni 请在 AngeVoice 工作台或通过 [API](../docs/API_REFERENCE.md) 使用。
 
 在小智的 Compose 文件所在目录执行。按提示输入 AngeVoice 的访问密钥。服务未启用密钥时直接回车。
 

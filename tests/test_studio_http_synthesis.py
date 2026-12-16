@@ -23,7 +23,7 @@ def _node(script: str) -> dict[str, object]:
     return json.loads(completed.stdout)
 
 
-NODE_FIXTURE = """
+NODE_FIXTURE = "import { encodeRecordedWav } from " + json.dumps(MODULE.with_name("recording.js").as_uri()) + ";\n" + """
 class FakeFormData {
   constructor() { this.items = []; }
   append(key, value, filename) {
@@ -38,7 +38,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 function response(bytes, { status = 200, requestId = '' } = {}) {
-  return new Response(new Blob([new Uint8Array(bytes)]), {
+  return new Response(encodeRecordedWav([new Float32Array(bytes)], 24000), {
     status,
     headers: requestId ? { 'X-Request-ID': requestId } : {},
   });
@@ -118,14 +118,14 @@ def test_http_controller_preserves_request_snapshot_payload_and_handoff_contract
             ["prompt_audio", "file:reference.wav", "reference.wav"],
             ["prompt_text", "spoken reference", None],
         ],
-        "outcome": {"status": "completed", "requestId": "server-1", "blobSize": 3},
+        "outcome": {"status": "completed", "requestId": "server-1", "blobSize": 50},
         "busy": [True, False],
         "progress": [
             {"key": "studio.synthesis.http.generating_conditioned", "params": None},
             {"key": "studio.synthesis.http.completed", "params": None},
         ],
         "ids": ["client-1", "server-1"],
-        "blobs": [[3, {"autoplay": True, "requestId": "server-1"}]],
+        "blobs": [[50, {"autoplay": True, "requestId": "server-1"}]],
         "refreshes": 1,
         "active": False,
         "requestId": "",
@@ -552,3 +552,23 @@ def test_error_copy_debt_ratchet_is_empty_after_descriptor_migration() -> None:
         "合成失败，请检查输入内容后重试",
     ):
         assert legacy not in app
+
+
+def test_success_status_is_not_enough_for_a_complete_studio_wav():
+    result = _node(
+        f"""
+        import {{ createHttpSynthesisController }} from {json.dumps(MODULE.as_uri())};
+        {NODE_FIXTURE}
+        const valid = encodeRecordedWav([new Float32Array(8)], 24000);
+        const queue = [Response.json({{ok: true}}), new Response(valid.slice(0, 46)),
+          new Response(valid, {{ status: 206 }}), new Response(''), new Response(valid)];
+        const published = [], statuses = [];
+        const controller = createHttpSynthesisController({{
+          request: async () => queue.shift(), readError: async () => '', cancelRequest() {{}},
+          createRequestId: () => 'id', callbacks: {{onBlob: blob => published.push(blob.size)}},
+        }});
+        while (queue.length) statuses.push((await controller.start(snapshot())).status);
+        console.log(JSON.stringify({{statuses, published}}));
+        """
+    )
+    assert result == {"statuses": ["error", "error", "error", "error", "completed"], "published": [60]}

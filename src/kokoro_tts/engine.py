@@ -18,6 +18,7 @@ from typing import Optional
 
 from .audio import encode_audio_segment, normalize_audio_array, write_wav_bytes
 from .config import TTSConfig, load_config
+from .resources.cpu_budget import inference_threads
 from .text.kokoro_pinyin import synthesize_annotated_text
 from .text.legacy import normalize_text_for_tts
 from .text.polyphone import apply_contextual_readings
@@ -146,6 +147,8 @@ class TTSEngine:
             "backend": "kokoro",
             "loaded": self.is_loaded,
             "device": self.device,
+            "actual_provider": self._device if self.is_loaded else None,
+            "fallback": bool(self.is_loaded and self.config.device == "cuda" and self._device == "cpu"),
             "sample_rate": self.sample_rate,
             "channels": self.channels,
             "voices": self.get_voices(),
@@ -294,7 +297,7 @@ class TTSEngine:
 
         if device == "cpu":
             try:
-                torch.set_num_threads(min(8, (os.cpu_count() or 4)))
+                torch.set_num_threads(inference_threads(self.config, min(8, os.cpu_count() or 4)))
             except Exception:
                 pass
 
@@ -439,14 +442,23 @@ class TTSEngine:
             try:
                 with self._runtime_lock:
                     wav_seg = self._synthesize_segment(self._zh_pipeline, segment, voice, speed_fn)
-                if wav_seg is not None:
-                    all_wavs.append(self._postprocess_segment(wav_seg))
-            except Exception as e:
-                logger.warning("段落 %d 合成失败: %s", i + 1, e)
+                all_wavs.append(self._checked_segment(wav_seg))
+            except ZeroDivisionError:
+                raise
+            except Exception as exc:
+                raise RuntimeError(f"Kokoro 第 {i + 1}/{len(segments)} 段合成失败，已丢弃部分音频") from exc
 
         if not all_wavs:
             raise RuntimeError("所有段落合成均失败，无有效音频数据")
         return np.concatenate(all_wavs)
+
+    def _checked_segment(self, samples):
+        if samples is None or not len(samples):
+            raise RuntimeError("该段未生成音频")
+        result = self._postprocess_segment(samples)
+        if result is None or not len(result):
+            raise RuntimeError("该段处理后没有音频")
+        return result
 
     def _synthesize_segment(self, pipeline, segment: str, voice: str, speed_fn):
         import numpy as np
@@ -467,11 +479,12 @@ class TTSEngine:
             for result in results:
                 audio = result.audio
                 if audio is None:
-                    continue
+                    return None
                 if torch is not None and isinstance(audio, torch.Tensor):
                     audio = audio.detach().cpu().numpy()
-                if isinstance(audio, np.ndarray):
-                    waves.append(audio.astype(np.float32, copy=False).reshape(-1))
+                if not isinstance(audio, np.ndarray) or not audio.size:
+                    raise RuntimeError("段内音频格式无效或为空")
+                waves.append(audio.astype(np.float32, copy=False).reshape(-1))
         except Exception as exc:
             message = str(exc)
             if "WeightsUnpickler" in message or "Unsupported operand 118" in message:
@@ -539,29 +552,29 @@ class TTSEngine:
             try:
                 with self._runtime_lock:
                     wav_seg = self._synthesize_segment(self._zh_pipeline, segment, voice, speed_fn)
-                if wav_seg is not None:
-                    wav_seg = self._postprocess_segment(wav_seg)
-                    cancelled = False
-                    for stream_seg in self._split_stream_audio(wav_seg):
-                        if cancel_check is not None and bool(cancel_check()):
-                            cancelled = True
-                            break
-                        audio_bytes = self._encode_segment(stream_seg, fmt)
-                        yield {
-                            "type": "audio",
-                            "index": audio_index,
-                            "segment_index": i,
-                            "data": base64.b64encode(audio_bytes).decode("ascii"),
-                            "format": fmt,
-                            "sample_rate": self.config.sample_rate,
-                            "channels": 1,
-                        }
-                        audio_index += 1
-                    if cancelled:
+                wav_seg = self._checked_segment(wav_seg)
+                cancelled = False
+                for stream_seg in self._split_stream_audio(wav_seg):
+                    if cancel_check is not None and bool(cancel_check()):
+                        cancelled = True
                         break
+                    audio_bytes = self._encode_segment(stream_seg, fmt)
+                    yield {
+                        "type": "audio",
+                        "index": audio_index,
+                        "segment_index": i,
+                        "data": base64.b64encode(audio_bytes).decode("ascii"),
+                        "format": fmt,
+                        "sample_rate": self.config.sample_rate,
+                        "channels": 1,
+                    }
+                    audio_index += 1
+                if cancelled:
+                    break
             except Exception as e:
                 logger.warning("段落 %d 合成失败: %s", i + 1, e)
-                yield {"type": "segment_error", "index": i, "message": str(e)}
+                yield {"type": "segment_error", "index": i, "message": f"第 {i + 1} 段合成失败，已停止生成"}
+                return
 
         yield {"type": "done", "total_segments": len(segments), "total_audio_chunks": audio_index}
 

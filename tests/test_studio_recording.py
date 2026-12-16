@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import subprocess
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src" / "kokoro_tts"
@@ -155,7 +157,8 @@ def test_recording_controller_owns_start_stop_file_transfer_and_cleanup() -> Non
     ]
 
 
-def test_recording_controller_auto_stops_at_limit_once_and_releases_resources() -> None:
+@pytest.mark.parametrize(("limit", "expected"), [(15, "14.9"), (8, "8.0"), (6.5, "6.5")])
+def test_recording_controller_auto_stops_at_limit_once_and_releases_resources(limit, expected) -> None:
     result = _node(
         f"""
         import {{ createReferenceRecorderController }} from {json.dumps(MODULE.as_uri())};
@@ -182,6 +185,7 @@ def test_recording_controller_auto_stops_at_limit_once_and_releases_resources() 
           }},
           callbacks: {{
             supportsVoiceClone: () => true,
+            maxSeconds: () => {limit},
             onStatus: (copy, active) => events.push(['status', copy, active]),
             onProgress: (copy, error, options) => events.push(['progress', copy, error, options]),
             onFile: file => events.push(['file', file.name]),
@@ -214,7 +218,7 @@ def test_recording_controller_auto_stops_at_limit_once_and_releases_resources() 
     ]
     assert result["finalStatus"] == [
         "status",
-        {"key": "studio.record.complete_at_limit", "params": {"seconds": "14.9"}},
+        {"key": "studio.record.complete_at_limit", "params": {"seconds": expected}},
         False,
     ]
     assert result["closes"] == 1
@@ -336,7 +340,7 @@ def test_recording_controller_coalesces_pending_starts_and_owns_one_session() ->
             "getUserMediaCalls": 1,
             "contexts": 0,
             "startDisabled": True,
-            "stopDisabled": True,
+            "stopDisabled": False,  # pending permission can be cancelled
         },
         "started": [True, True],
         "activeAfterStart": True,
@@ -439,8 +443,10 @@ def test_recording_controller_reports_environment_failures_and_cleans_partial_st
     assert result["trackStops"] == 1
     assert result["events"] == [
         ["progress", "studio.record.insecure_context"],
+        ["status", "studio.record.waiting"],
         ["progress", "studio.record.device_failed"],
         ["status", "studio.record.microphone_unavailable"],
+        ["status", "studio.record.waiting"],
         ["progress", "studio.record.permission_denied"],
         ["status", "studio.record.microphone_unavailable"],
     ]
@@ -463,3 +469,54 @@ def test_recording_module_is_importable_without_dom_and_app_only_coordinates_it(
     assert "function startReferenceRecording" not in app
     assert "function stopReferenceRecording" not in app
     assert "state.referenceRecorder" not in app
+
+
+def test_discard_isolates_late_permission_and_delayed_close_from_the_next_recording():
+    result = _node(
+        f"""
+        import {{ createReferenceRecorderController }} from {json.dumps(MODULE.as_uri())};
+        const requests = [], files = [], stops = [], statuses = [];
+        let finishClose, processor, contexts = 0;
+        const node = () => ({{ connect() {{}}, disconnect() {{}} }});
+        class Context {{
+          constructor() {{ contexts++; this.sampleRate = 10; this.destination = {{}}; }}
+          createMediaStreamSource() {{ return node(); }}
+          createScriptProcessor() {{ return processor = node(); }}
+          createGain() {{ return {{ ...node(), gain: {{}} }}; }}
+          close() {{ return new Promise(resolve => {{ finishClose = resolve; }}); }}
+        }}
+        const recorder = createReferenceRecorderController({{
+          environment: {{
+            isSecureContext: () => true, AudioContext: Context,
+            getUserMedia: () => new Promise((resolve, reject) => requests.push({{resolve, reject}})),
+          }},
+          callbacks: {{
+            supportsVoiceClone: () => true, onFile: f => files.push(f),
+            onStatus: copy => statuses.push(copy.key),
+          }},
+        }});
+        const grant = n => requests[n].resolve({{getTracks: () => [{{stop: () => stops.push(n)}}]}});
+        const old = recorder.start();
+        await recorder.discard();
+        const denied = recorder.start();
+        await recorder.stop();
+        const fresh = recorder.start();
+        grant(2);
+        await fresh;
+        grant(0);
+        requests[1].reject(new Error());
+        const late = await Promise.all([old, denied]);
+        const active = recorder.active;
+        const lastStatus = statuses.at(-1);
+        processor.onaudioprocess({{inputBuffer: {{getChannelData: () => new Float32Array(10)}}}});
+        const saving = recorder.stop();
+        await recorder.discard();
+        finishClose();
+        await saving;
+        console.log(JSON.stringify({{contexts, stops, late, active, lastStatus, files, final: recorder.active}}));
+        """
+    )
+    assert result == {
+        "contexts": 1, "stops": [0, 2], "late": [False, False], "active": True,
+        "lastStatus": "studio.record.active", "files": [], "final": False,
+    }

@@ -11,6 +11,8 @@ from ..config import TTSConfig
 from ..config_ids import MOSS_CPU_MODEL_IDS, MOSS_CUDA_MODEL_IDS, MOSS_GENERIC_MODEL_IDS
 from .base import EngineCapabilities, EngineSpec, ModelResolution
 from .capabilities import capabilities_for
+from .cosyvoice3_assets import CosyVoice3Settings, readiness_issue as cosyvoice3_readiness_issue
+from .ming_omni_assets import MingOmniSettings
 from .parameters import EngineParameterSchema
 from .provider_policy import ProviderPolicy
 
@@ -22,13 +24,24 @@ _KOKORO_ALIASES = {"kokoro", "kokoro-zh", "kokoro-v1.1", "kokoro-v1_1-zh", "tts-
 class EngineRegistry:
     """Resolve public model IDs independently from implementation providers."""
 
-    public_model_ids = ("kokoro", "moss", "zipvoice")
+    public_model_ids = ("kokoro", "moss", "zipvoice", "cosyvoice3")
 
-    def __init__(self):
-        self.parameter_schema = EngineParameterSchema()
+    def __init__(
+        self, *, enable_cosyvoice3: bool = False, enable_ming_omni: bool = False, profile: str = "source",
+        parameter_config: TTSConfig | None = None,
+    ):
+        self.cosyvoice3_settings = (
+            CosyVoice3Settings.from_env(profile=profile)
+            if enable_cosyvoice3 else CosyVoice3Settings(profile=profile)
+        )
+        self.ming_omni_settings = MingOmniSettings.from_env() if enable_ming_omni else None
+        if enable_ming_omni:
+            self.public_model_ids += ("ming-omni",)
+        self.parameter_schema = EngineParameterSchema(parameter_config)
         self.provider_policy = ProviderPolicy(self.resolve)
 
-    def resolve(self, model_id: str | None, *, default_id: str = "kokoro") -> ModelResolution:
+    @staticmethod
+    def resolve(model_id: str | None, *, default_id: str = "kokoro") -> ModelResolution:
         raw = str(model_id or default_id or "kokoro").strip().lower()
         if raw in {"", "default", "current"}:
             raw = str(default_id or "kokoro").strip().lower()
@@ -49,6 +62,26 @@ class EngineRegistry:
 
     def parameter_schema_for(self, model_id: str) -> list[dict]:
         return self.parameter_schema.schema_for(model_id)
+
+    def native_settings_for(self, model_id: str) -> CosyVoice3Settings | MingOmniSettings | None:
+        if model_id == "ming-omni":
+            return self.ming_omni_settings
+        if model_id == "cosyvoice3":
+            return self.cosyvoice3_settings
+        return None
+
+    def native_asset_status(self, model_id: str) -> dict | None:
+        settings = self.native_settings_for(model_id)
+        if settings is None:
+            return None
+        issue = settings.issue() if isinstance(settings, MingOmniSettings) else cosyvoice3_readiness_issue(settings)
+        return {
+            "engine": model_id,
+            "provider": settings.provider,
+            "ready": issue is None,
+            "reason": issue,
+            "repair_supported": False,
+        }
 
     def list_specs(self, cfg: TTSConfig) -> list[EngineSpec]:
         specs: list[EngineSpec] = []
@@ -76,6 +109,18 @@ class EngineRegistry:
                 specs.append(EngineSpec("zipvoice", "ZipVoice", backend, zipvoice_provider, experimental=False))
                 seen.add(model_id)
                 continue
+            if model_id == "cosyvoice3":
+                provider = self.cosyvoice3_settings.provider
+                specs.append(EngineSpec(
+                    model_id, "CosyVoice 3", "audio.cpp", provider,
+                    experimental=True, process_isolated=True,
+                ))
+                seen.add(model_id)
+                continue
+            if model_id == "ming-omni" and self.ming_omni_settings is not None:
+                specs.append(EngineSpec(model_id, "Ming-Omni-TTS 0.5B", "audio.cpp", self.ming_omni_settings.provider, experimental=True, process_isolated=True))
+                seen.add(model_id)
+                continue
             logger.warning("忽略未知 AngeVoice 模型 ID：%s", configured_id)
         if not specs:
             specs.append(EngineSpec("kokoro", "Kokoro v1.1 Chinese", "kokoro", cfg.device))
@@ -100,6 +145,14 @@ class EngineRegistry:
 
             provider = provider_hint or self.provider_policy.requested_provider("zipvoice", cfg, cfg.enabled_models)
             return ZipVoiceEngine(cfg, profile_store=voice_profile_store, requested_provider=provider)
+        if model_id == "cosyvoice3":
+            from .adapters.cosyvoice3 import CosyVoice3Adapter
+
+            return CosyVoice3Adapter(cfg, self.cosyvoice3_settings)
+        if model_id == "ming-omni" and self.ming_omni_settings is not None:
+            from .adapters.ming_omni import MingOmniAdapter
+
+            return MingOmniAdapter(cfg, self.ming_omni_settings)
         raise HTTPException(status_code=404, detail=f"Unknown model: {model_id}")
 
     @staticmethod

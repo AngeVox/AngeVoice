@@ -97,10 +97,29 @@ def _runtime_comparisons(model_dir: Path) -> list[dict[str, Any]]:
 
 def test_schema_payload_matches_checked_in_81_field_snapshot(tmp_path) -> None:
     current = _runtime_schema(tmp_path / "model")
+    cpu = current["fields"].pop(SNAPSHOT["field_order"].index("max_concurrent_requests"))
+    assert cpu["key"] == "cpu_limit_percent" and cpu["env"] == "ANGEVOICE_CPU_LIMIT_PERCENT"
+    assert cpu["group"] == "service" and cpu["type"] == "int"
+    assert cpu["strict_integer"] and cpu["restart"] and not cpu["rebuild_moss"]
+    assert (cpu["min"], cpu["max"], cpu["step"], cpu["default"]) == (0, 100, 1, 0)
     assert current["fields"][-1]["key"] == "browser_allowed_origins"
     assert current["fields"][-1]["env"] == "KOKORO_BROWSER_ALLOWED_ORIGINS"
     assert current["fields"][-1]["restart"] is False
-    current["fields"] = current["fields"][:-1]
+    native = current["fields"][-5:-1]
+    assert [(f["group"], f["key"], f["max"]) for f in native] == [
+        ("cosyvoice3", "cosyvoice3_prompt_audio_max_seconds", 15.0),
+        ("ming-omni", "ming_omni_prompt_audio_max_seconds", 8.0),
+        ("cosyvoice3", "cosyvoice3_seed", 2147483647),
+        ("ming-omni", "ming_omni_seed", 2147483647),
+    ]
+    assert all(field["advanced"] and field["strict_integer"] for field in native[2:])
+    current["fields"] = current["fields"][:-5]
+    optional = current["groups"][3:5]
+    assert [g["key"] for g in optional] == ["cosyvoice3", "ming-omni"]
+    del current["groups"][3:5]
+    preload = next(f for f in current["fields"] if f["key"] == "startup_preload_model")
+    assert preload["choices"][-2:] == [{"value": g["key"], "label": g["label"]} for g in optional]
+    del preload["choices"][-2:]
     expected_fields = [field.copy() for field in SNAPSHOT["schema"]["fields"]]
     prompt_limit_index = SNAPSHOT["field_order"].index("zipvoice_prompt_audio_max_seconds")
     expected_fields[prompt_limit_index]["help"] = (
@@ -153,9 +172,13 @@ def test_known_default_and_range_divergences_are_frozen_not_repaired(
     tmp_path,
 ) -> None:
     current = _runtime_comparisons(tmp_path / "model")
+    cpu = current.pop(SNAPSHOT["field_order"].index("max_concurrent_requests"))
+    assert cpu["key"] == cpu["runtime_config_key"] == "cpu_limit_percent"
+    assert cpu["default_equal"] and cpu["range_equal"]
     assert current[-1]["key"] == "browser_allowed_origins"
     assert current[-1]["config_default"] == current[-1]["admin_default"] == ""
-    assert current[:-1] == SNAPSHOT["comparisons"]
+    assert current[:-5] == SNAPSHOT["comparisons"]
+    assert all(item["default_equal"] and item["range_equal"] for item in current[-5:-1])
     default_divergences = [
         item for item in current if item["default_equal"] is False
     ]

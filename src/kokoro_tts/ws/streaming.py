@@ -23,6 +23,8 @@ logger = logging.getLogger("kokoro_tts.routes.ws")
 class StreamingLoopMixin:
     """Producer thread, control listener and outbound send loop."""
 
+    _first_audio_deadline: float | None = None
+
     async def _control_listener(self) -> None:
         while not self.cancel_event.is_set():
             try:
@@ -191,20 +193,32 @@ class StreamingLoopMixin:
             logger.info("WebSocket 客户端在等待音频时断开连接", extra={"request_id": self.request_id})
             return False
 
+    def _first_audio_budget(self) -> float:
+        return max(self._stream_idle_timeout(), float(self.cfg.request_timeout_seconds))
+
+    async def _next_frame(self, deadline: float):
+        # A cancelled session already has a terminal notice queued; don't
+        # replace it with a timeout if cancellation raced the admission limit.
+        remaining = deadline - time.monotonic()
+        poll = 1.0 if self.cancelled_by_client else min(1.0, remaining)
+        chunk = await asyncio.wait_for(self.queue.get(), timeout=poll)
+        kind = chunk.get("type") if isinstance(chunk, dict) else None
+        if kind in {"started", "progress", "audio"} and time.monotonic() >= deadline:
+            raise asyncio.TimeoutError
+        return kind, chunk
+
     async def _send_loop(self, *, binary: bool) -> None:
         idle_timeout = self._stream_idle_timeout()
-        wait_timeout = max(idle_timeout, float(getattr(self.cfg, "request_timeout_seconds", 300.0) or 300.0))
-        last_model_event = time.monotonic()
+        wait_timeout = self._first_audio_budget()
+        deadline = self._first_audio_deadline or time.monotonic() + wait_timeout
         last_notice = 0.0
-        poll_interval = 1.0
         notice_interval = 2.0
         while True:
             try:
-                chunk = await asyncio.wait_for(self.queue.get(), timeout=poll_interval)
+                kind, chunk = await self._next_frame(deadline)
             except asyncio.TimeoutError:
                 now = time.monotonic()
-                idle_for = now - last_model_event
-                if idle_for >= wait_timeout:
+                if now >= deadline:
                     message = f"流式合成等待音频超时（{wait_timeout:.0f}s）"
                     self._record_stream_error(message)
                     with suppress(Exception):
@@ -212,11 +226,14 @@ class StreamingLoopMixin:
                     break
                 if now - last_notice >= notice_interval:
                     last_notice = now
-                    if not await self._send_waiting_notice(elapsed=idle_for):
+                    if not await self._send_waiting_notice(elapsed=now - (deadline - wait_timeout)):
                         break
                 continue
-            last_model_event = time.monotonic()
-            wait_timeout = idle_timeout
+            # Segmented engines announce metadata before rendering their
+            # first PCM. Only audio starts (or refreshes) the idle window.
+            if kind == "audio":
+                wait_timeout = idle_timeout
+                deadline = time.monotonic() + idle_timeout
             if chunk is self.done_marker:
                 if (
                     not self.saw_stream_terminal
@@ -239,7 +256,7 @@ class StreamingLoopMixin:
                 self.cancelled_by_client = True
                 logger.info("WebSocket 客户端在音频发送过程中断开连接", extra={"request_id": self.request_id})
                 break
-            if isinstance(chunk, dict) and chunk.get("type") == "cancelled":
+            if kind == "cancelled":
                 break
 
     def _observe_stream_frame(self, chunk) -> None:

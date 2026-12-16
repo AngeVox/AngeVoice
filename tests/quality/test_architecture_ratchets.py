@@ -22,10 +22,8 @@ pytestmark = pytest.mark.quality
 
 # 第一方具名函数共用同一计数器。既有热点只降不升，其他函数不得超过通用门槛。
 COMPLEXITY_BASELINE = {
-    "kokoro_tts.routes.status_parts.models.model_capabilities": 16,
     "kokoro_tts.validation._looks_like_non_natural_text": 20,
-    "kokoro_tts.workers.process_worker.EngineProcessClient.stream": 23,
-    "kokoro_tts.zipvoice.engine.ZipVoiceEngine.synthesize_stream": 20,
+    "kokoro_tts.zipvoice.engine.ZipVoiceEngine.synthesize_stream": 10,
 }
 
 

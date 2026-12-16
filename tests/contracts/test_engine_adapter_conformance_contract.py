@@ -334,13 +334,14 @@ def test_moss_getattr_preserves_non_protocol_runtime_extensions(product_cases) -
     )
 
 
-def test_registry_owns_the_three_public_product_ids_and_unknown_semantics() -> None:
+def test_registry_owns_public_product_ids_and_unknown_semantics() -> None:
     registry = EngineRegistry()
-    assert registry.public_model_ids == ("kokoro", "moss", "zipvoice")
+    assert registry.public_model_ids == ("kokoro", "moss", "zipvoice", "cosyvoice3")
     assert tuple(registry.resolve(model_id).canonical_id for model_id in registry.public_model_ids) == (
         "kokoro",
         "moss",
         "zipvoice",
+        "cosyvoice3",
     )
     unknown = registry.resolve("not-a-product")
     assert unknown.canonical_id == "not-a-product"
@@ -366,7 +367,7 @@ def test_capability_differences_are_explicit_and_registry_consistent(product_cas
     }
     capabilities = {
         product_id: product_cases[product_id].adapter.capabilities()
-        for product_id in registry.public_model_ids
+        for product_id in specs
     }
     assert capabilities == {
         "kokoro": EngineCapabilities(
@@ -385,6 +386,7 @@ def test_capability_differences_are_explicit_and_registry_consistent(product_cas
             provider_fallback=True,
             sample_rate=48000,
             channels=2,
+            reference_max_seconds=8.0,
         ),
         "zipvoice": EngineCapabilities(
             modes=("voice_clone", "saved_voice_profile"),
@@ -393,6 +395,7 @@ def test_capability_differences_are_explicit_and_registry_consistent(product_cas
             requires_prompt_audio=True,
             requires_prompt_text=True,
             supports_saved_voice_profiles=True,
+            reference_max_seconds=15,
             stream_mode="segmented",
             sample_rate=24000,
             channels=1,

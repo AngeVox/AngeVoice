@@ -1,0 +1,46 @@
+#!/bin/bash
+# Sourced from the packaged hooks, never from the mutable data directory.
+fail() {
+  if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+    printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE"
+  fi
+  printf '[AngeVoice] %s\n' "$1" >&2
+  exit 1
+}
+
+validate_setup() {
+  PROFILE="${1:-cpu}"
+  PORT="${wizard_http_port-8101}"
+  local memory="${wizard_memory_limit_gib-0}"
+  [[ "$memory" =~ ^(0|[1-9][0-9]{0,4})$ ]] || fail "内存上限请填 0 或正整数（GiB）。"
+  if [[ "$memory" != 0 ]]; then
+    LC_ALL=C awk -v gib="$memory" '/^MemTotal:/ { ok = gib * 1048576 < $2 } END { exit !ok }' /proc/meminfo \
+      || fail "内存上限须低于系统内存总量。"
+  fi
+  local quota="${wizard_cpu_quota_cores-0}"
+  [[ "$quota" =~ ^(0|0\.(0[1-9]|[1-9][0-9]?)|[1-9][0-9]{0,3}(\.[0-9]{1,2})?)$ ]] || fail "CPU 硬上限请填 0 或正核数（最多两位小数）。"
+  if [[ "$quota" != 0 ]]; then
+    getconf _NPROCESSORS_ONLN 2>/dev/null | LC_ALL=C awk -v q="$quota" '
+      NR == 1 && $1 ~ /^[1-9][0-9]*$/ { valid = ($1 + 0 >= q + 0) }
+      END { exit !valid }' \
+      || fail "CPU 硬上限超过可用逻辑 CPU 数，或无法检测设备 CPU 数。"
+  fi
+  MODEL_SOURCE="${wizard_model_source:-modelscope}"
+  FFMPEG_ENABLED="${wizard_ffmpeg_enabled:-false}"
+  case "$PROFILE" in cpu|gpu|legacy-gpu) ;; *) fail "运行模式无效。" ;; esac
+  [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && (( PORT >= 1024 && PORT <= 65535 )) \
+    || fail "服务端口必须在 1024 到 65535 之间。"
+  case "$MODEL_SOURCE" in auto|modelscope|huggingface) ;; *) fail "模型下载源无效。" ;; esac
+  case "${wizard_enabled_models:-kokoro,moss,zipvoice,cosyvoice3,ming-omni}" in
+    kokoro,moss,zipvoice|kokoro,moss,zipvoice,cosyvoice3|kokoro,moss,zipvoice,ming-omni|kokoro,moss,zipvoice,cosyvoice3,ming-omni) ;;
+    *) fail "模型选项无效。" ;;
+  esac
+  case "$FFMPEG_ENABLED" in true|false) ;; *) fail "FFmpeg 转码开关无效。" ;; esac
+  [ -n "${wizard_admin_username-admin}" ] || fail "管理员用户名不能为空。"
+  [ -n "${wizard_admin_password-admin123}" ] || fail "管理员密码不能为空。"
+}
+
+require_data_root() {
+  [[ "${TRIM_PKGVAR:-}" == /* && -d "$TRIM_PKGVAR" && ! "$TRIM_PKGVAR" -ef / ]] \
+    || fail "未找到有效的应用数据目录。"
+}

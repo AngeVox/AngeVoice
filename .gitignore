@@ -60,3 +60,6 @@ docs/internal/
 /docs/ARCHITECTURE_DEBT.md
 docs/refactor/
 README_*_FOR_*.md
+
+# Locally staged, verified native runtime inputs (never commit binaries).
+/docker/native-bundle/

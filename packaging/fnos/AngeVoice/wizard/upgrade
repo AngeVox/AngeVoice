@@ -14,7 +14,7 @@
             "message": "${setup.portRequired}"
           },
           {
-            "pattern": "^[0-9]{2,5}$",
+            "pattern": "^(102[4-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$",
             "message": "${setup.portFormat}"
           }
         ]
@@ -46,6 +46,38 @@
         ]
       },
       {
+        "type": "text",
+        "field": "wizard_cpu_quota_cores",
+        "label": "${setup.cpuQuota}",
+        "initValue": "0",
+        "rules": [
+          {
+            "required": true,
+            "message": "${setup.cpuQuotaFormat}"
+          },
+          {
+            "pattern": "^(0|0\\.(0[1-9]|[1-9][0-9]?)|[1-9][0-9]{0,3}(\\.[0-9]{1,2})?)$",
+            "message": "${setup.cpuQuotaFormat}"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_memory_limit_gib",
+        "label": "${setup.memoryLimit}",
+        "initValue": "0",
+        "rules": [
+          {
+            "required": true,
+            "message": "${setup.memoryLimitFormat}"
+          },
+          {
+            "pattern": "^(0|[1-9][0-9]{0,4})$",
+            "message": "${setup.memoryLimitFormat}"
+          }
+        ]
+      },
+      {
         "type": "radio",
         "field": "wizard_model_source",
         "label": "${setup.modelSource}",
@@ -68,6 +100,30 @@
           {
             "required": true,
             "message": "${setup.sourceRequired}"
+          }
+        ]
+      },
+      {
+        "type": "radio",
+        "field": "wizard_enabled_models",
+        "label": "${setup.nativeModels}",
+        "initValue": "kokoro,moss,zipvoice,cosyvoice3,ming-omni",
+        "options": [
+          {
+            "label": "${setup.nativeBoth}",
+            "value": "kokoro,moss,zipvoice,cosyvoice3,ming-omni"
+          },
+          {
+            "label": "${setup.nativeCosyVoice}",
+            "value": "kokoro,moss,zipvoice,cosyvoice3"
+          },
+          {
+            "label": "${setup.nativeMing}",
+            "value": "kokoro,moss,zipvoice,ming-omni"
+          },
+          {
+            "label": "${setup.nativeBase}",
+            "value": "kokoro,moss,zipvoice"
           }
         ]
       },

@@ -1,5 +1,6 @@
 """Unified CPU/GPU/legacy image contracts and deployment contract tests."""
 
+import json
 from pathlib import Path
 import subprocess
 import zipfile
@@ -21,20 +22,51 @@ def test_all_compose_profiles_share_persistent_state_contract_and_zipvoice_provi
     expected_mounts = ["/app/models", "/app/prompts", "/app/outputs", "/app/credentials", "/app/config", "/app/logs"]
     for profile in ("cpu", "gpu", "legacy-gpu"):
         compose = (root / f"docker/{profile}/docker-compose.yml").read_text(encoding="utf-8")
-        assert f"angevoice-{profile}:v{__version__}" in compose
+        repository = f"angevoice-{profile}"
+        assert f"{repository}:v{__version__}" in compose
         assert f"ANGEVOICE_DEPLOYMENT_PROFILE: {profile}" in compose
         assert "zipvoice" in compose
         for mount in expected_mounts:
             assert mount in compose
     gpu = (root / "docker/gpu/docker-compose.yml").read_text(encoding="utf-8")
     legacy = (root / "docker/legacy-gpu/docker-compose.yml").read_text(encoding="utf-8")
-    assert "ANGEVOICE_ENABLED_MODELS: kokoro,moss,zipvoice" in gpu
+    env = (root / "docker/angevoice.env").read_text(encoding="utf-8")
+    assert "ANGEVOICE_ENABLED_MODELS=kokoro,moss,zipvoice,cosyvoice3,ming-omni" in env.splitlines()
+    for profile in ("cpu", "gpu", "legacy-gpu"):
+        compose = (root / f"docker/{profile}/docker-compose.yml").read_text(encoding="utf-8")
+        assert "ANGEVOICE_ENABLED_MODELS:" not in compose
+        assert compose.index("- ../angevoice.env") < compose.index("path: ../angevoice.local.env")
+    legacy_overlay = (root / "docker/legacy-gpu/docker-compose.moss-cuda.yml").read_text(encoding="utf-8")
+    assert "ANGEVOICE_ENABLED_MODELS:" not in legacy_overlay
     assert 'MOSS_EXECUTION_PROVIDER: cuda' in gpu
     assert 'ZIPVOICE_EXECUTION_PROVIDER: cuda' in gpu
     assert 'ZIPVOICE_CUDA_ENABLED: "true"' in gpu
-    assert "moss-nano-cuda" not in legacy and 'MOSS_EXECUTION_PROVIDER: cpu' in legacy
-    assert 'ZIPVOICE_EXECUTION_PROVIDER: cpu' in legacy
-    assert 'ZIPVOICE_CUDA_ENABLED: "false"' in legacy
+    assert "moss-nano-cuda" not in legacy and 'MOSS_EXECUTION_PROVIDER: cuda' in legacy
+    assert 'ZIPVOICE_EXECUTION_PROVIDER: cuda' in legacy
+    assert 'ZIPVOICE_CUDA_ENABLED: "true"' in legacy
+
+
+def test_fnos_wizards_and_fallbacks_follow_the_docker_catalog():
+    root = _root()
+    package = root / "packaging/fnos/AngeVoice"
+    model_key = "ANGEVOICE_ENABLED_MODELS="
+    lines = (root / "docker/angevoice.env").read_text(encoding="utf-8").splitlines()
+    catalog, = (line.removeprefix(model_key) for line in lines if line.startswith(model_key))
+    env = (package / "app/docker/angevoice.env").read_text(encoding="utf-8").splitlines()
+    assert model_key + catalog in env
+    compose = (package / "app/docker/docker-compose.yaml").read_text(encoding="utf-8")
+    fallback = "${wizard_enabled_models:-" + catalog + "}"
+    assert compose.count(f'ANGEVOICE_ENABLED_MODELS: "{fallback}"') == compose.count("profiles:")
+    for action in ("install", "config", "upgrade"):
+        steps = json.loads((package / "wizard" / action).read_text(encoding="utf-8"))
+        field, = (item for step in steps for item in step["items"] if item.get("field") == "wizard_enabled_models")
+        assert field["initValue"] == catalog
+        choices = {option["value"] for option in field["options"]}
+        base = "kokoro,moss,zipvoice"
+        assert choices == {base, base + ",cosyvoice3", base + ",ming-omni", catalog}
+        callback = (package / "cmd" / (action + "_callback")).read_text(encoding="utf-8")
+        assert "/validate_setup" in callback
+        assert fallback in (package / "cmd/validate_setup").read_text(encoding="utf-8")
 
 
 def test_gpu_dockerfiles_bundle_zipvoice_cuda_adapter_and_cpu_fallback_without_overwriting_onnxruntime_gpu():
@@ -55,13 +87,15 @@ def test_container_workflow_builds_arm64_cpu_and_publishes_latest_only_for_relea
     workflow = (_root() / ".github/workflows/container.yml").read_text(encoding="utf-8")
     assert "branches: ['dev/**', 'release/**']" in workflow
     assert "workflow_dispatch" in workflow
-    assert "type=raw,value=latest,enable=${{ steps.publish.outputs.release == 'true' }}" in workflow
+    build, promotion = workflow.split("\n  promote:", 1)
+    assert "push-by-digest=true" in build and "tags:" not in build.split("  build-images:", 1)[1]
+    assert "environment: container-release" in promotion
+    assert "APPROVED_AUDIO_SHA" in promotion
+    assert promotion.index("verify_source_release.py") < promotion.index("release_images.py promote")
     assert "startsWith(github.ref, 'refs/tags/v')" in workflow
-    assert "Branch push built images without publishing" in workflow
     assert "platforms: linux/amd64,linux/arm64" in workflow
     assert "platforms: ${{ matrix.platforms }}" in workflow
     smoke = (_root() / ".github/workflows/docker-smoke.yml").read_text(encoding="utf-8")
-    assert "cpu-arm64-build" in smoke
     assert "platforms: linux/arm64" in smoke
     cpu_dockerfile = (_root() / "docker/cpu/Dockerfile").read_text(encoding="utf-8")
     assert '"torch==${PYTORCH_VERSION}"' in cpu_dockerfile
@@ -105,8 +139,6 @@ def test_admin_ui_exposes_first_entry_default_with_security_warning_and_inline_s
     assert "ANGEVOICE_ADMIN_USERNAME=admin" in env_file
     assert "ANGEVOICE_ADMIN_PASSWORD=admin123" in env_file
     assert "公网暴露前必须在安全页修改" in env_file
-    smoke = (root / ".github/workflows/docker-smoke.yml").read_text(encoding="utf-8")
-    assert "create_docker_admin_secret.py --quiet" not in smoke
     for profile in ("cpu", "gpu", "legacy-gpu"):
         compose = (root / f"docker/{profile}/docker-compose.yml").read_text(encoding="utf-8")
         assert "angevoice.local.env" in compose
@@ -116,3 +148,25 @@ def test_admin_ui_exposes_first_entry_default_with_security_warning_and_inline_s
     assert "confirm(" not in credential_handler
     assert "toggleCredentialConfirmation" in credential_handler
     assert "credentials.save_failed" in credential_handler
+
+
+def test_legacy_entrypoint_resolves_cuda_and_preserves_explicit_compose_choices():
+    import os
+    import shutil
+    import pytest
+
+    if os.name != "posix" or not shutil.which("bash"):
+        pytest.skip("Linux container entrypoint")
+    entry = Path(__file__).resolve().parents[1] / "docker" / "entrypoint.sh"
+    # Stop before the entrypoint creates persistent directories.
+    setup = entry.read_text().split("mkdir -p", 1)[0]
+    for mode, expected in (("legacy-gpu", "cuda"), ("", "cpu")):
+        env = dict(ANGEVOICE_RUN_MODE=mode, ANGEVOICE_DEPLOYMENT_PROFILE="legacy-gpu",
+                   MOSS_EXECUTION_PROVIDER="cpu", ZIPVOICE_EXECUTION_PROVIDER="cpu",
+                   MOSS_CUDA_ENABLED="false", ZIPVOICE_CUDA_ENABLED="false")
+        result = subprocess.check_output(["bash", "-c", setup + "\nenv"], env=env, text=True)
+        values = dict(line.split("=", 1) for line in result.splitlines() if "=" in line)
+        assert values["ANGEVOICE_DEPLOYMENT_PROFILE"] == "legacy-gpu"
+        for prefix in ("MOSS", "ZIPVOICE"):
+            assert values[prefix + "_EXECUTION_PROVIDER"] == expected
+            assert values[prefix + "_CUDA_ENABLED"] == str(expected == "cuda").lower()

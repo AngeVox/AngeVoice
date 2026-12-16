@@ -7,19 +7,25 @@ def _fields_by_key() -> dict[str, dict]:
     return {field["key"]: field for field in schema_payload()["fields"]}
 
 
-def test_2615_admin_schema_groups_and_field_count_are_stable():
+def test_admin_schema_preserves_sections_and_assigns_unique_fields_to_known_groups():
     schema = schema_payload()
 
     assert [group["key"] for group in schema["groups"]] == [
         "kokoro",
         "moss",
         "zipvoice",
+        "cosyvoice3",
+        "ming-omni",
         "text",
         "service",
         "audio",
         "security",
     ]
-    assert len(schema["fields"]) == 82
+    group_keys = {group["key"] for group in schema["groups"]}
+    fields = schema["fields"]
+    assert {field["group"] for field in fields} == group_keys
+    assert len(fields) == len({field["key"] for field in fields})
+    assert len(fields) == len({field["env"] for field in fields})
     assert {profile["key"] for profile in schema["profiles"]} >= {
         "nas_stable",
         "low_latency",

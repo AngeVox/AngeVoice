@@ -141,6 +141,15 @@ def _runtime_shape(model_dir: Path) -> dict[str, Any]:
 
 def test_ttsconfig_shape_matches_checked_in_2_6_7_snapshot(tmp_path) -> None:
     current = _runtime_shape(tmp_path / "model")
+    for name, default in (
+        ("cpu_limit_percent", 0),
+        ("ming_omni_seed", 42), ("cosyvoice3_seed", 1986),
+        ("ming_omni_prompt_audio_max_seconds", 8.0), ("cosyvoice3_prompt_audio_max_seconds", 15.0),
+    ):
+        field = current["fields"].pop()
+        assert field["name"] == current["constructor_parameters"].pop() == name
+        assert field["default"] == default and field["annotation"] == type(default).__name__
+        current["field_count"] -= 1
     assert current["fields"][-1] == {
         "name": "browser_allowed_origins", "annotation": "str", "init": True,
         "repr": True, "compare": True, "default_kind": "value", "default": "",

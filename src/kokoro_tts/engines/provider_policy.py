@@ -39,20 +39,21 @@ class ProviderPolicy:
 
     def status_from_snapshot(self, requested: str, runtime: dict[str, Any] | None, *, loaded: bool) -> ProviderStatus:
         runtime = runtime or {}
-        actual = runtime.get("actual_provider")
-        if actual is None and loaded:
-            actual = requested
+        actual = runtime.get("actual_provider") or None
         fallback = bool(runtime.get("fallback", False))
         reason = str(runtime.get("fallback_reason") or "")
         if fallback and not reason:
             reason = f"{requested} unavailable; using {actual}"
-        return ProviderStatus(requested, str(actual) if actual is not None else None, fallback, reason, assume_requested_if_unknown=loaded)
+        return ProviderStatus(requested, str(actual) if actual is not None else None, fallback, reason)
 
-    def as_dict(self, model_id: str, requested: str) -> dict[str, Any]:
+    def as_dict(self, model_id: str, requested: str, cfg) -> dict[str, Any]:
         return {
             "model": model_id,
             "public_model_stable": True,
             "requested_provider": requested,
-            "fallback_allowed": model_id == "moss" or (model_id == "zipvoice" and requested == "cuda"),
+            "fallback_allowed": requested == "cuda" and (
+                (model_id == "moss" and cfg.moss_auto_fallback_cpu)
+                or (model_id == "zipvoice" and cfg.zipvoice_auto_fallback_cpu)
+            ),
             "cpu_release_default": model_id in {"moss", "zipvoice"},
         }

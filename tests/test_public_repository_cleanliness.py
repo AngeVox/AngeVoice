@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from scripts.validate_fnos_package_images import extract_image_references
 
 from kokoro_tts import __version__
 
@@ -38,6 +41,8 @@ def test_public_markdown_links_resolve_within_source_tree():
     for path in PUBLIC_DOCS:
         text = path.read_text(encoding="utf-8")
         for target in pattern.findall(text):
+            if urlsplit(target).scheme in {"http", "https"}:
+                continue
             destination = (path.parent / target).resolve()
             if destination.is_relative_to(ROOT.resolve()):
                 assert destination.exists(), f"{path.relative_to(ROOT)} -> {target}"
@@ -55,13 +60,12 @@ def test_runtime_templates_use_versioned_images_and_fnos_uses_verified_profile_r
         assert ":2.6.602" not in text
         assert "ghcr.io/maxblack777/angevoice-" not in text
         assert "maxblack777/angevoice-" in text
-        for line in text.splitlines():
-            if "image:" in line and "maxblack777/angevoice-" in line:
-                assert line.strip().endswith(f":v{__version__}"), f"{path.relative_to(ROOT)}: {line}"
+        images = extract_image_references(text)
+        assert images and all(image.endswith(f":v{__version__}") for image in images), (path, images)
     compose = (ROOT / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     for profile in ("cpu", "gpu", "legacy-gpu"):
-        assert f"angevoice-{profile}:v{__version__}" in compose
+        assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
     install = (ROOT / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8")
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert not (ROOT / "packaging/fnos/AngeVoice/app/docker/.env").exists()

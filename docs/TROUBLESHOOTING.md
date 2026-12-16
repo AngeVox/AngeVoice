@@ -1,6 +1,14 @@
 # 故障排查
 
-先核对实际版本、部署画像和已保存配置。本文示例使用 GPU 端口 8101；CPU/legacy 默认分别为 8100/8102。认证、字段与响应见 [API 参考](API_REFERENCE.md)。
+先核对版本、运行模式和已保存的设置。以下命令以 Docker 标准 GPU 端口 8101 为例；Docker 的 CPU 和 Legacy GPU 端口默认分别为 8100 和 8102。飞牛各模式默认都是 8101，请以安装时填写的端口为准。认证、字段与响应见 [API 参考](API_REFERENCE.md)。
+
+如果启动预加载失败、管理凭据文件不可读，或升级后找不到新保存的音频，先看 [数据保留与恢复](RECOVERY.md)。
+
+## NAS 上多个应用同时退出
+
+先记下故障时间，查看系统事件和同一时段的内核日志。查找 `Out of memory`、`Killed process` 和 `oom-kill`。出现 `global_oom` 表示主机发生内存不足。被终止的进程可能只是受影响的应用。容器的 `OOMKilled=false` 也无法排除主机上其他服务被终止。
+
+CPU 使用比例只调节计算资源。内存紧张时，先暂停批量任务，避免同时加载多个模型或导入大镜像。记录主机可用内存、交换空间、容器内存和文件系统缓存的变化。确认余量后再逐个恢复任务。需要隔离内存时，按实际模型峰值设置容器内存上限，过低会使加载或合成失败。
 
 ## 启动、连接与健康
 
@@ -12,9 +20,9 @@ curl http://127.0.0.1:8101/health
 
 `ok` 为已加载、`idle` 为未预载或已空闲卸载，均可服务。默认启动不下载并预载所有模型；首次合成会加载资产。`loading`、`degraded` 和 `restarting` 需结合日志/重启配置判断。只看到 HTTP 200 不代表目标模型健康或已加载。
 
-`v2.7.2` 可使用 `/livez` 单独检查 HTTP 进程是否响应，例如 `curl http://127.0.0.1:8101/livez`。`v2.7.1` 镜像使用 `/health`。
+从 `v2.7.2` 起，可使用 `/livez` 单独检查 HTTP 进程是否响应，例如 `curl http://127.0.0.1:8101/livez`。`v2.7.1` 镜像使用 `/health`。
 
-宿主机访问映射端口 8101，不是容器内部 8000。反向代理须支持 WebSocket Upgrade、正确外部协议和 Host，信任转发头时必须限制直连后端；`KOKORO_TRUST_PROXY_HEADERS` 只用于限流地址判断，不替代 ASGI 代理信任配置。
+从宿主机访问时，请用映射端口（本例为 8101），不要用容器内部的 8000。反向代理须支持 WebSocket Upgrade、正确外部协议和 Host，信任转发头时必须限制直连后端；`KOKORO_TRUST_PROXY_HEADERS` 只用于限流地址判断，不替代 ASGI 代理信任配置。
 
 ## HTTPS 反代下浏览器请求 403
 
@@ -53,7 +61,7 @@ Docker 首次 `admin / admin123` 仅作进入路径，公网开放前必须改�
 
 Kokoro/MOSS 的 `ANGEVOICE_MODEL_SOURCE=auto` 先探测 HF/ModelScope 可达性，再按需参考地区；解析结果在当前配置实例中缓存，不是每次合成都重新探测。显式 `huggingface`/`modelscope` 是优先源，下载失败仍会尝试已配置的备用仓库；MOSS ONNX 默认只配置 ModelScope 仓库，选 HF 不会自动产生不存在的 HF 仓库。诊断中的 `model_source_effective` 表示优先策略，不保证每个文件最后都从该源下载。
 
-ZipVoice 按独立 Hugging Face 清单下载，不受上述选源控制。预置离线资产时分别使用 `ANGEVOICE_MODEL_SOURCE=offline`（Kokoro/MOSS）和 `ZIPVOICE_DOWNLOAD_ENABLED=false`（ZipVoice），并保留资产校验记录；仅有文件但缺少可验证身份可能仍无法加载。这不是整个进程或第三方 SDK 的断网保证。
+CosyVoice 3 和 Ming-Omni 用[按需下载权重](MODEL_RUNTIME.md#按需下载权重)准备。ZipVoice 另用 Hugging Face 清单和下载开关，不能通过切换魔搭来修复。
 
 Kokoro 主权重通常位于 `models/models--hexgrad--Kokoro-82M-v1.1-zh/`，音色在其 `voices/` 或 HF 快照目录。Git LFS pointer、HTML/JSON 错误页和不完整下载都不是合法权重；`Weights only load failed` 也可能来自损坏或不兼容的可信权重，不能单凭错误判断为 LFS。
 
@@ -70,27 +78,34 @@ hf download hexgrad/Kokoro-82M-v1.1-zh \
 
 命令说明见 [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli)。离线开关的模型范围见上文，必须先准备完整且可校验资产。MOSS ONNX 包包含 manifest、图文件及外部 `.data` 权重，仅有 README 或 tokenizer 不够；不要要求所有 ONNX 文件都大于 1 MB。
 
+## ZipVoice 离线迁移
+
+**文件都在，为什么还提示无法验证（`zipvoice_assets_offline`）？** 有些文件的校验值来自首次可信下载。只有文件而没有原始校验记录，服务无法确认它们属于指定仓库和版本，离线时也无法重新下载。
+
+1. 在自己的联网设备上，用相同版本、相同运行方式准备 ZipVoice。CPU 默认用 `cpu_onnx_int8`，标准 GPU 和 Legacy GPU 优先用 `cuda_pytorch`，两者所需文件不同。先用目标方式实际克隆一句，确认成功且没有意外回退。
+2. 等下载和合成结束。备份目标目录，再完整复制已验证的 `models/zipvoice/`（容器内默认 `/app/models/zipvoice/`），包括 `zipvoice_distill/`、`vocos-mel-24khz/` 和原始 `assets_status.json`。如果改过 `ZIPVOICE_MODEL_ROOT`、`ZIPVOICE_DISTILL_DIR` 或 `ZIPVOICE_VOCOS_DIR`，按实际路径迁移。运行账户需要读写权限，以保存锁文件和更新校验记录。
+3. 备齐其他模型后，设置 `ANGEVOICE_MODEL_SOURCE=offline` 和 `ZIPVOICE_DOWNLOAD_ENABLED=false`。让部署配置生效，检查后台实际设置，再断网试一次短句和流式播放。只设 `ANGEVOICE_MODEL_SOURCE=offline` 不会关闭 ZipVoice 下载。若设备上另设了 `HF_HUB_OFFLINE=1`，ZipVoice 也会按离线处理，联网修复前请先检查此项。这些开关不等于给整个进程断网。
+
+如果记录丢失或校验失败，恢复同一批可信备份，或回到联网设备重新下载、验证后再整体迁移。**不要手填哈希、拼接不同版本的记录，或接受来源不明的校验文件。**
+
 ## 模型不可用、GPU 回退与 OOM
 
 先查询 `/v1/models` 和 `/v1/models/current` 中的 `requested_provider`、`actual_provider`、`fallback`、`fallback_reason`；界面选择 GPU 不证明推理实际使用 CUDA。
 
-- 核对请求中的模型 ID 是否为 `kokoro`、`moss` 或 `zipvoice`，以及服务器是否在 `ANGEVOICE_ENABLED_MODELS` 中启用了它。
+- 用 `GET /v1/models` 核对该服务器实际提供的模型 ID 和可用状态；没列出来时，检查部署配置是否启用了该模型。
 - MOSS 不可用时检查官方 `onnx_tts_runtime` 安装及 `MOSS_TTS_NANO_PATH`；仅复制 AngeVoice 源码不提供该 runtime。
-- NVIDIA 主机先用标准 GPU。标准 MOSS 的 ONNX Runtime/CUDA/cuDNN 必须成套匹配，缺 cuDNN 9 时可能回退 CPU；不要单独降级某个库消除错误。
-- Legacy 默认 MOSS/ZipVoice CPU；MOSS CUDA 试验覆盖必须合并基础 Compose：
+- x86-64 NVIDIA 主机先用标准 GPU。ARM64 使用 CPU 镜像。标准 MOSS 的 ONNX Runtime/CUDA/cuDNN 必须成套匹配，缺 cuDNN 9 时可能回退 CPU；不要单独降级某个库消除错误。
+- 标准 GPU 和 Legacy GPU 都会先为 MOSS 和 ZipVoice 请求 CUDA，失败时可按配置改用 CPU。若只缓存了 ZipVoice 的 CPU 文件，升级前先联网准备 CUDA 权重，或按[兼容模式说明](../docker/legacy-gpu/README.md)保留 CPU。
+- **CosyVoice 3 和 Ming-Omni 能不能用 CPU？** 能，请选 CPU 镜像。为减小镜像体积，标准 CUDA 12.6 和 Legacy CUDA 11.8 镜像都没有额外内置这两套 CPU 运行库，显卡不可用时不会自动改用 CPU。要切换，请先备份数据，再从原安装入口选择 CPU 模式。只改环境变量不能补上缺少的运行库。
+- **升级后少了两个模型？** 先检查飞牛向导中的模型选项，或 Docker 的 `docker/angevoice.local.env` 是否还限制着 `ANGEVOICE_ENABLED_MODELS`。如果模型已列出但无法使用，按[模型说明](MODEL_RUNTIME.md#按需下载权重)核对权重、运行库和模型配置。
 
-```bash
-cd docker/legacy-gpu
-docker compose -f docker-compose.yml -f docker-compose.moss-cuda.yml up -d
-```
-
-OOM 时保持单 worker/单并发，核对其他 GPU 进程，缩短参考录音或文本段。不要以切 CPU 后成功证明 CUDA 已恢复。依赖组合、Tesla P4 范围及旧 GPU 风险见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
+OOM 时保持单 worker/单并发，核对其他 GPU 进程，缩短参考录音或文本段。不要以切 CPU 后成功证明 CUDA 已恢复。可查看[依赖组合和旧显卡风险](DEPENDENCY_SECURITY.md)以及[不同设备的合成速度](NATIVE_TTS_BENCHMARK.md)。
 
 ## 克隆路径、输入与音质
 
 MOSS 参考录音通过 `/api/tts` multipart `prompt_audio`，或 WS 首包 `prompt_audio.data` 上传；它不是 Kokoro `.pt` 音色。服务端固定默认录音使用可读取的 `MOSS_PROMPT_AUDIO_PATH`。上传同时受总 HTTP 请求体限制和音频单文件限制，20 MiB 单文件上限不代表默认 2 MiB HTTP 请求允许 20 MiB 上传。
 
-ZipVoice 还需录音对应的 `prompt_text`，或保存 Profile。临时参考条件不会覆盖已经选择的有效 Profile。ZipVoice 官方建议短参考，服务最长 15 秒且不自动裁剪；MOSS 默认裁剪至 8 秒。网页录音须 HTTPS 或 localhost。
+ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆要同时提供录音和 `prompt_text`，不要再指定保存音色。使用已保存的音色时则无需上传录音。ZipVoice 和 CosyVoice 3 默认最长 15 秒，Ming-Omni 最长 8 秒；MOSS 默认裁剪至 8 秒。跨模型复用建议录 3–7 秒。网页录音需要 HTTPS 或 localhost。
 
 中英混合、音色相似度、吞字等需人工试听。先固定输入/种子，再小步改变分段和帧预算；网页卡顿但 WAV 正常时对照预缓冲。MOSS 已知混合语言限制及参数见 [音频调优](MOSS_AUDIO_QUALITY.md)。
 
@@ -100,9 +115,11 @@ URL、代码、日志、纯符号会被自然语言校验拒绝。数字与日�
 
 首包必须使用 `text`、正确音色和 `format:"pcm_s16le"` 或 `wav`，不要把 HTTP 的 `input` 当作 WS 文本字段。binary 模式先接 audio 元数据再接字节；PCM 按返回的采样率/声道解码。
 
-普通 `cancel`/`stop` 保留模型，不触发每次重新加载。活动原生任务可能仍在执行，取消确认不代表底层线程已退出。查看请求状态与实际 worker；只有故障超时、显式 force、模型切换/空闲卸载才进入对应释放策略。反复失败先保存日志和状态，再重启，避免重启抹掉定位证据。
+Ming-Omni 显示「已切换为分句播放」时，只是从原生流式改成按句发送，**没有切换到 CPU**。等待第一句完成即可。音乐、音效和带背景的语音不支持 WebSocket，请改用 HTTP 等待整段音频。
 
-长文本首帧/段间等待由独立流式空闲窗口控制，默认 120 秒；保活事件不代表音频已产生。缺少 done 或 cancelled 不能将部分音频当作正常成功。
+普通 `cancel`/`stop` 不等于显式卸载。取消确认不代表底层线程已退出；有些独立进程会在中止任务时退出，下一次生成需要重新加载。请查看请求状态与实际 worker。反复失败先保存日志和状态，再重启，避免重启抹掉定位证据。
+
+排队和等待首个音频包共用一次超时预算，取合成请求超时与流式空闲窗口的较大值。`started` 或进度消息不会重新计时。首包送出后，才按流式空闲窗口（默认 120 秒）等待后续音频。只有收到 `done` 才算完整结束；`cancelled` 表示已取消，不能把部分音频当成完整文件。
 
 ## 输出、FFmpeg 与限流
 

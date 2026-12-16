@@ -46,7 +46,8 @@ export function createStreamPlayer({
   const initializeContext = (requestedSampleRate, requestedChannels) => {
     generation += 1;
     context = createAudioContext({ sampleRate: requestedSampleRate });
-    sampleRate = context.sampleRate;
+    // The WAV and decoded buffer use the PCM source rate, not the output device rate.
+    sampleRate = Number(requestedSampleRate);
     channels = Math.max(1, Number(requestedChannels) || 1);
     nextStartTime = context.currentTime + prebufferSeconds;
     pcmChunks = [];
@@ -116,8 +117,11 @@ export function createStreamPlayer({
           // Preserve scheduling even when resuming is unavailable.
         }
       }
-      channels = Math.max(1, Number(requestedChannels) || 1);
       const bytes = decodeBase64(base64Data);
+      if (Number(requestedChannels) !== channels || Number(requestedSampleRate) !== sampleRate
+        || !bytes.byteLength || bytes.byteLength % (channels * 2)) {
+        throw new RangeError();
+      }
       pcmChunks.push(bytes);
       const samples = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
       const frameCount = Math.floor(samples.length / channels);
@@ -214,7 +218,7 @@ export function createStreamPlayer({
     get pcmChunkCount() { return pcmChunks.length; },
     get audioChunkCount() { return audioChunkCount; },
     get underrunCount() { return underrunCount; },
-    get sampleRate() { return sampleRate; },
+    get sampleRate() { return context?.sampleRate ?? sampleRate; },
     get channels() { return channels; },
     get prebufferSeconds() { return prebufferSeconds; },
     get disposed() { return disposed; },

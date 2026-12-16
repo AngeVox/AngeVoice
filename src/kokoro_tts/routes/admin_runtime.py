@@ -7,8 +7,9 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from ..admin_credentials import AdminCredentialStore
+from ..resources.cpu_budget import cpu_limit_snapshot
 from ..admin_auth import admin_password, admin_username
-from ..config_api_key import effective_api_key, rotate_api_key as rotate_persisted_api_key
+from ..config_api_key import ApiKeyStoreError, effective_api_key, rotate_api_key as rotate_persisted_api_key
 from ..admin_config import (
     ADMIN_CONFIG_FIELDS,
     apply_admin_config_values,
@@ -62,6 +63,28 @@ def _apply_quality_runtime_guards(cfg) -> list[str]:
     return adjusted
 
 
+def _validate_startup_preload(candidate, changed: list[str]) -> None:
+    """Reject newly selected/activated preload targets before persisting them."""
+    if not candidate.startup_preload_enabled or not {"startup_preload_enabled", "startup_preload_model"}.intersection(changed):
+        return
+    from ..engines.registry import EngineRegistry
+
+    target = str(candidate.startup_preload_model or candidate.default_model)
+    enabled = {EngineRegistry.resolve(model).canonical_id for model in candidate.enabled_models}
+    registry = EngineRegistry(
+        enable_cosyvoice3="cosyvoice3" in enabled,
+        enable_ming_omni="ming-omni" in enabled,
+        profile=candidate.deployment_profile,
+    )
+    native = registry.native_asset_status(target)
+    if target not in enabled or (native is not None and not native["ready"]):
+        raise HTTPException(status_code=422, detail={
+            "code": "startup_preload_unavailable",
+            "model": target,
+            "message": "Choose an enabled preload model with all required assets, or disable startup preload.",
+        })
+
+
 def _apply_persisted_admin_config_values(
     cfg, values: dict
 ) -> tuple[list[str], list[str], bool]:
@@ -74,6 +97,7 @@ def _apply_persisted_admin_config_values(
         raise HTTPException(status_code=422, detail={
             "code": "invalid_config_value", "message": str(exc),
         }) from exc
+    _validate_startup_preload(candidate, changed)
     adjusted = _apply_quality_runtime_guards(candidate)
     for key in adjusted:
         if key not in changed:
@@ -102,19 +126,29 @@ def mask_secret(value: str) -> str:
 
 
 def security_snapshot(cfg, *, reveal: bool = False) -> dict:
-    key = effective_api_key(cfg)
+    key_unavailable = False
+    try:
+        key = effective_api_key(cfg)
+    except ApiKeyStoreError:
+        key = ""
+        key_unavailable = True
     key_file = Path(getattr(cfg, "api_key_file", "") or "")
     credentials = AdminCredentialStore(cfg).status()
-    bootstrap_default = (not credentials["persisted"] and admin_username() == "admin" and admin_password() == "admin123")
+    bootstrap_default = (credentials["state"] == "missing" and admin_username() == "admin" and admin_password() == "admin123")
     return {
-        "api_key_enabled": bool(key),
+        "api_key_enabled": bool(key) or key_unavailable,
+        "api_key_unavailable": key_unavailable,
         "api_key_preview": mask_secret(key),
         "api_key": key if reveal else "",
         "api_key_auto_generated": bool(getattr(cfg, "api_key_auto_generated", False)),
         "api_key_file": str(key_file) if str(key_file) else "",
-        "api_key_file_exists": bool(key_file.exists()) if str(key_file) else False,
+        "api_key_file_exists": bool(key and getattr(cfg, "_api_key_file_required", False)),
         "admin_credentials": credentials,
-        "admin_auth_source": "persisted_hash" if credentials["persisted"] else ("default_first_entry" if bootstrap_default else "bootstrap_environment"),
+        "admin_auth_source": {
+            "configured": "persisted_hash",
+            "unavailable": "unavailable",
+            "missing": "default_first_entry" if bootstrap_default else "bootstrap_environment",
+        }[credentials["state"]],
         "admin_default_credentials_active": bootstrap_default,
         "admin_security_warning": "当前仍在使用首次默认管理员账号密码 admin / admin123。请先在本页修改并重新登录；在完成修改前不要暴露到公网或不可信网络。" if bootstrap_default else "",
     }
@@ -171,6 +205,7 @@ def config_snapshot(cfg) -> dict:
         "model_source_modelscope_reachable": getattr(cfg, "model_source_modelscope_reachable", None),
     }
     data.update(config_values(cfg))
+    data["cpu_limit"] = cpu_limit_snapshot(cfg)
     data["runtime_config_file"] = str(runtime_config_path(cfg))
     data["runtime_config"] = runtime_config_info(cfg)
     return data
@@ -197,7 +232,7 @@ def admin_config_payload(cfg) -> dict:
     return {
         "config": config_snapshot(cfg),
         "values": values,
-        "schema": schema_payload(),
+        "schema": schema_payload(cfg),
         "runtime_config_file": str(runtime_config_path(cfg)),
         "runtime_config": info,
         "env_patch": export_env_patch(values),

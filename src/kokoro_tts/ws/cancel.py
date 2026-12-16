@@ -50,7 +50,7 @@ class CancelLifecycleMixin:
 
     async def _cancel_background_tasks(self) -> None:
         normal_terminal = self.saw_stream_terminal and not self.cancelled_by_client and not self.state.is_cancelled(self.request_id)
-        if not normal_terminal:
+        if not normal_terminal or self.saw_stream_error:
             self.cancel_event.set()
         if self.control_task:
             self.control_task.cancel()
@@ -58,15 +58,16 @@ class CancelLifecycleMixin:
                 await self.control_task
         if self.producer_task:
             try:
-                await asyncio.wait_for(self.producer_task, timeout=5.0)
+                await asyncio.wait_for(asyncio.shield(self.producer_task), timeout=5.0)
             except asyncio.TimeoutError:
                 self.cancel_event.set()
-                self.producer_task.cancel()
-                logger.warning("WebSocket 音频生产任务未在取消宽限时间内退出", extra={"request_id": self.request_id})
+                logger.warning("WebSocket 音频生产任务仍在收尾，保留占位和参考音频", extra={"request_id": self.request_id})
+                await asyncio.shield(self.producer_task)
             except asyncio.CancelledError:
-                # to_thread Task 被取消时，底层线程仍可能等待队列投递。
-                # 发出本 session 的停止信号，让它关闭迭代器并退出。
+                # Cancelling the waiter must not orphan its thread.
                 self.cancel_event.set()
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(self.producer_task)
 
     def _finish(self, start: float) -> None:
         elapsed = time.perf_counter() - start

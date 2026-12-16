@@ -12,6 +12,12 @@ from pathlib import Path
 from . import __version__
 
 
+def _native_weight_providers():
+    from .engines.cosyvoice3_assets import CosyVoice3Settings
+    from .engines.ming_omni_assets import MingOmniSettings
+    return {"cosyvoice3": CosyVoice3Settings, "ming-omni": MingOmniSettings}
+
+
 def main():
     prog = Path(sys.argv[0]).name or "angevoice"
     parser = argparse.ArgumentParser(
@@ -38,6 +44,12 @@ def main():
 
     voices_p = sub.add_parser("voices", help="列出可用音色")
     voices_p.add_argument("--model-dir", default=None, help="模型目录路径")
+
+    weights_p = sub.add_parser("prepare-weights", help="下载并校验可选模型的 GGUF 权重")
+    weights_p.add_argument("model", choices=tuple(_native_weight_providers()), help="模型 ID")
+    weights_p.add_argument("-o", "--output", type=Path, help="目标文件，默认使用该模型配置的权重路径")
+    weights_p.add_argument("--source", choices=("auto", "huggingface", "modelscope", "offline"),
+                           help="仅本次指定优先模型源；不改变服务设置或解除离线模式")
 
     args = parser.parse_args()
 
@@ -87,9 +99,33 @@ def main():
         else:
             print("⚠️ 未找到音色文件，请检查模型目录")
 
+    elif args.command == "prepare-weights":
+        from .admin_config.schema import read_runtime_config_value
+        from .config import TTSConfig, apply_env
+        from .engines.native_weights import WeightPreparationError, prepare_weights
+
+        provider = _native_weight_providers()[args.model]
+        checkpoint = provider.weights_checkpoint
+        configured = provider.from_env().weights
+        destination = args.output or configured
+        if destination is None:
+            weights_p.error("请配置模型的权重路径，或用 --output 指定目标文件。")
+        cfg = TTSConfig(model_dir=destination.expanduser().parent)
+        apply_env(cfg)
+        cfg.model_source = read_runtime_config_value(cfg, "model_source")
+        if args.source and cfg.model_source != "offline":
+            cfg.model_source = args.source
+        try:
+            prepared = prepare_weights(checkpoint, destination, config=cfg)
+        except WeightPreparationError as exc:
+            parser.exit(1, f"权重准备失败：{exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(130, "下载已停止。可使用同一目标路径重试。\n")
+        print(f"已校验权重：{prepared}")
+
     else:
         parser.print_help(sys.stderr)
-        parser.exit(2, "\n错误：缺少子命令。可用子命令：serve、synth、voices。\n")
+        parser.exit(2, "\n错误：缺少子命令。\n")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ function requireFunction(value, name) {
 
 export function createAudioOutputController({
   element,
+  previews = [],
   createObjectURL,
   revokeObjectURL,
   triggerDownload,
@@ -22,9 +23,12 @@ export function createAudioOutputController({
   const cancelCleanup = requireFunction(cancelSchedule, 'cancelSchedule');
   const onStateChange = callbacks.onStateChange || (() => {});
   const onAutoplayRejected = callbacks.onAutoplayRejected || (() => {});
+  const onMediaPlay = callbacks.onMediaPlay || (() => true);
+  const media = [element, ...previews.filter(Boolean)];
 
   let generation = 0;
   let sourceBlob = null;
+  let previousResult = false;
   let persistentUrl = '';
   let playing = false;
   let disposed = false;
@@ -61,8 +65,21 @@ export function createAudioOutputController({
     setPlaying(!element.paused && !element.ended);
   };
 
+  const pauseOthers = owner => {
+    for (const audio of media) {
+      if (audio === owner || audio.paused) continue;
+      try { audio.pause(); } catch (_) { /* detached element */ }
+    }
+  };
+
+  const claimPlayback = ({ target }) => {
+    if (disposed || target.paused || target.ended) return;
+    // During a live stream, a delayed native play event must not reclaim output.
+    pauseOthers(onMediaPlay() === false ? null : target);
+    syncPlayingFromElement();
+  };
+  for (const audio of media) audio.addEventListener('play', claimPlayback);
   const nativeListeners = Object.freeze({
-    play: syncPlayingFromElement,
     pause: syncPlayingFromElement,
     ended: syncPlayingFromElement,
   });
@@ -72,6 +89,9 @@ export function createAudioOutputController({
     beginResult() {
       if (disposed) return { status: 'disposed' };
       generation += 1;
+      previousResult = Boolean(sourceBlob);
+      pauseOthers(null);
+      setPlaying(false);
       notify();
       return { status: 'begun', generation };
     },
@@ -93,6 +113,7 @@ export function createAudioOutputController({
 
       persistentUrl = nextUrl;
       sourceBlob = blob;
+      previousResult = false;
       syncPlayingFromElement();
       notify();
       if (previousUrl && previousUrl !== nextUrl) revokeOnce(previousUrl);
@@ -122,7 +143,8 @@ export function createAudioOutputController({
 
     stopPlayback({ resetPosition = true } = {}) {
       if (disposed) return { status: 'disposed' };
-      try { element.pause(); } catch (_) {}
+      generation += 1;
+      pauseOthers(null);
       if (resetPosition) {
         try { element.currentTime = 0; } catch (_) {}
       }
@@ -164,6 +186,7 @@ export function createAudioOutputController({
       if (disposed) return;
       disposed = true;
       generation += 1;
+      for (const audio of media) audio.removeEventListener('play', claimPlayback);
       Object.entries(nativeListeners).forEach(([name, listener]) => element.removeEventListener(name, listener));
       try { element.pause(); } catch (_) {}
       try { element.currentTime = 0; } catch (_) {}
@@ -184,6 +207,7 @@ export function createAudioOutputController({
 
     get blob() { return sourceBlob; },
     get downloadableBlob() { return sourceBlob; },
+    get previousResult() { return previousResult && Boolean(sourceBlob); },
     get playing() { return playing; },
     get hasSource() { return Boolean(persistentUrl); },
     get sourceUrl() { return persistentUrl; },

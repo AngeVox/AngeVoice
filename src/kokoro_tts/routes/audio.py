@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..api_models import TTSRequest
 from ..http_input import limited_form
-from ..prompt_audio import delete_prompt_audio_path, save_prompt_audio_upload, validate_reference_audio_duration
+from ..prompt_audio import delete_prompt_audio_path, save_prompt_audio_upload
 from ..validation import is_no_synthesizable_text_error, model_load_failure_detail, no_synthesizable_text_detail
 from ..service_state import ServiceState
 
@@ -117,6 +117,18 @@ def _request_id_for_http_request(request: Request, state: ServiceState) -> str:
     )
 
 
+def _worker_headers(request) -> dict[str, str]:
+    """No runtime evidence for cache hits or an engine with no attested result."""
+    receipt = getattr(request, "worker_receipt", {})
+    provider = receipt.get("provider")
+    if not isinstance(provider, str) or not provider.isascii() or not provider.isidentifier():
+        return {}
+    if receipt.get("provider_source") != "worker" or not isinstance(receipt.get("fallback"), bool):
+        return {}
+    return {"X-AngeVoice-Provider": provider, "X-AngeVoice-Provider-Source": "worker",
+            "X-AngeVoice-Fallback": str(receipt["fallback"]).lower()}
+
+
 def _audio_json_response(
     *,
     audio_bytes: bytes,
@@ -214,15 +226,14 @@ async def _parse_form_tts_parameters(request: Request, state: ServiceState, requ
         upload_model = selection.canonical_id
         upload = form.get("prompt_audio") or form.get("reference_audio")
         max_upload = state.voice_profiles.upload_limit_bytes(upload_model)
-        prompt_audio_path, prompt_audio_id = await _save_prompt_audio_upload(upload, request_id, max_upload)
-        if prompt_audio_path and upload_model == "zipvoice":
+        # The upload belongs to this HTTP submission, even when a client reuses its request ID.
+        upload_id = state.new_request_id()
+        prompt_audio_path, prompt_audio_id = await _save_prompt_audio_upload(upload, upload_id, max_upload)
+        if prompt_audio_path and state.voice_profiles.supports_profiles(upload_model):
             try:
-                validate_reference_audio_duration(
-                    prompt_audio_path, max_seconds=state.voice_profiles.reference_max_seconds(upload_model)
-                )
-            except HTTPException:
+                await run_in_threadpool(state.voice_profiles.validate_reference, upload_model, prompt_audio_path)
+            except BaseException:
                 delete_prompt_audio_path(prompt_audio_path)
-                prompt_audio_path = None
                 raise
         return {
             "text": form.get("text") or form.get("input") or form.get("prompt"),
@@ -283,7 +294,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
                 response_format=req.response_format,
                 state=state,
             )
-        return StreamingResponse(BytesIO(audio_bytes), media_type=media_type, headers={"X-Request-ID": request_id})
+        return StreamingResponse(BytesIO(audio_bytes), media_type=media_type,
+                                 headers={"X-Request-ID": request_id, **_worker_headers(internal_request)})
 
     @router.post("/api/tts")
     async def tts_post(request: Request, _=Depends(verify_api_key)):

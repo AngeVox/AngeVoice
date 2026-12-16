@@ -71,13 +71,13 @@ VOICE_COUNT=$(echo "$BODY" | jq '.voices | length' 2>/dev/null || echo "0")
 
 section "3. Kokoro WAV Synthesis"
 KOKORO_WAV="/tmp/av_e2e_kokoro.wav"
-check_audio_file "Kokoro WAV" "$(speech_request "kokoro" "测试合成，这是一段中文语音。" "af_xiaobei" "$KOKORO_WAV")" "$KOKORO_WAV" || true
+check_audio_file "Kokoro WAV" "$(speech_request "kokoro" "测试合成，这是一段中文语音。" "zm_010" "$KOKORO_WAV")" "$KOKORO_WAV" || true
 
 section "4. Kokoro WebSocket Stream"
 if command -v websocat >/dev/null 2>&1; then
     WS_URL="${BASE_URL/#http/ws}/ws/v1/tts"
-    WS_PAYLOAD='{ "model":"kokoro", "text":"WebSocket流式测试，需要真实音频和完成帧。", "voice":"af_xiaobei", "format":"pcm_s16le" }'
-    [[ -n "$API_KEY" ]] && WS_PAYLOAD="{ \"model\":\"kokoro\", \"text\":\"WebSocket流式测试，需要真实音频和完成帧。\", \"voice\":\"af_xiaobei\", \"format\":\"pcm_s16le\", \"token\":\"${API_KEY}\" }"
+    WS_PAYLOAD='{ "model":"kokoro", "text":"WebSocket流式测试，需要真实音频和完成帧。", "voice":"zm_010", "format":"pcm_s16le" }'
+    [[ -n "$API_KEY" ]] && WS_PAYLOAD="{ \"model\":\"kokoro\", \"text\":\"WebSocket流式测试，需要真实音频和完成帧。\", \"voice\":\"zm_010\", \"format\":\"pcm_s16le\", \"token\":\"${API_KEY}\" }"
     WS_RESULT=$(printf '%s\n' "$WS_PAYLOAD" | timeout 45 websocat "$WS_URL" 2>/tmp/av_ws_err || echo "ws_error")
     WS_STARTED=$(printf '%s\n' "$WS_RESULT" | jq -s 'map(select(.type == "started")) | length' 2>/dev/null || echo 0)
     WS_AUDIO=$(printf '%s\n' "$WS_RESULT" | jq -s 'map(select(.type == "audio" and ((.data // "") | length) > 100)) | length' 2>/dev/null || echo 0)
@@ -114,7 +114,7 @@ else
 fi
 
 section "7. Cancel / Abort Recovery"
-timeout 2 curl -s -o /tmp/av_e2e_cancel.wav --max-time 10 "${BASE_URL}/v1/audio/speech" -H "Content-Type: application/json" "${AUTH_ARGS[@]}" -d '{"model":"kokoro","input":"这段文字很长需要大量计算，我们会在中途取消它以测试取消功能是否正常工作。让我们继续添加更多文字来确保合成时间足够长以便能够成功取消。再来一些中文内容填充。","voice":"af_xiaobei","speed":0.3}' >/dev/null 2>&1 || true
+timeout 2 curl -s -o /tmp/av_e2e_cancel.wav --max-time 10 "${BASE_URL}/v1/audio/speech" -H "Content-Type: application/json" "${AUTH_ARGS[@]}" -d '{"model":"kokoro","input":"这段文字很长需要大量计算，我们会在中途取消它以测试取消功能是否正常工作。让我们继续添加更多文字来确保合成时间足够长以便能够成功取消。再来一些中文内容填充。","voice":"zm_010","speed":0.3}' >/dev/null 2>&1 || true
 sleep 1
 HEALTH_AFTER=$(curl -s -w '%{http_code}' -o /dev/null "${AUTH_ARGS[@]}" "${BASE_URL}/health" --max-time 5)
 [[ "$HEALTH_AFTER" == "200" ]] && pass "Cancel/abort did not break health endpoint" || fail "Cancel recovery" "Health after cancel: HTTP $HEALTH_AFTER"
@@ -130,7 +130,7 @@ if [[ "$IDLE_TIMEOUT" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk "BEGIN {exit !($IDLE_TIME
     LOADED_AFTER_IDLE=$(echo "$AFTER_IDLE" | jq '[.models[]? | select(.loaded == true)] | length' 2>/dev/null || echo 999)
     [[ "$LOADED_AFTER_IDLE" -eq 0 ]] && pass "Idle unload released all loaded models" || fail "Idle unload" "loaded models after idle=$LOADED_AFTER_IDLE payload=$(echo "$AFTER_IDLE" | head -c 300)"
     RELOAD_WAV="/tmp/av_e2e_reload.wav"
-    check_audio_file "Idle unload + auto reload" "$(speech_request "kokoro" "重载测试。" "af_xiaobei" "$RELOAD_WAV")" "$RELOAD_WAV" || true
+    check_audio_file "Idle unload + auto reload" "$(speech_request "kokoro" "重载测试。" "zm_010" "$RELOAD_WAV")" "$RELOAD_WAV" || true
 else
     skip "Idle unload + reload" "timeout disabled or too long for e2e; set ANGEVOICE_IDLE_TIMEOUT_SECONDS<=60 in test env"
 fi
@@ -139,7 +139,7 @@ section "9. Loop Stress Test ($LOOPS iterations)"
 STRESS_PASS=0; STRESS_FAIL=0
 for i in $(seq 1 "$LOOPS"); do
     OUT="/tmp/av_e2e_stress_${i}.wav"
-    RESP=$(speech_request "kokoro" "压测第${i}轮测试语音合成稳定性。" "af_xiaobei" "$OUT")
+    RESP=$(speech_request "kokoro" "压测第${i}轮测试语音合成稳定性。" "zm_010" "$OUT")
     CODE="${RESP%%:*}"; SIZE=$(stat -c%s "$OUT" 2>/dev/null || echo "0")
     if [[ "$CODE" == "200" && "$SIZE" -gt 1000 ]]; then
         STRESS_PASS=$((STRESS_PASS + 1))

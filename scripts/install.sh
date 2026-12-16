@@ -60,7 +60,7 @@ usage() {
   --status            显示当前容器和访问地址
   --restart           重启已安装画像
   --stop              停止容器但保留网络/配置
-  --uninstall         停止并移除 AngeVoice 容器/网络，不删除模型、输出和配置文件
+  --uninstall         停止并移除 AngeVoice 容器，不删除模型、输出和配置文件
   --reinstall         跳过运行中服务菜单，直接安装/更新
   -h, --help          查看帮助
 USAGE
@@ -83,6 +83,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# --dir is interpreted once, before any helper changes directory.
+if [[ -n "$INSTALL_DIR" && "$INSTALL_DIR" != /* ]]; then INSTALL_DIR="$PWD_DIR/$INSTALL_DIR"; fi
+INSTALL_LOCK=""
+lock_install_dir() {
+  [[ -z "$INSTALL_LOCK" ]] || return 0
+  command -v flock >/dev/null 2>&1 || { echo "请先安装 util-linux（flock）。" >&2; exit 1; }
+  mkdir -p -- "$INSTALL_DIR"
+  INSTALL_DIR="$(cd -- "$INSTALL_DIR" && pwd -P)"
+  exec {INSTALL_LOCK}<"$INSTALL_DIR"
+  flock -n "$INSTALL_LOCK" || { echo "此安装目录已有管理操作，请稍后重试。" >&2; exit 1; }
+}
+
 INSTALL_LIB_DIR="${SCRIPT_DIR}/install/lib"
 if [[ ! -f "${INSTALL_LIB_DIR}/common.sh" ]]; then
   if _bootstrap_is_project_root "$PWD_DIR"; then
@@ -97,11 +109,12 @@ if [[ ! -f "${INSTALL_LIB_DIR}/common.sh" ]]; then
       UPDATE_EXISTING_REPO="true"
     else
       case "$ACTION" in
-        status|restart|stop|uninstall)
+        status|restart|stop|uninstall|menu)
           printf '[ERROR] 未找到 AngeVoice 安装目录：%s。请用 --dir 指定完整的源码目录。\n' "$INSTALL_DIR" >&2
           exit 1
           ;;
       esac
+      lock_install_dir
       clone_install_repo "$INSTALL_DIR"
       UPDATE_EXISTING_REPO="false"
     fi
@@ -135,35 +148,59 @@ detect_install_dir() {
   printf '%s\n' "$FALLBACK_INSTALL_DIR"
 }
 
-running_angevoice_containers() {
-  docker ps --format '{{.Names}}' | grep -E '^angevoice-(cpu|gpu|legacy-gpu)$' || true
+# Never infer ownership from a globally visible container name alone.
+owned_instances() {
+  local target="${1:-}" inventory id name profile details owner running service policy
+  inventory="$(docker ps -a --no-trunc --filter name=angevoice- --format '{{.ID}} {{.Names}}')" || return 1
+  while read -r id name; do
+    profile="$(profile_for_container_name "$name")"
+    [[ -n "$profile" ]] || continue
+    details="$(docker inspect --type container --format \
+      '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.HostConfig.RestartPolicy.Name}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")" || return 1
+    IFS='|' read -r running service policy owner <<< "$details"
+    if [[ "$service" != "$name" || ! "$owner" -ef "$INSTALL_DIR/docker/$profile" ]]; then
+      [[ "$profile" != "$target" ]] || fail "同名容器 $name 不属于本安装目录，已中止。"
+      continue
+    fi
+    printf '%s %s %s %s\n' "$profile" "$id" "$running" "${policy:-no}"
+  done <<< "$inventory"
 }
 
-all_angevoice_containers() {
-  docker ps -a --format '{{.Names}}' | grep -E '^angevoice-(cpu|gpu|legacy-gpu)$' || true
+running_angevoice_containers() {
+  awk '$3 == "true" { print "angevoice-" $1 }' <<< "$OWNED"
 }
 
 detect_active_profile() {
-  local container profile
-  container="$(running_angevoice_containers | head -n1 || true)"
-  if [[ -z "$container" ]]; then
-    container="$(all_angevoice_containers | head -n1 || true)"
+  local profile
+  profile="$(awk '$3 == "true" { print $1; exit }' <<< "$OWNED")"
+  if [[ -z "$profile" ]]; then
+    profile="$(awk 'NF && $4 != "no" { print $1; exit }' <<< "$OWNED")"
   fi
-  profile="$(profile_for_container_name "$container")"
-  if [[ -n "$profile" ]]; then
-    echo "$profile"
-  else
-    recommend_profile
-  fi
+  if [[ -n "$profile" ]]; then echo "$profile"; else recommend_profile; fi
 }
 
-ensure_repo() {
+# Fetch under the installation lock. With an existing instance, check the incoming
+# image before advancing the checkout (old releases may still bind the host UI).
+prepare_checkout() {
+  RELEASE_ROOT="$INSTALL_DIR"
+  PENDING_REVISION=""
   if [[ -e "$INSTALL_DIR/.git" ]]; then
     if [[ "$UPDATE_EXISTING_REPO" == "true" ]] || ! is_project_root "$INSTALL_DIR"; then
       if git -C "$INSTALL_DIR" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
         git -C "$INSTALL_DIR" fetch || fail "拉取更新失败，已保留现有安装。"
-        git -C "$INSTALL_DIR" merge --ff-only --no-autostash --no-overwrite-ignore '@{upstream}' \
-          || fail "无法快速前进更新。请保留或迁移本地改动后重试。"
+        local revision
+        revision="$(git -C "$INSTALL_DIR" rev-parse --verify '@{upstream}')"
+        if ! git -C "$INSTALL_DIR" merge-base --is-ancestor "$revision" HEAD; then
+          git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD "$revision" || fail "无法快速前进更新，请先处理分叉。"
+          PENDING_REVISION="$revision"
+          if [[ -n "$OWNED" ]]; then
+            RELEASE_ROOT="$TX/incoming"
+            mkdir "$RELEASE_ROOT"
+            git -C "$INSTALL_DIR" archive "$revision" docker scripts/install/lib | tar -x -C "$RELEASE_ROOT"
+          else
+            activate_checkout
+          fi
+        fi
       else
         warn "当前检出未关联上游分支，将使用已检出的版本。"
       fi
@@ -171,8 +208,15 @@ ensure_repo() {
   elif ! is_project_root "$INSTALL_DIR"; then
     clone_install_repo "$INSTALL_DIR"
   fi
-  is_project_root "$INSTALL_DIR" || fail "安装目录缺少 AngeVoice 配置，请核对当前检出：$INSTALL_DIR"
-  log "使用当前项目目录：$INSTALL_DIR"
+  is_project_root "$RELEASE_ROOT" || fail "安装目录缺少配置：$RELEASE_ROOT"
+}
+
+activate_checkout() {
+  if [[ -n "$PENDING_REVISION" ]]; then
+    git -C "$INSTALL_DIR" merge --ff-only --no-autostash --no-overwrite-ignore "$PENDING_REVISION" \
+      || fail "无法快速前进更新。请保留或迁移本地改动后重试。"
+    PENDING_REVISION=""
+  fi
 }
 
 install_shortcut() {
@@ -186,10 +230,7 @@ install_shortcut() {
     mkdir -p "$wrapper_dir"
     target="$wrapper_dir/${SHORTCUT_NAME}"
   fi
-  cat > "$target" <<EOF_WRAPPER
-#!/usr/bin/env bash
-exec bash "${script_path}" --dir "${INSTALL_DIR}" --menu "\$@"
-EOF_WRAPPER
+  printf '#!/usr/bin/env bash\nexec bash %q --dir %q --menu "$@"\n' "$script_path" "$INSTALL_DIR" > "$target"
   chmod +x "$target"
   log "管理命令已安装：$target"
   if [[ "$target" == "$HOME/.local/bin/${SHORTCUT_NAME}" ]]; then
@@ -255,7 +296,7 @@ choose_action_menu() {
   echo "  1) 安装/更新并启动"
   echo "  2) 重启当前画像"
   echo "  3) 停止容器（保留配置/数据）"
-  echo "  4) 一键卸载（移除容器/网络，保留配置/数据）"
+  echo "  4) 一键卸载（移除容器，保留配置/数据）"
   echo "  5) 查看状态和访问地址"
   echo "  6) 退出"
   read -r -p "输入 [1/2/3/4/5/6，默认 5]: " action_choice
@@ -288,39 +329,26 @@ choose_action_if_running() {
   choose_action_menu
 }
 
-compose_do_all_profiles() {
-  local cmd="$1" found="false" dir
-  cd "$INSTALL_DIR"
-  for dir in docker/cpu docker/gpu docker/legacy-gpu; do
-    if [[ -f "$dir/docker-compose.yml" ]]; then
-      found="true"
-      log "执行 ${cmd}：$dir"
-      case "$cmd" in
-        down) (cd "$dir" && docker compose down --remove-orphans) || warn "停止 $dir 失败，可能此前未启动。" ;;
-        stop) (cd "$dir" && docker compose stop) || warn "停止 $dir 失败，可能此前未启动。" ;;
-      esac
-    fi
-  done
-  [[ "$found" == "true" ]] || warn "未找到 Docker Compose 配置目录。"
-}
-
-uninstall_all_profiles() {
-  compose_do_all_profiles down
-  log "卸载完成：容器和网络已停止/移除，模型、输出和配置文件已保留。"
-  log "项目目录：$INSTALL_DIR"
-}
-
-stop_all_profiles() {
-  compose_do_all_profiles stop
-  log "停止完成：配置、模型和输出文件已保留。"
-}
-
-restart_profile() {
-  local profile="$1" compose_dir
-  compose_dir="$(compose_dir_for_profile "$profile")"
-  log "重启画像：$profile"
-  cd "$INSTALL_DIR/$compose_dir"
-  docker compose restart || docker compose up -d
+manage_instances() {
+  local action="$1" profile id running policy active
+  active="$(detect_active_profile)"
+  [[ -n "$OWNED" ]] || fail "此目录没有已安装的 AngeVoice 容器。"
+  while read -r profile id running policy; do
+    case "$action" in
+      restart)
+        if [[ "$profile" == "$active" && "$policy" != no ]]; then
+          docker restart "$id"
+          print_access_info "$profile"
+          return
+        fi ;;
+      stop) if [[ "$running" == true ]]; then docker stop "$id"; fi ;;
+      uninstall)
+        if [[ "$running" == true ]]; then docker stop "$id"; fi
+        docker rm "$id" ;;
+    esac
+  done <<< "$OWNED"
+  [[ "$action" != restart ]] || fail "没有可重启的当前画像，请先安装。"
+  log "操作完成：已保留模型、输出、配置与网络。"
 }
 
 print_api_key_hint() {
@@ -351,41 +379,41 @@ print_status() {
   log "项目目录：$INSTALL_DIR"
   log "当前/推荐画像：$profile"
   echo "容器状态："
-  docker ps -a --filter "name=angevoice-" --format '  {{.Names}}	{{.Status}}	{{.Ports}}' || true
+  local id running policy name
+  while read -r name id running policy; do
+    [[ -n "$id" ]] || continue
+    docker ps -a --filter "id=$id" --format '  {{.Names}}  {{.Status}}  {{.Ports}}'
+  done <<< "$OWNED"
   print_access_info "$profile"
 }
 
 main() {
   INSTALL_DIR="$(detect_install_dir)"
+  case "$ACTION" in
+    status|restart|stop|uninstall|menu)
+      is_project_root "$INSTALL_DIR" || fail "未找到完整安装目录：$INSTALL_DIR" ;;
+  esac
+  unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES
   check_docker
+  lock_install_dir
+  OWNED="$(owned_instances)"
   choose_action_if_running
+  case "$ACTION" in
+    status) print_status; return ;;
+    restart|stop|uninstall) manage_instances "$ACTION"; return ;;
+  esac
 
-  if [[ "$ACTION" == "status" ]]; then
-    print_status
-    exit 0
-  fi
-  if [[ "$ACTION" == "stop" ]]; then
-    stop_all_profiles
-    exit 0
-  fi
-  if [[ "$ACTION" == "uninstall" ]]; then
-    if ! is_project_root "$INSTALL_DIR" && [[ ! -d "$INSTALL_DIR" ]]; then
-      fail "未找到安装目录：$INSTALL_DIR。可使用 --dir 指定项目目录。"
-    fi
-    uninstall_all_profiles
-    exit 0
-  fi
-
+  TX="$(mktemp -d)"
+  trap 'if [[ ! -f "$TX/keep" ]]; then rm -rf -- "$TX"; fi' EXIT
+  prepare_checkout
+  # A downloaded launcher may have found older helper modules in the checkout.
+  for module in common.sh network.sh docker.sh transaction.sh; do
+    [[ -f "$RELEASE_ROOT/scripts/install/lib/$module" ]] || fail "请使用完整的新版安装目录。"
+    source "$RELEASE_ROOT/scripts/install/lib/$module"
+  done
   check_network
   local profile
   profile="$(recommend_profile)"
-  if [[ "$ACTION" == "restart" ]]; then
-    profile="$(detect_active_profile)"
-    restart_profile "$profile"
-    print_access_info "$profile"
-    exit 0
-  fi
-
   if [[ "$NON_INTERACTIVE" != "true" ]]; then
     local gpu_name
     gpu_name="$(detect_gpu_name || true)"
@@ -400,12 +428,8 @@ main() {
     read -r -p "使用画像 [$profile]，可输入 cpu/gpu/legacy-gpu 覆盖: " chosen
     profile="${chosen:-$profile}"
   fi
-  ensure_repo
-  # The remote launcher may have loaded this module from the previous checkout.
-  # shellcheck source=/dev/null
-  source "$INSTALL_DIR/scripts/install/lib/docker.sh"
-  prepare_config
-  prepare_model_dirs
+  compose_dir_for_profile "$profile" >/dev/null
+  OWNED="$(owned_instances "$profile")"
   run_compose "$profile"
   install_shortcut
   log "安装完成。"

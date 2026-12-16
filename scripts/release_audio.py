@@ -1,0 +1,151 @@
+"""Bind five-model HTTP/WS reports to a local digest-pinned container, never a supplied URL."""
+from __future__ import annotations
+
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+
+if __package__:
+    from .release_images import SHA, TARGETS, canonical, require, validate_lock
+else:
+    from release_images import SHA, TARGETS, canonical, require, validate_lock
+
+MODELS = ("kokoro", "moss", "zipvoice", "cosyvoice3", "ming-omni")
+CASES = {(m, c) for m in MODELS for c in ("short", "long", "ws")}
+NATIVE = {"cosyvoice3", "ming-omni"}
+# Check the worker against release requirements, independently of container settings.
+CUDA_MODELS = {"cpu": (), "gpu": MODELS, "legacy-gpu": MODELS}
+
+
+def check_worker_provider(profile, row):
+    model = row["model"]
+    label = f"{profile}/{model}/{row['case']}"
+    actual = row.get("provider")
+    require(row.get("provider_source") == "worker" and actual not in (None, "", "unknown"),
+            f"{label}: actual worker provider required")
+    cuda = model in CUDA_MODELS[profile]
+    # ZipVoice's worker reports the backend, not the requested device name.
+    if model == "zipvoice":
+        expected = "cuda_pytorch" if cuda else "cpu_onnx_int8"
+    else:
+        expected = "cuda" if cuda else "cpu"
+    require(actual == expected, f"{label}: expected worker provider {expected}, got {actual!r}")
+    require(row.get("fallback") is False, f"{label}: worker must explicitly report fallback=false")
+
+
+def check_rows(profile, gate, rows):
+    require(profile in CUDA_MODELS, "Unknown release provider profile")
+    require(gate["passed"] is True and gate["stream"] is True and gate["cache_enabled"] is False
+            and gate["failed"] == 0 and gate["completed"] == len(rows) == len(CASES),
+            "Real, uncached five-model audio and WebSocket results required")
+    require({(r["model"], r["case"]) for r in rows} == CASES, "Missing or repeated audio probe")
+    for r in rows:
+        require("error" not in r and r["review"] == [] and re.fullmatch(SHA, r["sha256"]), "Invalid audio report")
+        check_render(profile, r)
+
+
+def check_render(profile, r):
+    check_worker_provider(profile, r)
+    if profile in ("gpu", "legacy-gpu") and r["model"] in NATIVE and r["case"] == "ws":
+        mode = "native" if r["model"] == "ming-omni" else "segmented"
+        require(r["stream_mode"] == mode == r["declared_stream"] and r["stream_fallback"] is False
+                and r["chunks"] >= (2 if mode == "native" else 1), f"{profile}/{r['model']}/ws: Invalid CUDA stream result")
+
+
+def validate_reports(lock, reports):
+    pending = {(p, arch) for p, arches in TARGETS.items() for arch in arches}
+    for report in reports:
+        profile, arch = key = report["profile"], report["arch"]
+        require(key in pending, "Unexpected or duplicate hardware report")
+        pending.remove(key)
+        require(report["set_sha256"] == sha256(canonical(lock)).hexdigest()
+                and report["digest"] == lock["images"][profile], "Report was produced for a different image set")
+        check_rows(profile, report["gate"], report["rows"])
+    require(not pending, f"Missing hardware reports: {sorted(pending)}")
+
+
+def check_native_provenance(provenance, expected_hash, profile, arch):
+    backend = {"cpu": "cpu", "gpu": "cu126", "legacy-gpu": "cu118"}[profile]
+    require(provenance.get("manifest_sha256") == expected_hash, "Different native bundle")
+    require(provenance.get("variant") == f"{backend}-{arch}", "Wrong native variant")
+
+
+def inspect_target(lock, profile, container):
+    template = ('{{.Id}}|{{.Image}}|{{.State.StartedAt}}|{{.State.Running}}|{{.Config.Image}}|'
+                '{{json .NetworkSettings.Ports}}|{{range .Mounts}}{{.Destination}};{{end}}')
+    raw = subprocess.check_output(["docker", "inspect", "--type", "container", "--format", template, container],
+                                  text=True).strip()
+    cid, image, started, running, ref, ports, mounts = raw.split("|", 6)
+    repo = "maxblack777/angevoice-" + profile
+    digest = lock["images"][profile]
+    require(running == "true" and ref in (f"{repo}@{digest}", f"{repo}:{lock['tag']}@{digest}"),
+            "Start a local container pinned to the approved digest")
+    allowed = {"/app/" + p for p in ("models", "prompts", "outputs", "config", "credentials", "logs")}
+    require(set(mounts.split(";")) - {""} <= allowed, "Do not substitute runtime or UI mounts")
+    binding, = json.loads(ports)["8000/tcp"]
+    require(binding["HostIp"] == "127.0.0.1" and binding["HostPort"].isdigit(), "Use one loopback-only port")
+    fmt = '{{.Os}}|{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{json .RepoDigests}}'
+    info = subprocess.check_output(["docker", "image", "inspect", "--format", fmt, image], text=True).strip()
+    system, arch, revision, digests = info.split("|", 3)
+    require(system == "linux" and arch == {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+            and arch in TARGETS[profile] and revision == lock["revision"] and f"{repo}@{digest}" in json.loads(digests),
+            "Wrong platform, digest or revision")
+    provenance = subprocess.check_output(["docker", "exec", cid, "cat", "/opt/angevoice/native/provenance.json"])
+    check_native_provenance(json.loads(provenance), lock["native_sha256"], profile, arch)
+    return cid, image, started, arch, "http://127.0.0.1:" + binding["HostPort"]
+
+
+def probe(lock, profile, container, out):
+    before = inspect_target(lock, profile, container)
+    script = Path(__file__).with_name("speech_matrix.py")
+    subprocess.run([sys.executable, str(script), "--gate", "--models", ",".join(MODELS), "--stream",
+                    "--release-profile", profile],
+                   env={**os.environ, "BASE_URL": before[-1], "OUT_DIR": str(out),
+                        "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}, check=True)
+    require(inspect_target(lock, profile, container) == before, "Container changed during audio testing")
+    gate = json.loads((out / "gate.json").read_bytes())
+    rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
+    check_rows(profile, gate, rows)
+    if profile in ("gpu", "legacy-gpu"):
+        from check_native_cuda import check_audio
+        check_audio(out)
+    for row in rows:
+        wav = out / f"{row['model']}-{row['case']}.wav"
+        require(sha256(wav.read_bytes()).hexdigest() == row["sha256"], "Audio checksum mismatch")
+    public = ("model", "case", "review", "sha256", "provider_source", "provider", "fallback", "stream_mode",
+              "declared_stream", "stream_fallback", "chunks")
+    report = {"profile": profile, "arch": before[-2], "digest": lock["images"][profile],
+              "set_sha256": sha256(canonical(lock)).hexdigest(), "gate": gate,
+              "rows": [{k: r[k] for k in public if k in r} for r in rows]}
+    (out / "evidence.json").write_bytes(canonical(report))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lock", type=Path)
+    parser.add_argument("--profile", choices=TARGETS)
+    parser.add_argument("--container")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--combine", type=Path, nargs=4)
+    args = parser.parse_args()
+    lock = json.loads(args.lock.read_bytes())
+    validate_lock(lock, lock["tag"])
+    if args.combine:
+        reports = [json.loads(p.read_bytes()) for p in args.combine]
+        validate_reports(lock, reports)
+        args.out.write_bytes(canonical(reports))
+        print("Reviewed report SHA-256:", sha256(canonical(reports)).hexdigest())
+    elif args.profile and args.container:
+        probe(lock, args.profile, args.container, args.out)
+    else:
+        parser.error("Provide --profile and --container, or --combine with the four reports")
+
+
+if __name__ == "__main__":
+    main()

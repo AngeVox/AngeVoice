@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 ARG PYTHON_VERSION=3.12.16
 FROM python:${PYTHON_VERSION}-slim-bookworm
 
@@ -9,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
     libsndfile1 \
-    libgomp1 \
+    libgomp1 libatomic1 libstdc++6 \
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
@@ -103,7 +104,24 @@ RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline
 RUN python3 scripts/check_runtime_audio_io.py
 
 # 同时验证实际工具版本与分词资源读取，避免旧上限或基础镜像工具残留。
-RUN python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
+RUN python3 -c "from importlib.metadata import version; import jieba, tempfile; scratch = tempfile.TemporaryDirectory(); jieba.dt.tmp_dir = scratch.name; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); scratch.cleanup(); print('Packaging tools and jieba smoke check: OK')"
+
+# The release workflow requires a pinned native bundle. Local dev builds may omit it.
+ARG TARGETARCH
+ARG NATIVE_BUNDLE_REQUIRED=0
+ARG NATIVE_MANIFEST_SHA256
+RUN --mount=type=bind,source=.,target=/release-inputs,ro \
+    set -eu; \
+    if [ -n "${NATIVE_MANIFEST_SHA256:-}" ]; then \
+      python3 /app/scripts/stage_native_runtime.py \
+        --bundle /release-inputs/docker/native-bundle --profile cpu \
+        --arch "$TARGETARCH" --manifest-sha256 "$NATIVE_MANIFEST_SHA256" \
+        --dest /opt/angevoice/native; \
+    elif [ "$NATIVE_BUNDLE_REQUIRED" != 0 ]; then \
+      echo "Missing NATIVE_MANIFEST_SHA256: a release requires the native runtime bundle." >&2; exit 1; \
+    fi
+COPY licenses/native/ /opt/angevoice/native-licenses/
+ENV ANGEVOICE_NATIVE_ROOT=/opt/angevoice/native ANGEVOICE_NATIVE_PROVIDER=cpu
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

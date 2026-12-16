@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from ..audio import normalize_browser_preview_wav_to_pcm16_bytes, normalize_reference_wav_to_pcm16_bytes
 from ..http_input import FORM_OVERHEAD_BYTES, limited_form
 from ..service_state import ServiceState
-from ..zipvoice.assets import ZipVoiceAssetManager
+from ..services.voice_profile_service import SHARED_LIBRARY
 
 
 def _recommendations() -> list[str]:
@@ -33,19 +33,8 @@ class VoiceProfileMetadataPatch(BaseModel):
     tags: list[str] | None = None
 
 
-def _duration_seconds(content: bytes) -> float | None:
-    try:
-        import soundfile as sf
-        info = sf.info(BytesIO(content))
-        return float(info.frames / info.samplerate) if info.samplerate else None
-    except Exception:
-        return None
-
-
 def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     router = APIRouter()
-    cfg = state.cfg
-    assets = ZipVoiceAssetManager(cfg)
     # 在通用配置档案服务接缝后注册 ZipVoice 专用参考提示。
     # 未来的适配器可注册自己的提示，无需更改 Studio 或公共路由。
     state.voice_profiles.register_recommended_prompts("zipvoice", _recommendations())
@@ -68,22 +57,21 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
             content = await upload.read(max_bytes + 1)
             if len(content) > max_bytes:
                 raise HTTPException(status_code=413, detail=f"{model} 参考音频超过大小限制")
-            duration = _duration_seconds(content)
-            if duration is None:
-                raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
-            max_seconds = state.voice_profiles.reference_max_seconds(model)
-            if duration > max_seconds:
-                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。请裁剪后重试。")
+            duration = await run_in_threadpool(state.voice_profiles.validate_reference, model, BytesIO(content))
             try:
-                normalized_content = normalize_reference_wav_to_pcm16_bytes(content)
-                profile = state.voice_profiles.save(
-                    model, voice_id=str(form.get("voice_id") or ""), name=str(form.get("name") or ""),
+                normalized_content = await run_in_threadpool(normalize_reference_wav_to_pcm16_bytes, content)
+                profile = await run_in_threadpool(
+                    state.voice_profiles.save, model, voice_id=str(form.get("voice_id") or ""), name=str(form.get("name") or ""),
                     prompt_text=str(form.get("prompt_text") or ""), audio_bytes=normalized_content, filename=str(upload.filename),
+                    replace_version=str(form["replace_version"]).strip() if "replace_version" in form else None,
+                    **({"duration_seconds": duration} if model == SHARED_LIBRARY else {}),
                 )
+            except FileExistsError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             state.cache_clear()
-            return {"ok": True, "engine": model, "profile": profile, "duration_seconds": round(duration, 3), "duration_warning": "为加快合成，ZipVoice 官方建议使用少于 3 秒的单人录音。" if duration > 3 else ""}
+            return {"ok": True, "engine": model, "profile": profile, "duration_seconds": round(duration, 3), "duration_warning": "为加快合成，ZipVoice 官方建议使用少于 3 秒的单人录音。" if model == "zipvoice" and duration > 3 else ""}
 
     async def preview_reference_for_engine(engine: str, request: Request) -> Response:
         model = require_profile_engine(engine)
@@ -97,12 +85,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
             content = await upload.read(max_bytes + 1)
             if len(content) > max_bytes:
                 raise HTTPException(status_code=413, detail=f"{model} 参考音频超过大小限制")
-            duration = _duration_seconds(content)
-            if duration is None:
-                raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效 WAV 文件")
-            max_seconds = state.voice_profiles.reference_max_seconds(model)
-            if duration > max_seconds:
-                raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒，当前 {duration:.2f} 秒。请裁剪后重试。")
+            duration = await run_in_threadpool(state.voice_profiles.validate_reference, model, BytesIO(content))
             try:
                 normalized = normalize_browser_preview_wav_to_pcm16_bytes(content)
             except Exception as exc:
@@ -111,7 +94,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
                 "X-AngeVoice-Audio-Contract": "PCM16_MONO_24000", "X-AngeVoice-Duration-Seconds": f"{duration:.3f}",
                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
             }
-            if duration > 3:
+            if model == "zipvoice" and duration > 3:
                 headers["X-AngeVoice-Reference-Warning"] = "exceeds-recommended-duration"
             return Response(content=normalized, media_type="audio/wav", headers=headers)
 
@@ -134,7 +117,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     @router.get("/v1/reference-audio/{engine}/recommended-prompts")
     async def engine_recommended_prompts(engine: str, _=Depends(verify_api_key)):
         model = require_profile_engine(engine)
-        return {"engine": model, "recommended_duration_seconds": "<3", "maximum_duration_seconds": state.voice_profiles.reference_max_seconds(model), "items": state.voice_profiles.recommended_prompts(model)}
+        return {"engine": model, "recommended_duration_seconds": "<3" if model == "zipvoice" else None, "maximum_duration_seconds": state.voice_profiles.reference_max_seconds(model), "items": state.voice_profiles.recommended_prompts(model)}
 
     @router.get("/v1/zipvoice/recommended-prompts")
     async def recommended_prompts(_=Depends(verify_api_key)):
@@ -149,13 +132,13 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     @router.get("/v1/voice-profiles/verify")
     async def verify_voice_profiles(engine: str = "zipvoice", voice_id: str | None = None, _=Depends(verify_api_key)):
         model = require_profile_engine(engine)
-        return state.voice_profiles.verify(model, voice_id)
+        return await run_in_threadpool(state.voice_profiles.verify, model, voice_id)
 
     @router.patch("/v1/voice-profiles/{engine}/{voice_id}")
     async def update_voice_profile(engine: str, voice_id: str, req: VoiceProfileMetadataPatch, _=Depends(verify_api_key)):
         model = require_profile_engine(engine)
         try:
-            profile = state.voice_profiles.update_metadata(model, voice_id, **req.model_dump())
+            profile = await run_in_threadpool(state.voice_profiles.update_metadata, model, voice_id, **req.model_dump())
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -170,7 +153,7 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     async def delete_voice_profile(engine: str, voice_id: str, _=Depends(verify_api_key)):
         model = require_profile_engine(engine)
         try:
-            deleted = state.voice_profiles.delete(model, voice_id)
+            deleted = await run_in_threadpool(state.voice_profiles.delete, model, voice_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if deleted:
@@ -211,16 +194,5 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     @router.get("/v1/zipvoice/profiles/{voice_id}/reference.wav")
     async def get_reference(voice_id: str, _=Depends(verify_api_key)):
         return await reference_audio_for_profile("zipvoice", voice_id)
-
-    @router.get("/v1/zipvoice/assets")
-    async def asset_status(_=Depends(verify_api_key)):
-        return assets.status()
-
-    @router.post("/v1/zipvoice/assets/ensure")
-    async def ensure_assets(_=Depends(verify_api_key)):
-        try:
-            return await run_in_threadpool(assets.ensure)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     return router

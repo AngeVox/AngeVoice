@@ -1,0 +1,19 @@
+# Development only: intentionally distinct from a versioned release image.
+services:
+  angevoice-cpu:
+    image: angevoice-cpu:dev
+    build:
+      context: ../..
+      dockerfile: docker/cpu/Dockerfile
+      args:
+        NATIVE_BUNDLE_REQUIRED: "${NATIVE_BUNDLE_REQUIRED:-0}"
+        NATIVE_MANIFEST_SHA256: "${NATIVE_MANIFEST_SHA256:-}"
+        # 固定 PyTorch 版本，NAS/家用服务器复现更稳定。
+        PYTORCH_VERSION: "2.13.0"
+        # CPU 镜像预装 MOSS CPU runtime，CUDA 模型默认隐藏。
+        INSTALL_MOSS: "true"
+        INSTALL_ZIPVOICE: "true"
+    volumes:
+      - ../../src/kokoro_tts/templates/index.html:/app/src/kokoro_tts/templates/index.html:ro
+      - ../../src/kokoro_tts/templates/admin.html:/app/src/kokoro_tts/templates/admin.html:ro
+      - ../../src/kokoro_tts/static:/app/src/kokoro_tts/static:ro

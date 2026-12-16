@@ -105,8 +105,8 @@ class MossAdapter:
         return capabilities_for(self.public_id, self._cfg, provider=self._requested_provider)
 
     def _provider_status(self, metadata: dict[str, Any]) -> ProviderStatus:
-        actual = str(metadata.get("actual_provider") or self._requested_provider).strip().lower()
-        fallback = actual != self._requested_provider
+        actual = str(metadata.get("actual_provider") or "").strip().lower() or None
+        fallback = bool(actual and actual != self._requested_provider)
         reason = ""
         if fallback:
             self_test = metadata.get("self_test")

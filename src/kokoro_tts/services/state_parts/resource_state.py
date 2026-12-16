@@ -12,6 +12,17 @@ from uuid import uuid4
 from ...audio_formats import normalize_response_format as normalize_public_audio_format
 
 logger = logging.getLogger(__name__)
+_OUTPUT_DATE = re.compile(r"[0-9]{8}")
+_OUTPUT_NAME = re.compile(r"[0-9]{6}_.+_[a-f0-9]{32}\.(wav|mp3|ogg|m4a|pcm_s16le)")
+
+
+def _managed_output_files(root: Path):
+    for day in root.iterdir():
+        if day.is_symlink() or not _OUTPUT_DATE.fullmatch(day.name) or not day.is_dir():
+            continue
+        for item in day.iterdir():
+            if not item.is_symlink() and _OUTPUT_NAME.fullmatch(item.name) and item.is_file():
+                yield item
 
 
 class ResourceStateMixin:
@@ -47,10 +58,8 @@ class ResourceStateMixin:
         """确认当前没有用户请求、WebSocket 连接或已加载模型。"""
         if self.active_websocket_connections > 0:
             return False
-        with self.request_lock:
-            active_statuses = {"queued", "running", "streaming", "loading", "processing", "cancelling"}
-            if any(str(item.get("status", "")).lower() in active_statuses for item in self.active_requests.values()):
-                return False
+        if self.has_inflight_requests():
+            return False
         try:
             models = self.model_manager.list_models()
         except Exception:
@@ -83,12 +92,12 @@ class ResourceStateMixin:
         timer.start()
 
     def _perform_idle_restart(self, unloaded_models: list[str], reason: str) -> None:
-        if not self._idle_restart_safe():
+        if not self.cfg.restart_after_idle_unload_enabled or not self._idle_restart_safe():
             with self._idle_restart_lock:
                 self._idle_restart_scheduled = False
                 self._idle_restart_reason = ""
                 self._idle_restart_models = []
-            logger.info("空闲彻底清理已取消：退出前检测到新请求、连接或已加载模型")
+            logger.info("空闲彻底清理已取消：功能已关闭，或检测到新请求、连接或已加载模型")
             return
         exit_code = int(getattr(self.cfg, "restart_after_idle_unload_exit_code", 75) or 0)
         logger.warning(
@@ -141,7 +150,8 @@ class ResourceStateMixin:
         else:
             ext = "wav"
         day = time.strftime("%Y%m%d")
-        output_dir = Path(self.cfg.output_dir).expanduser() / day
+        root = self._managed_output_root()
+        output_dir = root / day
         timestamp = time.strftime("%H%M%S")
         filename = "_".join(
             [
@@ -149,10 +159,13 @@ class ResourceStateMixin:
                 self._safe_filename_part(request_id, "request"),
                 self._safe_filename_part(model_id, "model"),
                 self._safe_filename_part(voice, "voice"),
+                uuid4().hex,
             ]
         )
         target = output_dir / f"{filename}.{ext}"
         with self.output_lock:
+            if root.is_symlink() or output_dir.is_symlink():
+                raise OSError("Managed output directory must not be a symlink")
             output_dir.mkdir(parents=True, exist_ok=True)
             temporary = output_dir / f".angevoice-output-{uuid4().hex}.tmp"
             handle = temporary.open("xb")
@@ -170,18 +183,17 @@ class ResourceStateMixin:
         self.inc_stat("outputs_saved_total")
         return target
 
+    def _managed_output_root(self) -> Path:
+        return Path(self.cfg.output_dir).expanduser() / "angevoice-generated"
+
     def _prune_outputs_locked(self) -> None:
         max_files = int(getattr(self.cfg, "output_max_files", 0) or 0)
         if max_files <= 0:
             return
-        root = Path(self.cfg.output_dir).expanduser()
-        if not root.exists():
+        root = self._managed_output_root()
+        if root.is_symlink() or not root.is_dir():
             return
-        files = [
-            item
-            for item in root.rglob("*")
-            if item.is_file() and item.suffix.lower() in {".wav", ".mp3", ".ogg", ".m4a", ".pcm_s16le"}
-        ]
+        files = list(_managed_output_files(root))
         overflow = len(files) - max_files
         if overflow <= 0:
             return

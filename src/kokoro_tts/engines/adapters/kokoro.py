@@ -142,7 +142,7 @@ class KokoroAdapter:
             metadata = dict(value) if isinstance(value, dict) else {}
         else:
             metadata = dict(self._worker.last_metadata)
-            metadata.update({"loaded": self.is_loaded, "device": metadata.get("device") or self._cfg.device})
+            metadata.update({"loaded": self.is_loaded, "device": metadata.get("device")})
         metadata.update(self.capabilities().as_dict())
         metadata.update({
             "id": self.public_id, "name": self.public_name, "backend": self.backend,

@@ -29,6 +29,7 @@ from .routes import (
 )
 from .security import make_verify_api_key
 from .service_state import ServiceState
+from .resources.cpu_budget import bind_cpu_budget
 from .rate_limit import GlobalQueueMiddleware, RateLimitMiddleware
 from .static_assets import StaticAssetManifest
 
@@ -39,6 +40,7 @@ _WORKER_ENV_EXPORTS = {
     "KOKORO_MODEL_DIR": "model_path",
     "KOKORO_DEVICE": "device",
     "ANGEVOICE_DEPLOYMENT_PROFILE": "deployment_profile",
+    "ANGEVOICE_CPU_LIMIT_PERCENT": "cpu_limit_percent",
     "ANGEVOICE_ACCESS_LOG_ENABLED": "access_log_enabled",
     "KOKORO_DEFAULT_VOICE": "default_voice",
     "KOKORO_PREFETCH_VOICES": "kokoro_prefetch_voices",
@@ -124,6 +126,10 @@ _WORKER_ENV_EXPORTS = {
     "ZIPVOICE_NUM_STEPS": "zipvoice_num_steps",
     "ZIPVOICE_PROMPT_UPLOAD_MAX_BYTES": "zipvoice_prompt_upload_max_bytes",
     "ZIPVOICE_PROMPT_AUDIO_MAX_SECONDS": "zipvoice_prompt_audio_max_seconds",
+    "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS": "cosyvoice3_prompt_audio_max_seconds",
+    "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS": "ming_omni_prompt_audio_max_seconds",
+    "COSYVOICE3_SEED": "cosyvoice3_seed",
+    "MING_OMNI_SEED": "ming_omni_seed",
     "ZIPVOICE_GUIDANCE_SCALE": "zipvoice_guidance_scale",
     "ZIPVOICE_T_SHIFT": "zipvoice_t_shift",
     "ZIPVOICE_TARGET_RMS": "zipvoice_target_rms",
@@ -236,6 +242,7 @@ def create_app(config: Optional[TTSConfig] = None, engine: Optional[TTSEngine] =
 
     cfg = config or load_config()
     cfg.validate_security()
+    bind_cpu_budget(cfg)
     manager = EngineManager(cfg, initial_engine=engine)
     try:
         state = ServiceState(cfg, engine, model_manager=manager)
@@ -255,16 +262,24 @@ def create_app(config: Optional[TTSConfig] = None, engine: Optional[TTSEngine] =
             # 选择 Studio 默认值不应强制将权重加载到 PID 1。
             # 可选的启动预加载始终遵循配置的适配器/worker 路径。
             state.model_manager.switch_model(cfg.default_model, load=False)
-            if bool(getattr(cfg, "startup_preload_enabled", False)):
+            skip_preload = os.environ.get("ANGEVOICE_SKIP_STARTUP_PRELOAD", "").strip().lower() in {"1", "true", "yes", "on"}
+            preload_enabled = bool(getattr(cfg, "startup_preload_enabled", False))
+            if preload_enabled and skip_preload:
+                logger.warning("Startup preload bypassed by ANGEVOICE_SKIP_STARTUP_PRELOAD")
+            if cfg.startup_preload_enabled and not skip_preload:
                 preload_model = str(getattr(cfg, "startup_preload_model", "") or cfg.default_model)
                 available_models = {item.id for item in state.model_manager.list_specs()}
                 if preload_model in available_models:
-                    state.model_manager.warm_model(preload_model)
+                    try:
+                        state.model_manager.warm_model(preload_model)
+                    except Exception:
+                        logger.error("Startup preload failed; set ANGEVOICE_SKIP_STARTUP_PRELOAD=1 for recovery")
+                        raise
                     logger.info("Startup preload completed (model=%s)", preload_model)
                 else:
                     logger.warning("Startup preload skipped: model %s is not enabled", preload_model)
             current = state.model_manager.current_snapshot()
-            logger.info("AngeVoice service started (selected_model=%s preload=%s)", current.get("id"), bool(getattr(cfg, "startup_preload_enabled", False)))
+            logger.info("AngeVoice service started (selected_model=%s preload=%s)", current.get("id"), preload_enabled and not skip_preload)
             yield
         finally:
             if not state.model_manager.close_all():

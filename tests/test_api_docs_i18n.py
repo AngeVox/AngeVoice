@@ -40,7 +40,7 @@ const copies = DOCS_CONTENT.sections.flatMap(s => s.blocks).filter(b => b.type =
 console.log(JSON.stringify({{anchors:DOCS_CONTENT.sections.map(s=>s.id),copies,keys:[...collectDocsTranslationKeys()].sort()}}));"""
     result = json.loads(subprocess.run(["node", "--input-type=module", "--eval", script], check=True, capture_output=True, text=True).stdout)
     assert set(result["anchors"]) == ANCHORS
-    assert len(result["copies"]) == len(set(result["copies"])) == 14
+    assert len(result["copies"]) == len(set(result["copies"])) == 15
     for locale in ("zh-cn", "en"):
         source = (PACKAGE / f"static/locale/docs/messages.{locale}.js").read_text(encoding="utf-8")
         for key in result["keys"]:

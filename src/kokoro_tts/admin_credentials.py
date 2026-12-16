@@ -70,11 +70,15 @@ def _b64(value: bytes) -> str:
 
 
 def _unb64(value: str) -> bytes:
-    return base64.urlsafe_b64decode(value.encode("ascii"))
+    return base64.b64decode(value.encode("ascii"), altchars=b"-_", validate=True)
 
 
 def _derive(password: str, salt: bytes, iterations: int) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+
+
+class AdminCredentialStoreError(RuntimeError):
+    """The stored record exists or could not be inspected, but is unusable."""
 
 
 class AdminCredentialStore:
@@ -87,14 +91,31 @@ class AdminCredentialStore:
     def _read(self) -> dict[str, Any] | None:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            if self.path.is_symlink():
+                raise AdminCredentialStoreError("Administrator credentials unavailable") from exc
             return None
-        except (OSError, ValueError, TypeError):
-            return None
-        return data if isinstance(data, dict) and data.get("username") and data.get("password_hash") else None
+        except (OSError, ValueError, TypeError) as exc:
+            raise AdminCredentialStoreError("Administrator credentials unavailable") from exc
+        try:
+            if (
+                not isinstance(data, dict)
+                or data.get("schema_version") != 1
+                or data.get("password_algorithm") != "pbkdf2_hmac_sha256"
+                or not isinstance(data.get("username"), str)
+                or not data["username"]
+                or type(data.get("password_iterations")) is not int
+                or not 1 <= data["password_iterations"] <= 2_000_000
+                or len(_unb64(data["password_hash"])) != 32
+                or len(_unb64(data["password_salt"])) != 24
+            ):
+                raise ValueError("Invalid administrator record")
+        except (KeyError, AttributeError, ValueError, TypeError) as exc:
+            raise AdminCredentialStoreError("Administrator credentials unavailable") from exc
+        return data
 
     def exists(self) -> bool:
-        return self._read() is not None
+        return self.status()["state"] != "missing"
 
     def set_credentials(self, username: str, password: str) -> dict[str, Any]:
         username = validate_admin_username(username)
@@ -128,9 +149,16 @@ class AdminCredentialStore:
         return self.status()
 
     def verify(self, username: str, password: str) -> bool:
-        data = self._read()
-        if not data:
+        try:
+            return self.verify_persisted(username, password) is True
+        except AdminCredentialStoreError:
             return False
+
+    def verify_persisted(self, username: str, password: str) -> bool | None:
+        """Return None only for an absent file; authenticate from a single snapshot."""
+        data = self._read()
+        if data is None:
+            return None
         try:
             supplied_username = str(username or "")
             expected_username = str(data["username"])
@@ -149,8 +177,14 @@ class AdminCredentialStore:
             return False
 
     def status(self) -> dict[str, Any]:
-        data = self._read()
+        try:
+            data = self._read()
+            state = "configured" if data else "missing"
+        except AdminCredentialStoreError:
+            data = None
+            state = "unavailable"
         return {
+            "state": state,
             "persisted": bool(data),
             "path": str(self.path),
             "username": str(data.get("username", "")) if data else "",

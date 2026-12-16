@@ -7,12 +7,16 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 import wave
 
+from smoke_audio import DURATIONS, MIN_LONG_RATIO, SignalError, check_signal
 
-def request(base, path, key, payload=None, raw=None, authenticated=True):
+
+def request(base, path, key, payload=None, raw=None, authenticated=True, *, receipt=None, timeout=300):
     """不把凭据或服务端异常正文写进日志。"""
     headers = {}
     if key and authenticated:
@@ -20,12 +24,21 @@ def request(base, path, key, payload=None, raw=None, authenticated=True):
     body = json.dumps(payload, ensure_ascii=False).encode() if payload is not None else raw
     if body is not None:
         headers["Content-Type"] = "application/json"
+    if receipt is not None:
+        headers["X-Client-Request-ID"] = uuid4().hex
+        receipt.update(_request_id=headers["X-Client-Request-ID"], stage="http_headers")
+        start = time.monotonic()
     req = Request(base.rstrip("/") + path, data=body, headers=headers)
     try:
-        response = urlopen(req, timeout=300)
+        response = urlopen(req, timeout=timeout)
     except HTTPError as exc:
         response = exc
     with response:
+        if receipt is not None:
+            receipt.update(stage="http_body", status=response.status, headers_s=round(time.monotonic() - start, 3),
+                           provider=response.headers.get("X-AngeVoice-Provider"),
+                           provider_source=response.headers.get("X-AngeVoice-Provider-Source"),
+                           fallback={"true": True, "false": False}.get(response.headers.get("X-AngeVoice-Fallback")))
         return response.status, response.read(), response.headers.get("Content-Type", "")
 
 
@@ -58,12 +71,13 @@ def check_api(base, key):
     return cases + 1
 
 
-def save_audio(response, destination, pcm=False):
+def save_audio(response, destination, pcm=False, *, analyze=None):
     status, body, content_type = response
     if status != 200:
         raise ValueError(f"合成HTTP失败：{status}")
     if "json" in content_type.lower():
         raise ValueError("合成返回JSON而非音频")
+    metrics = None
     if pcm:
         if not body or len(body) % 2:
             raise ValueError("PCM数据为空或长度非法")
@@ -72,10 +86,36 @@ def save_audio(response, destination, pcm=False):
             frames = audio.getnframes()
             if frames <= 0 or audio.getframerate() <= 0:
                 raise ValueError("WAV没有有效音频帧")
-            if len(audio.readframes(frames)) != frames * audio.getnchannels() * audio.getsampwidth():
+            data = audio.readframes(frames)
+            if len(data) != frames * audio.getnchannels() * audio.getsampwidth():
                 raise ValueError("WAV数据被截断")
+            if analyze:
+                metrics = analyze(data, audio.getframerate(), audio.getnchannels(), audio.getsampwidth())
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(body)
+    return metrics
+
+
+CI_PROMPTS = {
+    "short": "你好，欢迎使用语音合成。",
+    "long": "清晨的小雨停了，窗外传来鸟叫声。我们沿着河边慢慢散步，准备去车站迎接远方的朋友。",
+}
+
+
+def check_quality(base, key, voice, output):
+    from functools import partial
+
+    metrics = {}
+    for name, text in CI_PROMPTS.items():
+        low, high = DURATIONS[name]
+        response = request(base, "/v1/audio/speech", key, payload={
+            "model": "kokoro", "input": text, "voice": voice, "response_format": "wav", "speed": 1.0,
+        })
+        metrics[name] = save_audio(response, output / f"{name}.wav",
+                                   analyze=partial(check_signal, min_seconds=low, max_seconds=high))
+    if metrics["long"]["seconds"] < MIN_LONG_RATIO * metrics["short"]["seconds"]:
+        raise SignalError("long prompt too short relative to the short prompt")
+    return metrics
 
 
 def check_synthesis(base, key, voice, output):
@@ -106,20 +146,28 @@ def check_synthesis(base, key, voice, output):
 
 def main():
     mode = os.environ.get("SMOKE_MODE", "synthesis")
-    if mode not in {"api", "synthesis"}:
-        raise ValueError("SMOKE_MODE只接受api或synthesis")
+    if mode not in {"api", "quality", "synthesis"}:
+        raise ValueError("SMOKE_MODE只接受api、quality或synthesis")
     base = os.environ.get("BASE_URL", "http://127.0.0.1:8101")
     key = os.environ.get("API_KEY", "")
     cases = check_api(base, key)
+    voice = os.environ.get("VOICE", "zm_010")
+    output = Path(os.environ.get("OUT_DIR", "./smoke_outputs"))
+    report = {"mode": mode, "model_inference_checked": mode != "api"}
     if mode == "synthesis":
-        cases += check_synthesis(base, key, os.environ.get("VOICE", "zm_010"),
-                                 Path(os.environ.get("OUT_DIR", "./smoke_outputs")))
-    print(json.dumps({"mode": mode, "cases": cases, "model_inference_checked": mode == "synthesis"}))
+        cases += check_synthesis(base, key, voice, output)
+    elif mode == "quality":
+        report["audio"] = check_quality(base, key, voice, output)
+        cases += len(report["audio"])
+    print(json.dumps({**report, "cases": cases}))
 
 
 if __name__ == "__main__":
     try:
         main()
+    except SignalError as exc:
+        print(f"Audio quality check failed: {exc}", file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:
         # 异常正文可能含URL/凭据；仅报告类型，失败通过退出码传递。
         print(f"Smoke检查失败：{type(exc).__name__}", file=sys.stderr)

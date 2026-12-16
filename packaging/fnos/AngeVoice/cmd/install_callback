@@ -5,15 +5,6 @@
 set -eu
 
 log() { echo "[AngeVoice] $*"; }
-fail() {
-  local msg="$1"
-  if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
-    echo "$msg" > "${TRIM_TEMP_LOGFILE}"
-  fi
-  echo "[AngeVoice] $msg" >&2
-  exit 1
-}
-
 cleanup_legacy_routing_files() {
   local item
   for item in \
@@ -28,18 +19,11 @@ cleanup_legacy_routing_files() {
   done
 }
 
-PORT="${wizard_http_port:-8101}"
-PROFILE="${COMPOSE_PROFILES:-cpu}"
-MODEL_SOURCE="${wizard_model_source:-modelscope}"
-FFMPEG_ENABLED="${wizard_ffmpeg_enabled:-false}"
-
-case "$PORT" in *[!0-9]*|'') fail "服务端口必须为数字。" ;; esac
-[ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || fail "服务端口必须在 1024 到 65535 之间。"
-case "$PROFILE" in cpu|gpu|legacy-gpu) ;; *) fail "运行模式无效：${PROFILE}" ;; esac
-case "$MODEL_SOURCE" in auto|modelscope|huggingface) ;; *) fail "模型下载源无效：${MODEL_SOURCE}" ;; esac
-case "$FFMPEG_ENABLED" in true|false) ;; *) fail "FFmpeg 转码开关无效：${FFMPEG_ENABLED}" ;; esac
-[ -n "${wizard_admin_username:-admin}" ] || fail "管理员用户名不能为空。"
-[ -n "${wizard_admin_password:-admin123}" ] || fail "管理员密码不能为空。"
+hook_dir="${BASH_SOURCE[0]%/*}"
+[[ "$hook_dir" != "${BASH_SOURCE[0]}" ]] || hook_dir=.
+source "$hook_dir/validate_setup"
+validate_setup "${COMPOSE_PROFILES:-}"
+require_data_root
 
 if command -v ss >/dev/null 2>&1 && ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${PORT}$"; then
   fail "端口 ${PORT} 已被占用，请返回上一步选择其他端口。"

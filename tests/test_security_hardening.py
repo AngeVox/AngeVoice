@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import multiprocessing as mp
 import os
 import sys
 import time
@@ -61,7 +62,9 @@ def test_studio_bootstrap_reports_default_admin_warning_without_secrets(tmp_path
     payload = _bootstrap_base(cfg)
 
     assert payload["adminDefaultCredentialsActive"] is True
-    assert "admin / admin123" in payload["adminSecurityWarning"]
+    assert payload["adminSecurityWarning"]
+    assert "admin123" not in payload["adminSecurityWarning"]
+    assert "apiKeyFile" not in payload
     assert "api_key" not in payload
 
 
@@ -1053,9 +1056,6 @@ def test_engine_process_cancel_drains_without_killing_worker(monkeypatch):
     import threading
     from kokoro_tts.workers.process_worker import EngineProcessClient
 
-    class Flag:
-        value = 0
-
     class ResultQueue:
         def __init__(self):
             self.items = [
@@ -1074,7 +1074,7 @@ def test_engine_process_cancel_drains_without_killing_worker(monkeypatch):
     client.engine_id = "moss"
     client.logger = MagicMock()
     client._request_lock = threading.RLock()
-    client._cancel_flag = Flag()
+    client._cancel_flag = mp.get_context("spawn").Value("i", 0)
     client._send = MagicMock(return_value="req-current")
     client._require_result_queue = MagicMock(return_value=ResultQueue())
     client._raise_if_worker_exited = MagicMock()
@@ -1094,9 +1094,6 @@ def test_engine_process_stream_drains_late_protocol_done_after_queue_done():
     import threading
     from kokoro_tts.workers.process_worker import EngineProcessClient
 
-    class Flag:
-        value = 0
-
     class ResultQueue:
         def __init__(self):
             self.items = [
@@ -1115,7 +1112,7 @@ def test_engine_process_stream_drains_late_protocol_done_after_queue_done():
     client.engine_id = "moss"
     client.logger = MagicMock()
     client._request_lock = threading.RLock()
-    client._cancel_flag = Flag()
+    client._cancel_flag = mp.get_context("spawn").Value("i", 0)
     client._send = MagicMock(return_value="req-current")
     client._require_result_queue = MagicMock(return_value=ResultQueue())
     client._raise_if_worker_exited = MagicMock()
@@ -1168,9 +1165,6 @@ def test_engine_process_generator_close_sets_soft_cancel_flag():
     import threading
     from kokoro_tts.workers.process_worker import EngineProcessClient
 
-    class Flag:
-        value = 0
-
     class ResultQueue:
         def __init__(self):
             self.items = [("req-current", "event", {"type": "audio", "index": 0})]
@@ -1185,7 +1179,7 @@ def test_engine_process_generator_close_sets_soft_cancel_flag():
     client.engine_id = "moss"
     client.logger = MagicMock()
     client._request_lock = threading.RLock()
-    client._cancel_flag = Flag()
+    client._cancel_flag = mp.get_context("spawn").Value("i", 0)
     client._send = MagicMock(return_value="req-current")
     client._require_result_queue = MagicMock(return_value=ResultQueue())
     client._raise_if_worker_exited = MagicMock()
@@ -1239,7 +1233,7 @@ def test_worker_stream_injects_generation_scoped_cancel_check(monkeypatch):
         EngineWorkerSpec("moss", str, "cuda"),
         command_queue,
         result_queue,
-        Flag,
+        mp.get_context("spawn").Value("i", 0),
     )
 
     assert engine.saw_cancel_check is True
@@ -1254,9 +1248,6 @@ def test_worker_stream_skips_cancel_check_for_legacy_engine(monkeypatch):
     """旧式 Kokoro 流式引擎不支持 cancel_check 时不应被额外参数打断。"""
     import queue
     from kokoro_tts.workers import process_worker
-
-    class Flag:
-        value = 0
 
     class FakeEngine:
         def __init__(self):
@@ -1285,7 +1276,7 @@ def test_worker_stream_skips_cancel_check_for_legacy_engine(monkeypatch):
         EngineWorkerSpec("kokoro", str, "cuda"),
         command_queue,
         result_queue,
-        Flag,
+        mp.get_context("spawn").Value("i", 0),
     )
 
     assert engine.text == "你好"
@@ -1365,9 +1356,6 @@ def test_engine_process_stream_idle_timeout_has_stable_floor():
     from unittest.mock import MagicMock
     from kokoro_tts.workers.process_worker import EngineProcessClient
 
-    class Flag:
-        value = 0
-
     class ResultQueue:
         def __init__(self):
             self.timeouts: list[float] = []
@@ -1385,7 +1373,7 @@ def test_engine_process_stream_idle_timeout_has_stable_floor():
     client.engine_id = "moss"
     client.logger = MagicMock()
     client._request_lock = threading.RLock()
-    client._cancel_flag = Flag()
+    client._cancel_flag = mp.get_context("spawn").Value("i", 0)
     client._send = MagicMock(return_value="req-current")
     client._require_result_queue = MagicMock(return_value=queue_obj)
     client._raise_if_worker_exited = MagicMock()
@@ -1476,9 +1464,6 @@ def test_worker_stream_keeps_queue_done_separate_from_protocol_frames(monkeypatc
     import queue
     from kokoro_tts.workers import process_worker
 
-    class Flag:
-        value = 0
-
     class FakeEngine:
         def load(self):
             return self
@@ -1502,7 +1487,7 @@ def test_worker_stream_keeps_queue_done_separate_from_protocol_frames(monkeypatc
         EngineWorkerSpec("moss", str, "cuda"),
         command_queue,
         result_queue,
-        Flag,
+        mp.get_context("spawn").Value("i", 0),
     )
 
     assert result_queue.get_nowait() == ("req-stream", "event", {"type": "audio", "index": 0})
@@ -1515,9 +1500,6 @@ def test_worker_stream_marks_missing_terminal_before_protocol_done(monkeypatch):
     """缺失语义终止帧时先报告失败，再发送协议与队列关闭标记。"""
     import queue
     from kokoro_tts.workers import process_worker
-
-    class Flag:
-        value = 0
 
     class FakeEngine:
         def load(self):
@@ -1542,7 +1524,7 @@ def test_worker_stream_marks_missing_terminal_before_protocol_done(monkeypatch):
         EngineWorkerSpec("moss", str, "cuda"),
         command_queue,
         result_queue,
-        Flag,
+        mp.get_context("spawn").Value("i", 0),
     )
 
     assert result_queue.get_nowait() == ("req-stream", "event", {"type": "started", "segments": 2})

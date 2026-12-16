@@ -34,6 +34,8 @@ def _model_family(model: str) -> str:
         return "moss"
     if raw.startswith("zipvoice"):
         return "zipvoice"
+    if raw.startswith("cosyvoice3"):
+        return "cosyvoice3"
     return "kokoro"
 
 

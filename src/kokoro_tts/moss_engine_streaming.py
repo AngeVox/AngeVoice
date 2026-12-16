@@ -23,7 +23,7 @@ from .moss_runtime.streaming import (
 )
 from .moss_runtime.audio import split_waveform_for_stream
 from .moss_stream_budget_config_metadata import MOSS_STREAM_BUDGET_CONFIG_BY_KEY
-from .workers.process_worker import EngineProcessTimeoutError
+from .workers.process_worker import EngineProcessClient, EngineProcessTimeoutError, OfflineCommandCancelled
 
 logger = logging.getLogger(__name__)
 
@@ -129,8 +129,6 @@ class MossStreamingMixin:
             yield {"type": "error", "message": str(exc)}
             return
 
-        prepared_text = self._clean_text(text, text_prepared=text_prepared)
-        segments = self._segment_text(prepared_text, text_prepared=text_prepared)
         prompt_audio = prompt_audio_path or (
             str(self.config.moss_prompt_audio_path) if self.config.moss_prompt_audio_path else None
         )
@@ -147,6 +145,8 @@ class MossStreamingMixin:
             )
             return
 
+        prepared_text = self._clean_text(text, text_prepared=text_prepared)
+        segments = self._segment_text(prepared_text, text_prepared=text_prepared)
         yield {
             "type": "started",
             "segments": len(segments),
@@ -304,12 +304,16 @@ class MossStreamingMixin:
             yield from _forward_process_stream(
                 process_iterator, model_id=self.engine_id, cancel_check=cancel_check,
             )
+        except OfflineCommandCancelled:
+            return
         except EngineProcessTimeoutError as exc:
-            self._mark_process_failure(timeout=stream_timeout, reason="stream_timeout")
+            if not isinstance(self._process_client, EngineProcessClient):
+                self._mark_process_failure(timeout=stream_timeout, reason="stream_timeout")
             yield {"type": "segment_error", "index": 0, "message": str(exc), "model": self.engine_id}
             yield {"type": "done", "total_segments": 0, "total_audio_chunks": 0}
         except Exception as exc:
-            self._mark_process_failure(timeout=stream_timeout, reason="stream_error")
+            if not isinstance(self._process_client, EngineProcessClient):
+                self._mark_process_failure(timeout=stream_timeout, reason="stream_error")
             yield {"type": "segment_error", "index": 0, "message": str(exc), "model": self.engine_id}
             yield {"type": "done", "total_segments": 0, "total_audio_chunks": 0}
 

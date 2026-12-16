@@ -83,8 +83,50 @@ export function metricsHtml(data, copy) {
   ].join('');
 }
 
-export function modelCardHtml(model, copy) {
-  const state = model.loaded
+function assetDistributionHtml(distribution, copy) {
+  if (!distribution) return '';
+  const hosts = {huggingface: 'huggingface.co', modelscope: 'modelscope.cn'};
+  const links = Object.entries(distribution.weight_sources || {}).flatMap(([source, value]) => {
+    if (!Object.hasOwn(hosts, source) || typeof value !== 'string') return [];
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' || url.host !== hosts[source] || url.username || url.password) return [];
+      const label = copy.assetSetup.providers[source];
+      return [`<a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`];
+    } catch {
+      return [];
+    }
+  });
+  if (!links.length) {
+    return distribution.weights_manual_only
+      ? `<p class="model-asset-setup">${escapeHtml(copy.assetSetup.manualOnly)}</p>` : '';
+  }
+  const candidate = distribution.weight_sha256 || '';
+  const hash = /^[a-f0-9]{64}$/.test(candidate) ? candidate : '';
+  return `<details class="model-asset-setup">
+    <summary>${escapeHtml(copy.assetSetup.download(distribution.weight_format))}</summary>
+    <p>${links.join(' · ')}</p>
+    ${distribution.weights_manual_only ? `<p>${escapeHtml(copy.assetSetup.bundleInstall)}</p>` : ''}
+    ${hash ? `<code title="SHA-256">SHA-256: ${hash}</code>` : ''}
+  </details>`;
+}
+
+function assetSetupHtml(issue, reason, setup, copy, distribution) {
+  const nextStep = copy.assetSetup.steps[reason]?.(setup, distribution?.weight_format);
+  const command = setup.prepare_command;
+  const hint = command ? copy.assetSetup.location : (setup.offline ? copy.assetSetup.offline : '');
+  return `<div class="model-asset-setup">
+    <strong>${escapeHtml(issue)}</strong>
+    ${nextStep ? `<p>${escapeHtml(nextStep)}</p>` : ''}
+    ${hint ? `<p>${escapeHtml(hint)}</p>` : ''}
+    ${command ? `<code>${escapeHtml(command)}</code>` : ''}
+  </div>`;
+}
+
+export function modelCardHtml(model, copy, setup, distribution) {
+  const blocked = Boolean(model.availability_reason) && model.available === false;
+  const assetIssue = blocked ? (copy.assetIssues?.[model.availability_reason] || copy.modelUnavailable) : '';
+  const state = blocked ? copy.modelUnavailable : model.loaded
     ? (model.healthy === false ? copy.modelError : copy.modelLoaded)
     : (model.process_isolated ? copy.modelSleepingOnDemand : (model.idle_unloaded ? copy.modelSleeping : copy.modelUnloaded));
   const active = Number(model.active_count || 0);
@@ -94,7 +136,7 @@ export function modelCardHtml(model, copy) {
     : copy.threadLocalMemory;
   const quality = model.last_output_quality || {};
   const id = escapeHtml(model.id);
-  const modes = (model.modes || []).map(mode => escapeHtml(mode)).join(', ') || '-';
+  const modes = (model.modes || []).map(mode => escapeHtml(copy.modeLabels?.[mode] ?? mode)).join(' · ') || '-';
   const lifecycleFact = model.pending_rebuild ? copy.pendingRebuild
     : (model.process_isolated && !model.process_alive ? copy.memoryReclaimable : (model.low_vram_mode ? copy.lowVram : copy.vramNormal));
   return `<article class="model-card ${model.current ? 'current' : ''}">
@@ -103,7 +145,7 @@ export function modelCardHtml(model, copy) {
         <h3>${escapeHtml(model.name || model.id)} ${model.current ? `<b class="badge">${escapeHtml(copy.current)}</b>` : ''}</h3>
         <p>${id} · ${escapeHtml(provider)} · ${escapeHtml(isolation)}</p>
       </div>
-      <span class="model-state ${model.healthy === false ? 'bad' : ''}">${escapeHtml(state)}${active ? ` · busy=${active}` : ''}</span>
+      <span class="model-state ${blocked || model.healthy === false ? 'bad' : ''}">${escapeHtml(state)}${active ? ` · ${escapeHtml(copy.metricActiveRequests)}: ${active}` : ''}</span>
     </div>
     <div class="model-facts">
       <span>${escapeHtml(copy.cache)} ${escapeHtml(model.loaded ? copy.cacheOccupied : copy.empty)}</span>
@@ -111,21 +153,24 @@ export function modelCardHtml(model, copy) {
       <span>${escapeHtml(copy.longSilence)} ${escapeHtml(quality.long_silence_count ?? '-')}</span>
       <span>${escapeHtml(copy.timeout)} ${escapeHtml(model.consecutive_timeouts ?? 0)}</span>
       <span>${escapeHtml(lifecycleFact)}</span>
+      ${assetIssue && !setup ? `<span>${escapeHtml(assetIssue)}</span>` : ''}
       ${model.fallback_reason ? `<span title="${escapeHtml(model.fallback_reason)}">${escapeHtml(copy.fallbackReason)}${escapeHtml(model.fallback_reason)}</span>` : ''}
     </div>
+    ${assetIssue && setup ? assetSetupHtml(assetIssue, model.availability_reason, setup, copy, distribution) : ''}
+    ${assetDistributionHtml(distribution, copy)}
     <div class="button-row compact">
-      <button class="ghost-button small" data-load="${id}" type="button">${escapeHtml(copy.load)}</button>
-      <button class="ghost-button small" data-switch="${id}" type="button">${escapeHtml(copy.switch)}</button>
+      <button class="ghost-button small" data-load="${id}" type="button" ${blocked ? 'disabled' : ''}>${escapeHtml(copy.load)}</button>
+      <button class="ghost-button small" data-switch="${id}" type="button" ${blocked ? 'disabled' : ''}>${escapeHtml(copy.switch)}</button>
       <button class="ghost-button small" data-unload="${id}" type="button">${escapeHtml(copy.unload)}</button>
       <button class="danger-button small" data-force-unload="${id}" type="button">${escapeHtml(copy.forceStop)}</button>
       <button class="ghost-button small" data-asset-check="${id}" type="button">${escapeHtml(copy.checkAssets)}</button>
-      <button class="ghost-button small" data-asset-repair="${id}" type="button">${escapeHtml(copy.repairAssets)}</button>
+      <button class="ghost-button small" data-asset-repair="${id}" type="button" ${model.asset_repair_supported === false ? 'hidden' : ''}>${escapeHtml(copy.repairAssets)}</button>
     </div>
   </article>`;
 }
 
 export function modelsHtml(data, copy) {
-  return (data.models || []).map(model => modelCardHtml(model, copy)).join('')
+  return (data.models || []).map(model => modelCardHtml(model, copy, data.asset_setup?.[model.id], data.asset_distribution?.[model.id])).join('')
     || `<p class="empty-state">${escapeHtml(copy.emptyModels)}</p>`;
 }
 
@@ -172,7 +217,17 @@ export function configFieldHtml(field, value, copy) {
 }
 
 // These groups have dedicated pages in the admin navigation.
-const configSections = ['service', 'audio', 'security'];
+const configSections = ['service', 'audio', 'security', 'idle'];
+const cpuFields = new Set(['cpu_limit_percent', 'max_concurrent_requests']);
+
+function sectionFor(field) {
+  if (field.key === 'model_source') return 'service';
+  if (field.group !== 'service') return field.group;
+  if (cpuFields.has(field.key)) return 'cpu';
+  if (/^(model_idle_|restart_after_idle_unload_)/.test(field.key)) return 'idle';
+  return field.group;
+}
+
 const webAccessFields = new Set(['browser_allowed_origins', 'public_status_endpoints', 'trust_proxy_headers']);
 
 export function configTabsPresentation(schema, requestedGroup) {
@@ -203,7 +258,7 @@ export function configPresentation(payload, requestedGroup, copy) {
   const renderField = field => configFieldHtml(field, values[field.key] ?? field.default, copy);
   const groups = new Map();
   fields.forEach(field => {
-    const group = field.key === 'model_source' ? 'service' : field.group;
+    const group = sectionFor(field);
     if (!groups.has(group)) groups.set(group, []);
     const advancedAccessField = group === 'security' && !webAccessFields.has(field.key);
     groups.get(group).push(advancedAccessField ? { ...field, advanced: true } : field);
@@ -218,6 +273,7 @@ export function configPresentation(payload, requestedGroup, copy) {
     tabsHtml: tabs.html,
     activeGroup: tabs.activeGroup,
     ...configGroupPresentation(groups.get(tabs.activeGroup) || [], renderField),
+    cpuHtml: (groups.get('cpu') || []).map(renderField).join(''),
     textHtml: (groups.get('text') || []).map(renderField).join(''),
     sections: frozen(Object.fromEntries(configSections.map(group => [
       group, configGroupPresentation(groups.get(group) || [], renderField),
@@ -243,7 +299,8 @@ export function profilesPresentation(payload) {
 export function securityPresentation(data, copy) {
   const security = data.security || {};
   const config = data.config || {};
-  const keyState = security.api_key_enabled ? copy.enabled : copy.disabled;
+  const keyState = security.api_key_unavailable ? copy.keyUnavailable
+    : security.api_key_enabled ? copy.enabled : copy.disabled;
   const source = security.api_key_auto_generated ? copy.autoGenerated : copy.manualOrEnvironment;
   const items = [
     [copy.publicModelList, config.public_status_endpoints ? copy.yes : copy.no],
