@@ -47,6 +47,17 @@ docker compose up -d
 
 Templates use `maxblack777/angevoice-*:v2.7.3`. The release ZIP also pins the image digest. The installer will not build a developer image if download fails. Try the standard GPU profile first on x86-64 NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
 
+### Install with pip (Python 3.12)
+
+Once 2.7.3 is available on [PyPI](https://pypi.org/project/angevoice/), run these commands in an active Python 3.12 virtual environment:
+
+```bash
+python -m pip install "angevoice==2.7.3"
+angevoice serve --host 127.0.0.1 --port 8100
+```
+
+Open `http://127.0.0.1:8100` on the same computer and try Kokoro. The pip package does not include model weights, the runtimes for the other models, or GPU drivers. For a NAS or an easier setup with other models, use Docker or fnOS. See the [Python package guide](packaging/pypi/README.md).
+
 ## First access and security
 
 1. From your computer, open your NAS address and port in a browser, for example `http://192.168.1.10:8101` for GPU mode. Use `localhost` when browsing from the machine running AngeVoice.

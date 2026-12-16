@@ -6,10 +6,15 @@ Those packages include runtime components that a Python wheel does not.
 
 ## Python distribution
 
-This is a build profile, not a PyPI release. Use a fresh CPython 3.12 environment. Install the wheel or source distribution with its
-dependencies, not with `--no-deps`. Run `angevoice --version`, then `angevoice serve --help`.
-Weights and voice assets are downloaded or supplied separately. Running the command
-line alone does not verify synthesis.
+Use a fresh CPython 3.12 virtual environment. When version 2.7.3 is available on PyPI:
+
+```sh
+python -m pip install "angevoice==2.7.3"
+angevoice serve --host 127.0.0.1 --port 8100
+```
+
+Open `http://127.0.0.1:8100` on the same computer and try Kokoro. Download or
+supply the model weights and voice files separately.
 For offline English or mixed-language Kokoro input, prepare the English language model
 once while online: `python -m spacy download en_core_web_sm`. On Linux x86-64,
 the default PyPI PyTorch dependency can download several GB of CUDA libraries

@@ -49,6 +49,17 @@ docker compose up -d
 
 模板使用 `maxblack777/angevoice-*:v2.7.3`，发行 ZIP 还固定镜像摘要。拉取失败不会自动改用本地开发构建。x86-64 NVIDIA 主机先尝试标准 GPU；Tesla P4 的实测不代表所有驱动/旧卡兼容。网络较慢时配置可信 Docker registry mirror，核对版本标签或 digest。部署覆盖、持久化及 fnOS 安装见 [Docker 指南](docs/DEPLOYMENT_PROFILES.md)、[fnOS / FPK](docs/FNOS_FPK.md)。
 
+### 用 pip 安装（Python 3.12）
+
+2.7.3 上架 [PyPI](https://pypi.org/project/angevoice/) 后，可在已激活的 Python 3.12 虚拟环境中运行：
+
+```bash
+python -m pip install "angevoice==2.7.3"
+angevoice serve --host 127.0.0.1 --port 8100
+```
+
+在同一台电脑打开 `http://127.0.0.1:8100`，用 Kokoro 试播。pip 包不含模型权重、额外模型的运行库或 GPU 驱动。要在 NAS 上跑，或想更省事地使用其他模型，优先选上面的 Docker 或飞牛安装。详见 [Python 包说明](packaging/pypi/README.md)。
+
 ## 首次访问与安全
 
 1. 用电脑浏览器打开 `http://NAS的IP:端口`。例如 GPU 模式可打开 `http://192.168.1.10:8101`。只有在安装 AngeVoice 的机器上才用 `localhost`。
