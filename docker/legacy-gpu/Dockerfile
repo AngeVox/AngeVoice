@@ -125,7 +125,7 @@ ARG NATIVE_BUNDLE_REQUIRED=0
 ARG NATIVE_MANIFEST_SHA256
 RUN --mount=type=bind,source=.,target=/release-inputs,ro \
     set -eu; \
-    if [ -n "$NATIVE_MANIFEST_SHA256" ]; then \
+    if [ -n "${NATIVE_MANIFEST_SHA256:-}" ]; then \
       python3 /app/scripts/stage_native_runtime.py \
         --bundle /release-inputs/docker/native-bundle --profile legacy-gpu --cuda-profile cu118 \
         --arch "$TARGETARCH" --manifest-sha256 "$NATIVE_MANIFEST_SHA256" \
