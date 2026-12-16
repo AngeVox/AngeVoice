@@ -63,11 +63,9 @@ fi
 
 每轮输出目录必须是新目录。脚本默认串行，关闭按构建机 CPU 指令集优化及 NCCL；不使用 `native`、不靠 PTX 补缺。只配置成功不表示内核能编译。构建完成后用 `cuobjdump --list-elf` 和 `readelf -d` 留证。检查程序复算 SHA-256、核对两套模型、每条 NVCC 命令和各架构 cubin 数量。部分工具只显示数字 SM，还要核对生成命令。清单只作完整性检查，不能代替可信来源和实卡验证。
 
-## 装入发行镜像
+## 镜像里的运行库
 
-手动触发 GitHub Actions 的 **Build pinned native runtime inputs**。它生成 CPU amd64、CPU arm64、CUDA 11.8 和标准 CUDA 12.6 的库与 `manifest.json`，不会发布镜像。检查构建记录和实卡结果，再把该运行 ID 和已审核的清单 SHA-256 分别设置为仓库变量 `ANGEVOICE_NATIVE_BUNDLE_RUN_ID` 和 `ANGEVOICE_NATIVE_MANIFEST_SHA256`。容器发布流程在任何推送前先检查四套输入。分支 CI 可不带运行库；它不是发行镜像。
-
-维护者本地可把同一份审核过的制品解包到 `docker/native-bundle/`，构建时显式传入 `NATIVE_BUNDLE_REQUIRED=1` 与 `NATIVE_MANIFEST_SHA256`。Legacy 镜像只装入 `cu118-amd64`，标准 GPU 镜像只装入 `cu126-amd64`。镜像内的运行库与配置位于 `/opt/angevoice/native`，发行来源和摘要随镜像可查；权重仍在独立数据卷。
+标准 GPU 镜像包含 CUDA 12.6 的运行库，Legacy GPU 镜像包含 CUDA 11.8 的运行库。两者都将运行库和模型配置放在 `/opt/angevoice/native`；模型权重保存在独立的数据目录里。安装和切换方式见 [Docker 安装与设置](DEPLOYMENT_PROFILES.md)。
 
 ## 部署后确认设备
 

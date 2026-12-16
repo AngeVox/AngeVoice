@@ -33,18 +33,3 @@ even on a CPU host. For a NAS or a limited connection, prefer the CPU Docker ima
   Ming-Omni also needs the matching `ming_omni_tts.json`.
   The wheel does not supply them, system media libraries or GPU drivers. Prefer the
   corresponding Docker image if you want a ready-made runtime.
-
-## Maintaining this profile
-
-From the source checkout, use a clean output directory and run:
-
-```sh
-python -m pip install build twine tomli-w
-python scripts/build_pypi_dist.py --outdir dist
-python -m twine check --strict dist/*
-python scripts/check_pypi_dist.py dist
-```
-
-The builder stages a disposable copy; the normal Git/Docker manifest is not rewritten.
-Check both the base install and the optional dependencies on Linux and Windows before
-publishing. See the [manual verification workflow](https://github.com/angevox/AngeVoice/blob/main/.github/workflows/pypi.yml).
