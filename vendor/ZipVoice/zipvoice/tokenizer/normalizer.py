@@ -1,3 +1,6 @@
+# The English abbreviation/number handling follows ESPnet's Tacotron cleaner.
+# The original Tacotron copyright and MIT notice are in ../../LICENSE.tacotron.
+
 import re
 from abc import ABC, abstractmethod
 

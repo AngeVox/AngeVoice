@@ -33,5 +33,5 @@ mkdir -p "${TRIM_PKGVAR}/models" "${TRIM_PKGVAR}/outputs" "${TRIM_PKGVAR}/prompt
   "${TRIM_PKGVAR}/credentials" "${TRIM_PKGVAR}/config" "${TRIM_PKGVAR}/logs"
 cleanup_legacy_routing_files
 log "配置完成：profile=${PROFILE}, port=${PORT}, model_source=${MODEL_SOURCE}, ffmpeg=${FFMPEG_ENABLED}"
-log "首次可使用 admin / admin123 登录；公网暴露前请在后台立即改密。"
+log "首次登录请使用安装向导中设置的管理员账号和密码。沿用默认密码时请立即修改；保留旧凭据时请使用原账号和密码。"
 exit 0

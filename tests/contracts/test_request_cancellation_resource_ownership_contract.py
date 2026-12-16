@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from collections import OrderedDict
 from contextlib import contextmanager
 from enum import Enum
 import inspect
@@ -77,6 +78,8 @@ class _Registry(RequestRegistryMixin):
         self.request_lock = _NoopLock()
         self.active_requests: dict[str, dict[str, Any]] = {}
         self.cancelled_requests: set[str] = set()
+        self.reserved_request_ids: set[str] = set()
+        self.pending_cancellations: OrderedDict[str, float] = OrderedDict()
         self.stats: dict[str, int] = {}
 
     def inc_stat(self, key: str, amount: int = 1) -> None:
@@ -1086,7 +1089,7 @@ class TestProcessLocalRegistryBoundary:
             and isinstance(node.target.value, ast.Name)
             and node.target.value.id == "self"
         )
-        assert {"model_manager", "active_requests", "cancelled_requests", "request_lock"} <= assigned
+        assert {"model_manager", "active_requests", "cancelled_requests", "pending_cancellations", "request_lock"} <= assigned
         assert not hasattr(ServiceState, "active_requests")
         assert not hasattr(ServiceState, "cancelled_requests")
         assert "shared" not in source.casefold()

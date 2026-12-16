@@ -69,15 +69,13 @@ ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidi
 # ONNX Runtime 1.20.x 在 CUDA 12 上需要 cuDNN 9 运行时。
 # cuDNN 精确版本统一由 constraints-gpu.lock 管理，与 Torch 依赖保持一致。
 # 保留上游 OpenMOSS 许可证到预构建镜像中。
+# Only export files required by the upstream ONNX runtime, never demo/training media.
+COPY scripts/stage_runtime_sources.py /app/scripts/stage_runtime_sources.py
 RUN if [ "$INSTALL_MOSS" = "true" ]; then \
-      mkdir -p "$MOSS_TTS_NANO_PATH" && \
-      git init "$MOSS_TTS_NANO_PATH" && \
-      cd "$MOSS_TTS_NANO_PATH" && git remote add origin "$MOSS_REPO" && \
-      (git fetch --depth 1 origin "$MOSS_REF" || git fetch --depth 1 origin main) && \
-      git checkout --detach "$MOSS_REF" && \
-      rm -rf .git && cd /app && \
+      python3 /app/scripts/stage_runtime_sources.py stage-openmoss \
+        "$MOSS_REPO" "$MOSS_REF" "$MOSS_TTS_NANO_PATH" && \
       mkdir -p /app/licenses && \
-      if [ -f "$MOSS_TTS_NANO_PATH/LICENSE" ]; then cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE; fi && \
+      cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE && \
       python3 -m pip install --no-cache-dir -c /app/docker/constraints-gpu.lock sentencepiece huggingface_hub modelscope "$MOSS_RUNTIME_PACKAGE" "$MOSS_CUDNN_PACKAGE" && \
       python3 -c "import sys; sys.path.insert(0, '$MOSS_TTS_NANO_PATH'); import onnx_tts_runtime; print('MOSS ONNX runtime import smoke check: OK')"; \
     fi
@@ -90,7 +88,8 @@ COPY vendor/ZipVoice/LICENSE vendor/ZipVoice/LICENSE
 COPY src/kokoro_tts/__init__.py src/kokoro_tts/__init__.py
 RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
     --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
-    python3 -m pip install -c /app/docker/constraints-gpu.lock -e ".[tn]"
+    python3 -m pip install -c /app/docker/constraints-gpu.lock -e ".[tn]" && \
+    python3 /app/scripts/stage_runtime_sources.py prune-misaki
 
 # ZipVoice 在标准 GPU 镜像中支持 PyTorch CUDA runtime，同时保留已冻结的 ONNX INT8 CPU fallback。
 # 仍复用 onnxruntime-gpu 的 CPUExecutionProvider，不额外安装 onnxruntime CPU 包，避免覆盖 MOSS CUDA runtime。
@@ -130,7 +129,8 @@ RUN apt-get -o Dir::Etc::sourceparts=- update && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 构建阶段验证 Kokoro import 链，避免 transformers/torch 版本组合漂移到运行时才失败。
-RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
+RUN python3 /app/scripts/stage_runtime_sources.py verify-misaki && \
+    python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
 
 # 验证参考音频与输出音频的实际读写，及时发现解码库缺失。
 RUN python3 scripts/check_runtime_audio_io.py

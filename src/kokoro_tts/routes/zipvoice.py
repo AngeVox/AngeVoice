@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..audio import normalize_browser_preview_wav_to_pcm16_bytes, normalize_reference_wav_to_pcm16_bytes
 from ..http_input import FORM_OVERHEAD_BYTES, limited_form
+from ..reference_profiles import ReferenceAudioChanged
 from ..service_state import ServiceState
 from ..services.voice_profile_service import SHARED_LIBRARY
 
@@ -101,13 +102,15 @@ def create_zipvoice_router(state: ServiceState, verify_api_key) -> APIRouter:
     async def reference_audio_for_profile(engine: str, voice_id: str) -> Response:
         model = require_profile_engine(engine)
         try:
-            profile = state.voice_profiles.load(model, voice_id)
+            snapshot = await run_in_threadpool(state.voice_profiles.load_snapshot, model, voice_id)
+        except ReferenceAudioChanged as exc:
+            raise HTTPException(status_code=409, detail="保存音色的录音与档案不一致，请重新选择或保存") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if not profile:
+        if snapshot is None:
             raise HTTPException(status_code=404, detail="未找到指定音色档案")
         try:
-            normalized = normalize_browser_preview_wav_to_pcm16_bytes(Path(profile["reference_audio_path"]).read_bytes())
+            normalized = await run_in_threadpool(normalize_browser_preview_wav_to_pcm16_bytes, snapshot[1])
         except Exception as exc:
             raise HTTPException(status_code=500, detail="保存音色的参考音频无法读取") from exc
         return Response(content=normalized, media_type="audio/wav", headers={

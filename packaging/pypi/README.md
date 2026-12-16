@@ -10,11 +10,15 @@ Use a fresh CPython 3.12 virtual environment. When version 2.7.3 is available on
 
 ```sh
 python -m pip install "angevoice==2.7.3"
+export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```
 
+Set the model folder before starting in each new terminal. This lets a regular user download models into their home directory. In Windows PowerShell, replace the `export` line with `$env:ANGEVOICE_MODELS_ROOT = "$HOME/.angevoice/models"`.
+
 Open `http://127.0.0.1:8100` on the same computer and try Kokoro. Download or
-supply the model weights and voice files separately.
+supply the model weights and voice files separately. If your network uses a SOCKS proxy,
+install its HTTP client support with `python -m pip install "httpx[socks]"` before downloading.
 For offline English or mixed-language Kokoro input, prepare the English language model
 once while online: `python -m spacy download en_core_web_sm`. On Linux x86-64,
 the default PyPI PyTorch dependency can download several GB of CUDA libraries

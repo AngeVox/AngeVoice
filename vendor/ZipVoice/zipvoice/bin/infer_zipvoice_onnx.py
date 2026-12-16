@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Modified by AngeVoice: Remove request text/token debug output for server use.
 # Copyright         2025  Xiaomi Corp.        (authors: Han Zhu,
 #                                                       Zengwei Yao)
 #

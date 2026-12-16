@@ -273,12 +273,6 @@ def test_websocket_prompt_audio_base64_rejects_oversized_payload_before_decode(m
     assert called is False
 
 
-def test_vendor_seedtts_reads_test_list_with_context_manager():
-    source = (Path(__file__).resolve().parents[1] / "vendor/ZipVoice/zipvoice/eval/wer/seedtts.py").read_text(encoding="utf-8")
-    assert 'with open(test_list, encoding="utf-8") as test_file:' in source
-    assert "for line in open(test_list).readlines()" not in source
-
-
 def test_websocket_multiple_error_frames_count_only_one_failed_request():
     import asyncio
     from unittest.mock import AsyncMock

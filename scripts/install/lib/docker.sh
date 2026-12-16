@@ -3,7 +3,7 @@
 
 check_docker() {
   need_cmd docker || fail "未检测到 docker，请先安装 Docker Engine。"
-  docker compose version >/dev/null 2>&1 || fail "未检测到 docker compose v2，请安装 Docker Compose 插件。"
+  docker compose version >/dev/null 2>&1 || fail "未检测到 docker compose，请安装 Docker Compose 插件。"
 }
 
 has_nvidia_gpu() {
@@ -77,7 +77,11 @@ port_for_profile() {
 # native runtime, not just a local image whose mutable name matches.
 prepare_profile_image() {
   local profile="$1" ref inspection first tag repo digest expected=""
-  ref="$(docker compose config --images)" || return $?
+  ref="$(docker compose config --images)" || {
+    local status=$?
+    warn "无法解析 Compose 配置，旧服务未停止。请核对上方报错和本地覆盖文件。CPU 模板建议用 Compose 2.24.1 或更新版，两种 GPU 模板建议用 2.33.0 或更新版。" >&2
+    return "$status"
+  }
   repo="maxblack777/angevoice-$profile"
   tag="${ref#"$repo:"}"
   if [[ "$tag" == *@* ]]; then

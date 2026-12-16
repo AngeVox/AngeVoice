@@ -21,3 +21,6 @@ typing-extensions==4.15.0
 
 # TLS trust-store security floor.
 certifi>=2026.10.18
+
+# Xiaozhi installer: round-trip YAML, aligned with Xiaozhi v0.9.8.
+ruamel.yaml==0.18.16

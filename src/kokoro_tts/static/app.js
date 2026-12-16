@@ -181,6 +181,7 @@ let httpSynthesisController = null;
 let audioOutputController = null;
 let streamSynthesisController = null;
 let latestSynthesisRefreshOwner = '';
+let serviceStateRefreshGeneration = 0;
 
 function claimSynthesisRefresh(owner) {
   latestSynthesisRefreshOwner = owner;
@@ -802,6 +803,7 @@ function initializeVoiceProfileController() {
       getSelectedVoice: () => state.selectedVoice,
       setSelectedVoice: voiceId => { state.selectedVoice = voiceId; },
       getPromptAudioFile: () => state.promptAudioFile,
+      isReferenceEditable: () => !sharedVoices.value,
       ensureSaveAuthorized: ensureAuthToken,
       ensureDeleteAuthorized: ensureAuthToken,
       onProfilesChanged: ({ profiles, selectedVoice, changed, forcePreview }) => {
@@ -1056,15 +1058,10 @@ function applyModelUi() {
     }
     const profiles = voiceProfileController?.profiles || [];
     state.voices = profiles.map(profile => profile.voice_id);
-    const selectedProfileExists = profiles.some(profile => profile.voice_id === state.selectedVoice);
-    if (!selectedProfileExists) {
-      state.selectedVoice = '';
-      if (els.voice) els.voice.value = '';
-      clearZipVoicePreview();
-    }
+    const selectedVoice = voiceProfileController?.selectVoice(state.selectedVoice, { notify: false });
+    if (!selectedVoice) clearZipVoicePreview();
     renderVoiceSelect();
     renderVoices();
-    voiceProfileController?.resetDeleteConfirmation();
   }
   if (modelSupportsProfiles(model) && (modelChanged || !voiceProfileController?.profilesLoaded)) {
     void loadZipVoiceProfiles({ forcePreview: modelChanged });
@@ -1372,12 +1369,12 @@ function updatePresetVoices(voices, defaultVoice) {
 }
 
 async function refreshServiceState() {
-  let catalogProtected;
+  const generation = ++serviceStateRefreshGeneration;
+  const isCurrent = () => generation === serviceStateRefreshGeneration;
+  let health;
   try {
-    const health = await fetch('/health').then(resp => resp.json());
-    catalogProtected = health.catalog_protected;
-    // A protected health response can be a summary, not the Studio's catalog.
-    if (!catalogProtected) updateModelData(health.models || [], health.current_model || health.model?.id || '');
+    health = await fetch('/health').then(resp => resp.json());
+    if (!isCurrent()) return;
     const needsKey = health.auth_required && !(state.token || state.hasCookieSession);
     const status = health.status;
     const connected = ['ok', 'idle'].includes(status);
@@ -1387,30 +1384,39 @@ async function refreshServiceState() {
     setHealth(connected && !needsKey ? 'ok' : '', healthLabel);
     updateMetrics({ cache_items: health.cache_items || 0 });
   } catch (_) {
-    setHealth('error', () => t('studio.health.offline'));
+    if (isCurrent()) setHealth('error', () => t('studio.health.offline'));
     return;
   }
 
-  if (bootstrap.authRequired && ((!state.token && !state.hasCookieSession) || state.authRejected)) {
-    return;
-  }
-
-  if (catalogProtected && (state.token || state.hasCookieSession)) {
+  const catalogProtected = Boolean(health.catalog_protected);
+  const hasSession = () => !state.authRejected && Boolean(state.token || state.hasCookieSession);
+  const needsSession = bootstrap.authRequired && !hasSession();
+  let models = catalogProtected || !Array.isArray(health.models) ? [] : health.models;
+  let current = health.current_model || health.model?.id || '';
+  // The cheap health snapshot omits runtime metadata. For loaded models, use
+  // the catalog's observed provider, not the configured provider in /health.
+  if ((!catalogProtected && !needsSession && models.some(model => model.loaded))
+      || (catalogProtected && hasSession())) {
     try {
       const response = await apiFetch('/v1/models');
       if (response.ok) {
         const catalog = await response.json();
-        if (!state.authRejected && (state.token || state.hasCookieSession)) {
-          updateModelData(catalog.models, catalog.current_model);
+        if (Array.isArray(catalog.models) && catalog.models.length) {
+          models = catalog.models;
+          current = catalog.current_model;
         }
       }
     } catch (_) {
-      // 保留上一次可用模型目录，独立刷新指标和请求状态。
+      // The public summary still shows a loaded model without claiming a device.
     }
   }
+  if (!isCurrent()) return;
+  if (!catalogProtected || hasSession()) updateModelData(models, current);
+  if (bootstrap.authRequired && !hasSession()) return;
 
   try {
     const statsResp = await apiFetch('/stats');
+    if (!isCurrent()) return;
     if (statsResp.status === 401) {
       void referenceRecorderController?.discard();
       sharedVoices.reset();
@@ -1422,17 +1428,18 @@ async function refreshServiceState() {
     }
     if (statsResp.ok) {
       const stats = await statsResp.json();
-      updateMetrics(stats);
+      if (isCurrent()) updateMetrics(stats);
     }
   } catch (_) {
     // 认证可能未启用，或指标接口暂不可用。
   }
 
+  if (!isCurrent()) return;
   try {
     const requestsResp = await apiFetch('/requests');
     if (requestsResp.ok) {
       const data = await requestsResp.json();
-      renderRequests(data.requests || []);
+      if (isCurrent()) renderRequests(data.requests || []);
     }
   } catch (_) {
     // 队列状态接口可能未启用。

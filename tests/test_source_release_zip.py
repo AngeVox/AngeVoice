@@ -26,6 +26,8 @@ def test_source_archive_keeps_public_source_but_not_runtime_state(tmp_path, mode
     _write(root, "pyproject.toml", '[project]\nname="fixture"\nversion="1.2.3"\n')
     fixture = {
         "docker/.env.example", "docker/angevoice.env", "docker/angevoice.local.env.example",
+        "docker/cpu/docker-compose.yml", "docker/gpu/docker-compose.dev.yml",
+        "docker/legacy-gpu/docker-compose.moss-cuda.yml", "docker/cpu/docker-compose.override.yml.example",
         "packaging/fnos/AngeVoice/app/docker/angevoice.env",
         "src/kokoro_tts/init.py", ".env.example", "packaging/fnos/AngeVoice/config/resource",
         "xiaozhi/prompts/README.md", "vendor/ZipVoice/zipvoice/models/zipvoice.py",
@@ -40,6 +42,8 @@ def test_source_archive_keeps_public_source_but_not_runtime_state(tmp_path, mode
         "packaging/fnos/AngeVoice/app/docker/local.env", "docker/native-bundle/manifest.json",
         "docker/gpu/.env.local", "src/kokoro_tts/.env", "docs/internal/notes.md",
         "secrets.txt", "docker/gpu/credentials/key.json",
+        "docker/cpu/docker-compose.override.yml", "docker/gpu/docker-compose.override.yaml",
+        "docker/legacy-gpu/compose.override.yml", "docker/cpu/compose.override.yaml",
     }
     for name in excluded:
         _write(root, name, "SYNTHETIC_PRIVATE_MARKER")
@@ -62,10 +66,18 @@ def test_source_archive_keeps_public_source_but_not_runtime_state(tmp_path, mode
     args = ["python3", "scripts/build_source_release_zip.py", str(output)]
     if mode == "git-release":
         args.append("--tracked-only")
+        git("update-index", "--chmod=+x", "scripts/build_source_release_zip.py")
     subprocess.run(args, cwd=root, check=True, capture_output=True)
     with ZipFile(output) as archive:
         assert set(archive.namelist()) == {"AngeVoice-1.2.3/" + name for name in expected}
         assert all(b"SYNTHETIC_PRIVATE_MARKER" not in archive.read(name) for name in archive.namelist())
+        if mode == "git-release":
+            assert archive.getinfo("AngeVoice-1.2.3/scripts/build_source_release_zip.py").external_attr >> 16 == 0o100755
+            assert archive.getinfo("AngeVoice-1.2.3/README.md").external_attr >> 16 == 0o100644
     checksum_bytes = output.read_bytes()
+    if mode == "git-release":
+        # Different checkout umasks must not change the promoted archive.
+        (root / "README.md").chmod(0o600)
+        (root / "scripts/build_source_release_zip.py").chmod(0o600)
     subprocess.run(args, cwd=root, check=True, capture_output=True)
     assert output.read_bytes() == checksum_bytes

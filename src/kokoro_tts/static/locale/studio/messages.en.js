@@ -254,7 +254,7 @@ export const messages = Object.freeze({
     'profile.display_name': 'Display name',
     'profile.display_name_placeholder': 'My voice',
     'profile.save': 'Save new voice',
-    'profile.id_hint': 'Use an unused ID for a new voice. To replace a recording, select Temporary clone, upload the new audio, enter its transcript, then enter the existing ID.',
+    'profile.id_hint': 'To save or replace a recording, select Temporary clone, upload the audio, and enter its transcript. Use a new ID to save, or an existing ID to replace.',
     'profile.replace': 'Replace recording',
     'profile.confirm_replace': 'Use “{file}” and the new transcript to replace the recording and transcript for {engine} voice “{name}” (ID: {voice_id})? The name stays the same. This cannot be undone.',
     'profile.save_conflict': 'That ID is in use or the voice has changed. Nothing was saved. Choose a new ID or check the voice before replacing its recording.',

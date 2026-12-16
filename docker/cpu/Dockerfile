@@ -51,15 +51,13 @@ RUN python3 -m pip install --no-cache-dir -c /app/constraints.txt setuptools "wh
 # MOSS-TTS-Nano CPU ONNX 推理运行时。MOSS-TTS-Nano 官方仓库是推理代码来源，
 # AngeVoice 通过 MOSS_TTS_NANO_PATH 环境变量引用它。
 # 保留上游 OpenMOSS 许可证到预构建镜像中。
+# Only export files required by the upstream ONNX runtime, never demo/training media.
+COPY scripts/stage_runtime_sources.py /app/scripts/stage_runtime_sources.py
 RUN if [ "$INSTALL_MOSS" = "true" ]; then \
-      mkdir -p "$MOSS_TTS_NANO_PATH" && \
-      git init "$MOSS_TTS_NANO_PATH" && \
-      cd "$MOSS_TTS_NANO_PATH" && git remote add origin "$MOSS_REPO" && \
-      (git fetch --depth 1 origin "$MOSS_REF" || git fetch --depth 1 origin main) && \
-      git checkout --detach "$MOSS_REF" && \
-      rm -rf .git && cd /app && \
+      python3 /app/scripts/stage_runtime_sources.py stage-openmoss \
+        "$MOSS_REPO" "$MOSS_REF" "$MOSS_TTS_NANO_PATH" && \
       mkdir -p /app/licenses && \
-      if [ -f "$MOSS_TTS_NANO_PATH/LICENSE" ]; then cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE; fi && \
+      cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE && \
       python3 -m pip install --no-cache-dir -c /app/constraints.txt sentencepiece huggingface_hub modelscope "$MOSS_RUNTIME_PACKAGE" && \
       python3 -c "import sys; sys.path.insert(0, '$MOSS_TTS_NANO_PATH'); import onnx_tts_runtime; print('MOSS ONNX runtime import smoke check: OK')"; \
     fi
@@ -75,9 +73,11 @@ COPY vendor/ZipVoice/ /opt/ZipVoice/
 # 安装项目。使用 editable 模式让 Compose 挂载的模板/静态资源能立即生效。
 RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
       python3 -m pip install --no-cache-dir -c /app/constraints.txt -e ".[zipvoice,tn]" && \
+      python3 /app/scripts/stage_runtime_sources.py prune-misaki && \
       mkdir -p /app/licenses && cp /opt/ZipVoice/LICENSE /app/licenses/ZipVoice-Apache-2.0-LICENSE; \
     else \
-      python3 -m pip install --no-cache-dir -c /app/constraints.txt -e ".[tn]"; \
+      python3 -m pip install --no-cache-dir -c /app/constraints.txt -e ".[tn]" && \
+      python3 /app/scripts/stage_runtime_sources.py prune-misaki; \
     fi
 
 # 构建阶段即验证 ZipVoice ONNX CPU 推理导入链，避免到 NAS 首次合成时才暴露遗漏依赖。
@@ -98,7 +98,8 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 构建阶段验证 Kokoro import 链，避免 transformers/torch 版本组合漂移到运行时才失败。
-RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
+RUN python3 /app/scripts/stage_runtime_sources.py verify-misaki && \
+    python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
 
 # Validate actual reference/output audio I/O, not only runtime imports.
 RUN python3 scripts/check_runtime_audio_io.py

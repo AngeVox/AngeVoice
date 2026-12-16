@@ -17,7 +17,7 @@ AngeVoice 框架按 [Apache License 2.0](../LICENSE) 发布，版权信息见 [N
 ## 安装包里有什么
 
 - **源码仓库和发行 ZIP** 包含 AngeVoice 源码、ZipVoice 推理源码、构建脚本和许可证，不包含编译好的 audio.cpp 库或 GGUF 权重。
-- **正式 Docker 镜像** 内置 OpenMOSS 和 ZipVoice 推理组件、CosyVoice 3 与 Ming-Omni 各自的 audio.cpp 运行库及 Ming 模型配置。模型权重按需下载。每个镜像只带对应模式的原生库。
+- **正式 Docker 镜像** 内置 OpenMOSS ONNX 和 ZipVoice 推理组件（不含上游训练、评测代码或示例录音）、CosyVoice 3 与 Ming-Omni 各自的 audio.cpp 运行库及 Ming 模型配置。模型权重按需下载。每个镜像只带对应模式的原生库。
 - **飞牛 FPK** 负责安装和配置，运行时使用同版本 Docker 镜像。原生库在镜像里，不在 FPK 里。
 - **Python wheel 和 Python 源码包** 按 `pyproject.toml` 中的 `license-files` 携带声明。使用其他模型时，按需另备 OpenMOSS、ZipVoice 推理源码、原生库、模型配置和权重。
 
@@ -26,3 +26,9 @@ AngeVoice 框架按 [Apache License 2.0](../LICENSE) 发布，版权信息见 [N
 1. 保留 `LICENSE`、`NOTICE`、[第三方声明](../THIRD_PARTY_NOTICES.md)、[致谢](../ACKNOWLEDGEMENTS.md)和所分发组件的上游授权文件。按许可要求标注修改。
 2. 分发 Docker 镜像时，保留 `/app/` 下的上述文件、`/app/licenses/` 和 `/opt/angevoice/native-licenses/`。单独分发原生库时，一并保留对应的运行库和子组件声明。
 3. 如果另外附带模型文件、编解码器或其他二进制依赖，按实际打包内容逐项核对条款。使用他人的声音前，请先取得录音和声音使用授权。
+
+## 语音前端、转码与 GPU 组件
+
+- Python 依赖与 Docker 镜像内容不同。镜像省去 Misaki 的无用越南语模块；AngeVoice 的 PyPI 包仅声明依赖，不把上游 Misaki wheel 打进自己的包。
+- Piper 和 Kokoro 的英文处理链会用到 eSpeak NG。分发带这些组件的镜像时，应保留各自的授权文件，并对照实际二进制提供相应源码及构建材料。FFmpeg 在这里是独立转码程序，许可取决于发行版实际编译选项，而不是 AngeVoice 的 Apache-2.0。
+- CUDA 镜像和库遵循对应版本的 NVIDIA 和组件条款，保留原始通知。组件范围、链接和许可证路径见[第三方声明](../THIRD_PARTY_NOTICES.md#phonemization-media-and-gpu-libraries)。

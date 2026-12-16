@@ -12,6 +12,8 @@ CPU 使用比例只调节计算资源。内存紧张时，先暂停批量任务�
 
 ## 启动、连接与健康
 
+如果启动前就出现 `env_file` 或 `gpus` 格式错误，先检查 [Compose 版本和模板](DEPLOYMENT_PROFILES.md#安装器更新与恢复)。以下命令请在所选模式的 Compose 目录中运行。
+
 ```bash
 docker compose ps
 docker logs --tail 100 angevoice-gpu

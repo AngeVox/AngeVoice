@@ -52,7 +52,7 @@ usage() {
   AngeVoice                 # 安装完成后可用的管理命令
 
 选项：
-  --dir PATH          安装目录；在源码目录内运行时默认使用当前项目，不再克隆到 /opt
+  --dir PATH          指定安装目录；安装时若已有 Git 跟踪分支，尝试快进更新
   --repo URL          仓库地址，默认官方 GitHub
   --profile NAME      cpu | gpu | legacy-gpu | auto，默认 auto
   --yes               非交互模式，使用推荐配置
@@ -61,8 +61,11 @@ usage() {
   --restart           重启已安装画像
   --stop              停止容器但保留网络/配置
   --uninstall         停止并移除 AngeVoice 容器，不删除模型、输出和配置文件
-  --reinstall         跳过运行中服务菜单，直接安装/更新
+  --reinstall         跳过管理菜单；在原源码目录内不加 --dir 时按当前版本重建
   -h, --help          查看帮助
+
+安装和管理需要 flock。普通 Docker 模板建议使用 Compose 2.24.1（CPU）或 2.33.0（两种 GPU）及更新版本。
+更新已有容器前请准备 Python 3，并备份数据、docker/angevoice.local.env 和各模式目录中的 .env 与覆盖文件。
 USAGE
 }
 
@@ -272,7 +275,7 @@ prepare_config() {
   fi
   log "默认配置文件：$INSTALL_DIR/docker/angevoice.env"
   if [[ "$NON_INTERACTIVE" != "true" ]]; then
-    log "管理后台默认已启用，首次可用 admin / admin123 登录；公网暴露前必须修改。"
+    log "管理后台默认已启用。未设置初始凭据时，首次登录为 admin / admin123，请立即修改。后台已保存的账号密码优先。"
     read -r -p "是否在首次启动前预设自定义管理员账号密码？[y/N]: " ans
     if [[ "$ans" =~ ^[Yy]$ ]]; then
       read -r -p "后台用户名（支持中文）[admin]: " admin_user
@@ -359,7 +362,7 @@ print_api_key_hint() {
     log "API Key 将在服务首次启动后自动生成：$key_file"
   fi
   log "查看 API Key：cat '$key_file'"
-  log "复制该 token 到 Studio 设置里的 Bearer Token；也可使用默认后台 admin / admin123 首次登录查看/轮换，公网暴露前请立即改密。"
+  log "在工作台点「输入访问密钥」并粘贴密钥。也可用自己的管理员账号登录后台查看或更换密钥；若仍在使用默认密码，请立即修改。"
 }
 
 print_access_info() {

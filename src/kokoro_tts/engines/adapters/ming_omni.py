@@ -123,6 +123,8 @@ class _Worker:
 
     def synthesize_stream_push(self, *, emit, cancel_check, text, style, seed, mode, reference, transcript,
                                fmt, delivery_mode="native", fallback_from="", background="", snr=10):
+        if cancel_check and cancel_check():
+            return
         text, opts, pcm = self._prepare(text, style, seed, mode, reference, transcript)
         if delivery_mode == "segmented":
             self.session = self.model.get_session(task="clon" if pcm else "tts", mode="offline",
@@ -148,6 +150,10 @@ class _Worker:
 
         def chunk(value):
             nonlocal index
+            # The native callback is void: skip encoding on stop, but do not
+            # pretend this has interrupted audio.cpp's synchronous render.
+            if cancel_check and cancel_check():
+                return
             samples = mono_pcm_samples(value, sample_rate=SAMPLE_RATE)
             data = encode_audio_segment(samples, fmt, SAMPLE_RATE)
             emit({"type": "audio", "index": index, "segment_index": 0,
@@ -155,7 +161,11 @@ class _Worker:
                   "sample_rate": SAMPLE_RATE, "channels": 1, "samples": len(samples)})
             index += 1
 
+        if cancel_check and cancel_check():
+            return
         self.session.render_stream(text, options=opts, on_pcm=chunk, reference=pcm)
+        if cancel_check and cancel_check():
+            return
         emit({"type": "done", "total_audio_chunks": index, "total_segments": 1, "stream_mode": "native"})
 
 

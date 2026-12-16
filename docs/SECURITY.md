@@ -21,12 +21,13 @@ AngeVoice 默认面向本地、内网或可信环境部署。若要公网暴露�
 
 管理页面、`/admin/api/*` 及旧管理入口只接受管理员 Basic Auth；普通 API Bearer key 和 Studio 的 API 会话 Cookie 不提供管理员权限。资源释放 `POST /v1/diagnostics/resources/release` 及旧别名 `POST /v1/admin/cache/clear` 也要求 Basic。未配置 API key 不会关闭管理员认证；禁用管理后台时相关接口返回 404。
 
-需要首次启动前即使用自定义凭据时，可以建立不提交仓库的本地覆盖文件：
+Docker 用户如果要在首次启动前设置自定义管理员凭据，请在安装根目录创建本地覆盖文件。已有该文件时直接编辑，避免覆盖原来的设置。
 
 ```bash
-cp docker/angevoice.local.env.example docker/angevoice.local.env
-# 在本机文件中设置管理员用户名和强密码。请将这个文件保存在本机。
+(umask 077; cp -n docker/angevoice.local.env.example docker/angevoice.local.env)
 ```
+
+在本机文件中填写管理员用户名和强密码。初始密码会以明文保存在此文件中，请限制读取权限。通过后台改密并确认能用新密码登录后，可以删除文件中的初始密码行。请妥善保管[本地设置和备份](DEPLOYMENT_PROFILES.md#持久化目录)，不要提交到公开仓库。
 
 ## API Key
 

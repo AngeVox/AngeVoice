@@ -254,7 +254,7 @@ export const messages = Object.freeze({
     'profile.display_name': '显示名称',
     'profile.display_name_placeholder': '我的音色',
     'profile.save': '保存新音色',
-    'profile.id_hint': '新建请用未使用的 ID。要替换录音，先选「临时克隆」，上传新录音、填写原文，再输入已有 ID。',
+    'profile.id_hint': '要保存或替换录音，先选「临时克隆」，上传录音并填写原文。新建用未使用的 ID，替换用已有的 ID。',
     'profile.replace': '替换录音',
     'profile.confirm_replace': '确定要用“{file}”和填写的原文替换 {engine} 音色“{name}”（ID：{voice_id}）吗？名称不变，原录音和原文无法恢复。',
     'profile.save_conflict': '音色 ID 已被占用或音色已变更，本次未保存。请换一个 ID，或核对后再替换录音。',

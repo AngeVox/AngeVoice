@@ -65,7 +65,7 @@ class ResourceStateMixin:
         except Exception:
             logger.debug("读取模型快照失败，取消本次空闲彻底清理", exc_info=True)
             return False
-        return not any(bool(model.get("loaded")) for model in models)
+        return not any(model.get("loaded") or model.get("process_alive") for model in models)
 
     def _schedule_idle_restart(self, unloaded_models: list[str], *, reason: str) -> None:
         delay = max(0.0, float(getattr(self.cfg, "restart_after_idle_unload_delay_seconds", 3.0) or 0.0))

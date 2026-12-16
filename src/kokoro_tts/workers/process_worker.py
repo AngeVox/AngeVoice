@@ -181,6 +181,8 @@ class EngineProcessClient:
     def start(self) -> None:
         with self._lifecycle_lock:
             if self.alive:
+                if self._unhealthy:
+                    raise EngineError(code="worker_process_failed", message="Worker shutdown is incomplete")
                 return
             # 被杀死的 worker 可能残留未消费的命令/结果。新队列
             # 让下次唤醒成为一次干净的运行时代次。
@@ -243,6 +245,13 @@ class EngineProcessClient:
             forced = True
             process.kill()
             process.join(timeout=min(1.0, grace))
+        if process.is_alive():
+            # A signal is not an exit acknowledgement. Keep the process and
+            # its queues owned for another close, never dispatch into it.
+            self._unhealthy = True
+            self._loaded = False
+            self._last_exit_reason = "Worker shutdown is incomplete"
+            raise EngineError(code="worker_process_failed", message=self._last_exit_reason)
         self._last_exit_reason = self._shutdown_exit_reason(
             process, shutdown_request_id=shutdown_request_id, forced=forced
         )
@@ -383,28 +392,64 @@ class EngineProcessClient:
                 yield from self._receive_stream(request_id, stream_generation, timeout, cancel_check, False)
                 return
 
-            # An exclusive native attempt may be retried before its first PCM.
-            # Retire the failed process before handing the request lock to the next caller.
+            yield from self._exclusive_stream(stream_payload, stream_generation, timeout, cancel_check)
+
+    def _exclusive_stream(self, payload, generation, timeout, cancel_check):
+        """Hold the request lock until the native command ends or its worker exits."""
+        with self._lifecycle_lock:
+            request_id = self._send("synthesize_stream", payload)
+            owner = self._process
+        audio_seen = finished = cancelled = False
+        try:
+            for event in self._receive_stream(request_id, generation, timeout, cancel_check, True):
+                if event.get("type") == "cancelled":
+                    cancelled = True
+                    break
+                if event.get("type") == "audio":
+                    audio_seen = True
+                yield event
+            finished = True
+        except GeneratorExit:
+            # A consumer can stop between frames, before the next cancel poll.
+            cancelled = self._stream_cancelled(cancel_check)
+            raise
+        finally:
+            if cancelled:
+                retire = not self._drain_cancelled_stream(request_id, generation, owner, timeout)
+            else:
+                # Failed attempts can fall back only after retiring their process.
+                retire = not finished or not audio_seen
+            if retire:
+                with self._lifecycle_lock:
+                    if self._process is owner and self._stream_generation == generation:
+                        self._close_locked(kill=True)
+        if cancelled:
+            yield {"type": "cancelled"}
+
+    def _drain_cancelled_stream(self, request_id, generation, owner, timeout) -> bool:
+        """Only IPC completion (not a final audio frame) releases this generation."""
+        _, budget = self._stream_timeouts(timeout)
+        deadline = time.monotonic() + budget
+        try:
             with self._lifecycle_lock:
-                request_id = self._send("synthesize_stream", stream_payload)
-                owner = self._process
-            audio_seen = finished = False
-            try:
-                for event in self._receive_stream(request_id, stream_generation, timeout, cancel_check, True):
-                    if event.get("type") == "cancelled":
-                        yield event
-                        return
-                    if event.get("type") == "audio":
-                        audio_seen = True
-                    yield event
-                finished = True
-            finally:
-                if self._stream_cancelled(cancel_check):
-                    self._soft_cancel_worker(stream_generation)
-                elif not finished or not audio_seen:
-                    with self._lifecycle_lock:
-                        if self._process is owner and self._stream_generation == stream_generation:
-                            self._close_locked(kill=True)
+                if self._process is not owner or self._stream_generation != generation:
+                    return True
+                self._soft_cancel_worker(generation)
+                # Keep forced shutdown possible during the wait and never
+                # consume a replacement's queue or publish cancelled metadata.
+                replies = self._require_result_queue()
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    raw = replies.get(timeout=min(0.2, remaining))
+                except queue.Empty:
+                    continue
+                result = _worker_result_from_raw(raw, engine_id=self.engine_id)
+                if result.request_id == request_id and result.kind != "event":
+                    return result.kind == "done"
+        except Exception:
+            if self.logger:
+                self.logger.warning("%s cancelled stream drain failed", self.engine_id, exc_info=True)
+        return False
 
     def _stream_cancelled(self, cancel_check):
         try:
@@ -453,7 +498,6 @@ class EngineProcessClient:
             while True:
                 if self._stream_cancelled(cancel_check):
                     if terminate_on_cancel:
-                        self._soft_cancel_worker(stream_generation)
                         yield {"type": "cancelled"}
                         return
                     self._soft_cancel_worker(stream_generation)

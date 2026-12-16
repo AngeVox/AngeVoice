@@ -1,3 +1,4 @@
+# Modified by AngeVoice: Optional training-only import, finite metrics and exception handling.
 import argparse
 import collections
 import json

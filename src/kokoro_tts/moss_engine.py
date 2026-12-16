@@ -12,12 +12,14 @@ import logging
 import time
 import threading
 from collections import OrderedDict
+from contextvars import copy_context
 
 from .audio import write_wav_bytes
 from .config import TTSConfig
 from .config_ids import moss_voice_catalog
 from .moss_engine_streaming import MossStreamingMixin
 from .moss.vram import vram_refresh_due
+from .moss_request_config import active_moss_config, moss_request_context, moss_request_controls
 from .moss import (
     analyze_waveform,
     clean_text as moss_clean_text,
@@ -85,7 +87,7 @@ class MossNanoEngine(MossStreamingMixin):
         engine_id: str = "moss-nano",
         process_isolation: bool | None = None,
     ):
-        self.config = config
+        self._config = config
         self.execution_provider = str(execution_provider or "cpu").lower()
         self.engine_id = engine_id
         self.display_name = "MOSS-TTS-Nano"
@@ -113,6 +115,14 @@ class MossNanoEngine(MossStreamingMixin):
         self._full_decode_disabled_until = 0.0
         self._full_decode_oom_count = 0
 
+
+    @property
+    def config(self):
+        return active_moss_config(self, self._config)
+
+    @config.setter
+    def config(self, config):
+        self._config = config
 
     def _resolve_process_isolation(self, explicit: bool | None) -> bool:
         """判断当前 MOSS 引擎是否启用进程级隔离。"""
@@ -365,17 +375,25 @@ class MossNanoEngine(MossStreamingMixin):
 
     def synthesize(
         self, text: str, voice: str = "", speed: float = 1.0, prompt_audio_path: str | None = None, *,
-        text_prepared: bool = False, cancel_check=None,
+        text_prepared: bool = False, cancel_check=None, moss_generation: dict | None = None,
     ) -> bytes:
         waveform = self.synthesize_array(
             text=text, voice=voice, speed=speed, prompt_audio_path=prompt_audio_path, text_prepared=text_prepared,
-            cancel_check=cancel_check,
+            cancel_check=cancel_check, moss_generation=moss_generation,
         )
         return write_wav_bytes(waveform, self.sample_rate)
 
     def synthesize_array(
         self, text: str, voice: str = "", speed: float = 1.0, prompt_audio_path: str | None = None, *,
-        text_prepared: bool = False, cancel_check=None,
+        text_prepared: bool = False, cancel_check=None, moss_generation: dict | None = None,
+    ):
+        context = moss_request_context(self, self.config, moss_generation)
+        return context.run(self._synthesize_array, text, voice, speed, prompt_audio_path,
+                           text_prepared=text_prepared, cancel_check=cancel_check)
+
+    def _synthesize_array(
+        self, text: str, voice: str, speed: float, prompt_audio_path: str | None, *,
+        text_prepared: bool, cancel_check,
     ):
         """非流式合成。
 
@@ -398,6 +416,7 @@ class MossNanoEngine(MossStreamingMixin):
                 prompt_audio_path=prompt_audio,
                 timeout=timeout,
                 text_prepared=text_prepared,
+                moss_generation=moss_request_controls(self.config),
             )
 
         # Segmentation probes VRAM and belongs to the process running inference.
@@ -414,7 +433,7 @@ class MossNanoEngine(MossStreamingMixin):
                     ))
                 )
 
-        future = self._executor.submit(_run)
+        future = self._executor.submit(copy_context().run, _run)
         try:
             return future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
@@ -436,7 +455,7 @@ class MossNanoEngine(MossStreamingMixin):
 
     def _synthesize_array_process_isolated(
         self, *, text: str, voice: str, speed: float, prompt_audio_path: str | None, timeout: float,
-        text_prepared: bool = False,
+        text_prepared: bool = False, moss_generation: dict | None = None,
     ):
         """通过隔离子进程执行一次非流式 MOSS 推理。"""
 
@@ -449,6 +468,7 @@ class MossNanoEngine(MossStreamingMixin):
                 {
                     "text": text, "voice": voice, "speed": speed, "prompt_audio_path": prompt_audio_path,
                     "text_prepared": bool(text_prepared),
+                    **({"moss_generation": moss_generation} if moss_generation is not None else {}),
                 },
                 timeout=float(timeout),
             )

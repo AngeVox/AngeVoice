@@ -14,7 +14,9 @@ See the [2.7.3 release notes](docs/RELEASE_NOTES_2.7.3.md) for upgrade requireme
 
 ## Install and start
 
-Run the installer on your NAS or server with Docker and Docker Compose V2. The installer helps you choose CPU or NVIDIA GPU mode.
+Run `docker compose version` on your NAS or server first. A standard Docker deployment needs Docker Engine and the Compose plugin. We recommend **Compose 2.24.1 or later for CPU and 2.33.0 or later for either GPU mode**. [Check template compatibility](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复). On fnOS, use the [app wizard](docs/FNOS_FPK.md).
+
+The installer and management menu require Bash and `flock` (usually part of `util-linux`). The online command below also needs `curl` and Git. Have Python 3 available when updating existing containers.
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/AngeVox/AngeVoice/main/scripts/install.sh)
@@ -28,9 +30,11 @@ cd AngeVoice
 bash scripts/install.sh
 ```
 
-The installer provides the `AngeVoice` menu and `scripts/install.sh --status/--restart/--stop/--uninstall`. Updates with a running instance need Python 3 and flock. Remote installs default to `/opt/angevoice`; source installs work in place. Uninstalling containers preserves persistent data.
+Online installs default to `/opt/angevoice`. A local checkout installs in place. Use `AngeVoice` to open the management menu or run `bash scripts/install.sh --status` in the installation directory. Stopping, restarting or uninstalling containers keeps your data.
 
-Checking status, stopping or restarting leaves your files intact. Upgrades preserve your settings and data. If a mode change fails, the installer attempts to bring the previous containers back. [Update and recovery details](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
+**Recreate or update?** From the original directory, `bash scripts/install.sh --reinstall` recreates containers from the current checkout without fetching source updates. For a Git branch tracking an upstream, [back up your data and settings](docs/DEPLOYMENT_PROFILES.md#持久化目录), then run `bash scripts/install.sh --dir . --reinstall` to fetch and fast-forward. Select your existing mode. [Update and recovery details](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
+
+If you prefer manual Compose, choose one of these directories instead of using the installer.
 
 | Mode | Compose directory | Default port | Use |
 | --- | --- | --- | --- |
@@ -53,22 +57,25 @@ Once 2.7.3 is available on [PyPI](https://pypi.org/project/angevoice/), run thes
 
 ```bash
 python -m pip install "angevoice==2.7.3"
+export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```
+
+Set the model folder before starting in each new terminal. This lets a regular user download models into their home directory. In Windows PowerShell, replace the `export` line with `$env:ANGEVOICE_MODELS_ROOT = "$HOME/.angevoice/models"`.
 
 Open `http://127.0.0.1:8100` on the same computer and try Kokoro. The pip package does not include model weights, the runtimes for the other models, or GPU drivers. For a NAS or an easier setup with other models, use Docker or fnOS. See the [Python package guide](packaging/pypi/README.md).
 
 ## First access and security
 
 1. From your computer, open your NAS address and port in a browser, for example `http://192.168.1.10:8101` for GPU mode. Use `localhost` when browsing from the machine running AngeVoice.
-2. If Studio asks for a key, go to **Admin → Access and Security → Sign-in and Keys**, reveal the key, and return to Studio to enter it. Docker's initial admin login is **`admin / admin123`**. On a self-managed installation, you can also read `credentials/.angevoice-api-key` in the installation directory.
+2. If Studio asks for a key, go to **Admin → Access and Security → Sign-in and Keys**, reveal the key, and return to Studio to enter it. Use the admin credentials you chose during setup. If you left the Docker defaults **`admin / admin123`** in place, change the password immediately. On a self-managed installation, you can also read `credentials/.angevoice-api-key` in the installation directory.
 3. Keep the example text and Kokoro's default voice, then click **Generate**. The first attempt can take time to download and load model files. When the audio is ready, click **Download** next to the player to save a WAV.
 
 The browser remembers access until the key changes or the session ends. Before opening the service to the public, change the default password and follow the [security guide](docs/SECURITY.md) to configure the key, HTTPS, and your trusted proxy.
 
 If a reverse proxy rewrites the upstream Host, add the browser-facing HTTPS origin under Admin → Access & Security → Web Access. For example, use `https://voice.example.com`. You can also set `KOKORO_BROWSER_ALLOWED_ORIGINS`. See [HTTPS reverse proxy troubleshooting](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403).
 
-Preserve **models, prompts, outputs, credentials, config and logs** during upgrades or profile changes. Keep actual credentials out of public ENV files, logs and screenshots. Never load untrusted `.pt` or checkpoint files. Legacy GPU dependencies retain known advisories; see [security notes](docs/SECURITY.md).
+Before upgrading or switching modes, back up **models, prompts, outputs, credentials, config and logs**. For Docker, also save `docker/angevoice.local.env` and any [per-mode `.env` and Compose overrides](docs/DEPLOYMENT_PROFILES.md#持久化目录). Keep actual credentials out of public ENV files, logs and screenshots. Never load untrusted `.pt` or checkpoint files. Legacy GPU dependencies retain known advisories; see [security notes](docs/SECURITY.md).
 
 ## Models and features
 
@@ -94,7 +101,7 @@ The fnOS wizard prefers ModelScope by default. In a standard Docker installation
 
 ZipVoice downloads separately from Hugging Face. Before going offline, prepare the models you need and set both `ANGEVOICE_MODEL_SOURCE=offline` and `ZIPVOICE_DOWNLOAD_ENABLED=false`. These switches do not block all network access. Copy the **entire** `models/zipvoice/` folder from your verified installation, including its original `assets_status.json`. Use the same version and provider. If you see `zipvoice_assets_offline`, restore the folder from a trusted backup or download and verify it again on a trusted online installation. Check that `HF_HUB_OFFLINE=1` is not blocking the repair. Never create a record by hand or accept one from an untrusted source. [Offline migration](docs/TROUBLESHOOTING.md#zipvoice-离线迁移)
 
-To reuse a voice in MOSS, ZipVoice, CosyVoice 3 and Ming-Omni, upload or record a 3–7 second WAV of one speaker, enter the transcript and choose **Save to shared library**. Get permission first: other users of this service can access the recording and transcript. Browser recording requires HTTPS or localhost. [Use saved voices](docs/MODEL_RUNTIME.md#保存和复用音色)
+To reuse a voice in MOSS, ZipVoice, CosyVoice 3 and Ming-Omni, upload or record a 3–7 second WAV of one speaker, enter the transcript if the field is visible, then choose **Save to shared library**. Enter a name and, if prompted, the transcript. Studio assigns the shared voice ID automatically. Get permission first: other users of this service can access the recording and transcript. Browser recording requires HTTPS or localhost. [Use saved voices](docs/MODEL_RUNTIME.md#保存和复用音色)
 
 Docker and fnOS load the model when you first generate speech. The next request may reload an isolated model after you click Stop. Use one server worker on a GPU host or NAS to avoid loading a separate copy of the model for each worker. [Docker settings](docs/DEPLOYMENT_PROFILES.md)
 

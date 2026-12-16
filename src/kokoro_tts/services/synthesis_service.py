@@ -18,7 +18,7 @@ from ..contracts import SynthesisRequest, SynthesisResult
 from ..engines.capabilities import capabilities_for
 from ..validation import validate_model_speed
 from ..workers.ownership import CommandScope, OfflineCommandCancelled, command_scope, current_scope
-from .request_preparation import PreparedSynthesisRequest, RequestPreparation, adapter_kwargs
+from .request_preparation import PreparedSynthesisRequest, RequestPreparation, adapter_kwargs, materialize_reference
 
 if TYPE_CHECKING:
     from ..service_state import ServiceState
@@ -100,7 +100,7 @@ class SynthesisService:
         if cached is not None:
             return SynthesisResult(cached[0], cached[1], request.model_id, request.request_id, {"cache_hit": True})
 
-        with self.state.model_manager.borrow(runtime_model_id) as engine:
+        with self.state.model_manager.borrow(runtime_model_id) as engine, materialize_reference(request) as request:
             check()
             if request.condition.is_reference_conditioned and not capabilities_for(request.model_id, self.cfg).voice_clone_supported:
                 raise HTTPException(status_code=400, detail="当前模型不支持参考音频克隆")

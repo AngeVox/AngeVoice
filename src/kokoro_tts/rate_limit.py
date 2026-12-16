@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from typing import Optional
@@ -174,11 +175,23 @@ class GlobalQueueMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, max_concurrent: int) -> None:  # noqa: ANN001
         super().__init__(app)
         self._gate = _NonBlockingConcurrencyGate(max_concurrent)
+        self._cancel_gate = _NonBlockingConcurrencyGate(1)
+
+    async def _admit(self, request: Request) -> _NonBlockingConcurrencyGate | None:
+        if await self._gate.acquire_nowait():
+            return self._gate
+        # A stop must be able to reach the job filling the last slot.
+        # Only reserve one extra slot; auth, validation and QPS still apply.
+        if request.method == "POST" and re.fullmatch(r"/v1/audio/requests/[^/]+/cancel", request.url.path):
+            if await self._cancel_gate.acquire_nowait():
+                return self._cancel_gate
+        return None
 
     async def dispatch(self, request: Request, call_next):  # noqa: ANN201
         if _is_liveness_probe(request):
             return await call_next(request)
-        if not await self._gate.acquire_nowait():
+        gate = await self._admit(request)
+        if gate is None:
             logger.warning(
                 "Global queue full (%d/%d)",
                 self._gate.in_flight,
@@ -195,7 +208,7 @@ class GlobalQueueMiddleware(BaseHTTPMiddleware):
         try:
             return await call_next(request)
         finally:
-            await self._gate.release()
+            await gate.release()
 
 
 def _extract_client_key(request: Request, *, trust_proxy_headers: bool = False) -> str:

@@ -106,6 +106,7 @@ def test_update_preserves_local_files_when_fast_forwarding_or_stops_on_conflict(
     else:
         # The stub stops the installer at Compose before it writes a host shortcut.
         assert result.returncode == 80, result.stdout + result.stderr
+        assert "Compose" in result.stderr and "旧服务未停止" in result.stderr
         assert git(installed, "rev-parse", "HEAD") == git(upstream, "rev-parse", "HEAD")
         assert (installed / incoming).read_text() == "VALUE=upstream\n"
     assert (installed / ".env").read_text() == "VALUE=local\n"

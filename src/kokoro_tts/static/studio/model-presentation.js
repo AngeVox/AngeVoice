@@ -18,7 +18,7 @@ export function modelLabel(model, translate) {
 }
 
 export function runtimeProviderLabel(model, translate) {
-  const provider = String(model?.actual_provider || model?.runtime_provider || model?.provider || '').toLowerCase();
+  const provider = String(model?.actual_provider || model?.runtime_provider || '').toLowerCase();
   const display = provider === 'cuda_pytorch' || provider === 'cuda' ? 'CUDA'
     : provider === 'cpu_onnx_int8' ? 'CPU ONNX INT8'
       : provider === 'cpu' ? 'CPU' : (provider || translated(translate, 'studio.model.loaded'));

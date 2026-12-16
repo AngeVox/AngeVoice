@@ -12,6 +12,7 @@ import queue
 import time
 import threading
 from contextlib import contextmanager
+from contextvars import copy_context
 from typing import Callable
 
 from .audio import encode_audio_segment
@@ -22,6 +23,7 @@ from .moss_runtime.streaming import (
     runtime_supports_frame_streaming,
 )
 from .moss_runtime.audio import split_waveform_for_stream
+from .moss_request_config import iterate_in_moss_context, moss_request_context, moss_request_controls
 from .moss_stream_budget_config_metadata import MOSS_STREAM_BUDGET_CONFIG_BY_KEY
 from .workers.process_worker import EngineProcessClient, EngineProcessTimeoutError, OfflineCommandCancelled
 
@@ -113,6 +115,15 @@ class MossStreamingMixin:
         prompt_audio_path: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
         text_prepared: bool = False,
+        moss_generation: dict | None = None,
+    ):
+        context = moss_request_context(self, self.config, moss_generation)
+        yield from iterate_in_moss_context(context, self._synthesize_stream(
+            text, voice, speed, fmt, prompt_audio_path, cancel_check, text_prepared,
+        ))
+
+    def _synthesize_stream(
+        self, text, voice, speed, fmt, prompt_audio_path, cancel_check, text_prepared,
     ):
         """流式合成。
 
@@ -142,6 +153,7 @@ class MossStreamingMixin:
                 prompt_audio_path=prompt_audio,
                 cancel_check=cancel_check,
                 text_prepared=text_prepared,
+                moss_generation=moss_request_controls(self.config),
             )
             return
 
@@ -202,7 +214,7 @@ class MossStreamingMixin:
             finally:
                 put_item(("done", None))
 
-        future = self._executor.submit(run_stream_worker)
+        future = self._executor.submit(copy_context().run, run_stream_worker)
 
         try:
             while True:
@@ -253,6 +265,7 @@ class MossStreamingMixin:
         prompt_audio_path: str | None,
         cancel_check: Callable[[], bool] | None,
         text_prepared: bool = False,
+        moss_generation: dict | None = None,
     ):
         """通过隔离子进程执行 MOSS 流式推理。
 
@@ -293,6 +306,7 @@ class MossStreamingMixin:
                         "fmt": fmt,
                         "prompt_audio_path": prompt_audio_path,
                         "text_prepared": bool(text_prepared),
+                        **({"moss_generation": moss_generation} if moss_generation is not None else {}),
                         # 跨进程不能传递 cancel_check callable，
                         # 父进程通过 EngineProcessClient.stream(cancel_check=...) 在帧间隙控制取消。
                         "cancel_check": None,

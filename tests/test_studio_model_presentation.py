@@ -36,12 +36,13 @@ def _module_results(locale: str = "zh-cn") -> dict[str, object]:
         ["model-name", {"id": "fallback-id", "name": "Named model"}],
         ["model-id", {"id": "model-id", "name": ""}],
         ["provider-cuda-pytorch", {"actual_provider": "cuda_pytorch"}],
-        ["provider-cuda", {"provider": "cuda"}],
-        ["provider-onnx", {"provider": "cpu_onnx_int8"}],
-        ["provider-cpu", {"provider": "cpu"}],
-        ["provider-unknown", {"provider": "custom_accelerator"}],
+        ["provider-cuda", {"actual_provider": "cuda"}],
+        ["provider-onnx", {"actual_provider": "cpu_onnx_int8"}],
+        ["provider-cpu", {"runtime_provider": "cpu"}],
+        ["provider-unknown", {"actual_provider": "custom_accelerator"}],
+        ["provider-only-requested", {"provider": "cuda", "actual_provider": None}],
         ["provider-empty", {}],
-        ["provider-fallback", {"provider": "cuda", "fallback": True}],
+        ["provider-fallback", {"provider": "cuda", "actual_provider": "cpu", "fallback": True}],
         ["provider-empty-fallback", {"fallback": True}],
     ]
     catalog = STUDIO_ZH_CATALOG if locale == "zh-cn" else STUDIO_EN_CATALOG
@@ -153,12 +154,12 @@ def test_runtime_provider_label_contract() -> None:
     assert results["provider-onnx"] == "CPU ONNX INT8"
     assert results["provider-cpu"] == "CPU"
     assert results["provider-unknown"] == "custom_accelerator"
-    assert results["provider-empty"] == "已加载"
-    assert results["provider-fallback"] == "CUDA · 已回退"
+    assert results["provider-empty"] == results["provider-only-requested"] == "已加载"
+    assert results["provider-fallback"] == "CPU · 已回退"
     assert results["provider-empty-fallback"] == "已加载 · 已回退"
     english = _module_results("en")
     assert english["provider-empty"] == "Loaded"
-    assert english["provider-fallback"] == "CUDA · fallback"
+    assert english["provider-fallback"] == "CPU · fallback"
 
 
 def test_model_capability_contracts_and_native_esm_import() -> None:
@@ -399,6 +400,10 @@ def test_static_accessibility_copy_uses_catalogued_safe_dom_sinks() -> None:
 
 def test_locale_change_rerenders_dynamic_studio_copy_without_overwriting_edited_text() -> None:
     subprocess.run(["node", str(ROOT / "tests" / "studio_session.mjs"), "locale"], check=True, timeout=10)
+
+
+def test_public_health_poll_shows_observed_runtime_and_does_not_claim_requested_device() -> None:
+    subprocess.run(["node", str(ROOT / "tests" / "studio_session.mjs"), "providers"], check=True, timeout=10)
 
 
 def test_model_selection_does_not_use_the_shared_switch_route() -> None:

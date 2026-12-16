@@ -60,6 +60,11 @@ def _include_file(root: Path, path: Path, output: Path) -> bool:
     leaf = path.name.casefold()
     if name not in _PUBLIC_TEMPLATES and ".env" in leaf:
         return False
+    # A local Compose override can carry private settings even in an extracted tree.
+    if rel.parts[:-1] in {("docker", "cpu"), ("docker", "gpu"), ("docker", "legacy-gpu")} and leaf in {
+        "docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml",
+    }:
+        return False
     # Reject symlinks (even inside the tree) and do not follow links outside it.
     if path == output or path.is_symlink() or path.resolve() != path or not path.is_file():
         return False
@@ -72,6 +77,20 @@ def _git_source_files(root: Path, *, tracked_only: bool) -> list[Path]:
         cmd.extend(("--others", "--exclude-standard"))
     out = subprocess.check_output(cmd, cwd=root)
     return [root / part.decode("utf-8") for part in out.split(b"\0") if part]
+
+
+def _release_modes(root: Path) -> dict[str, int]:
+    """Use Git's executable bit, not the checkout runner's umask."""
+    modes = {}
+    records = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=root)
+    for record in records.split(b"\0"):
+        if record:
+            meta, name = record.split(b"\t", 1)
+            mode, _, stage = meta.split()
+            if stage != b"0":
+                raise ValueError("Cannot package an unmerged Git index")
+            modes[name.decode("utf-8")] = int(mode, 8)
+    return modes
 
 
 def source_files(root: Path, output: Path, *, tracked_only: bool = False) -> tuple[list[Path], str]:
@@ -114,6 +133,7 @@ def main() -> int:
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     files, mode = source_files(root, output, tracked_only=args.tracked_only)
+    release_modes = _release_modes(root) if args.tracked_only else None
     pinned = {}
     if args.image_lock:
         from release_images import validate_lock
@@ -143,7 +163,13 @@ def main() -> int:
                 rel = path.relative_to(root).as_posix()
                 info = ZipInfo(prefix + rel, date_time=(1980, 1, 1, 0, 0, 0))
                 info.compress_type = ZIP_DEFLATED
-                info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+                if release_modes is not None:
+                    if release_modes[rel] not in {0o100644, 0o100755}:
+                        raise ValueError(f"Expected an indexed regular file: {rel}")
+                    info.create_system = 3  # Unix permission bits on every release host.
+                    info.external_attr = release_modes[rel] << 16
+                else:
+                    info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
                 info.flag_bits |= 0x800
                 if rel in pinned:
                     archive.writestr(info, pinned[rel].encode("utf-8"))

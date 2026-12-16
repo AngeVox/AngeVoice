@@ -24,6 +24,7 @@ export function createVoiceProfileController({
   const getSelectedVoice = callbacks.getSelectedVoice ?? (() => '');
   const setSelectedVoice = callbacks.setSelectedVoice ?? (() => {});
   const getPromptAudioFile = callbacks.getPromptAudioFile ?? (() => null);
+  const isReferenceEditable = callbacks.isReferenceEditable ?? (() => true);
   const ensureSaveAuthorized = callbacks.ensureSaveAuthorized ?? (() => true);
   const ensureDeleteAuthorized = callbacks.ensureDeleteAuthorized ?? (() => true);
   const onProfilesChanged = callbacks.onProfilesChanged ?? (() => {});
@@ -95,13 +96,18 @@ export function createVoiceProfileController({
     return translate(getPromptAudioFile() ? 'profile.temporary_clone_uploaded' : 'profile.temporary_clone');
   }
 
+  function canSaveDraft() {
+    return !getSelectedVoice() && isReferenceEditable();
+  }
+
   function setButtonState() {
     if (disposed) return;
     const selectedVoice = getSelectedVoice();
-    if (elements.saveButton) elements.saveButton.disabled = saveInFlight;
+    const saveDisabled = saveInFlight || !canSaveDraft();
+    if (elements.saveButton) elements.saveButton.disabled = saveDisabled;
     if (elements.replaceButton) {
       elements.replaceButton.hidden = !findProfile(elements.profileId?.value.trim());
-      elements.replaceButton.disabled = saveInFlight;
+      elements.replaceButton.disabled = saveDisabled;
     }
     if (elements.updateButton) elements.updateButton.disabled = !selectedVoice || updateInFlight;
     if (!elements.deleteButton) return;
@@ -186,7 +192,7 @@ export function createVoiceProfileController({
       signature = nextSignature;
       const selectedBefore = getSelectedVoice();
       const selectedVoice = findProfile(selectedBefore) ? selectedBefore : '';
-      if (selectedVoice !== selectedBefore) setSelectedVoice('');
+      if (selectedVoice !== selectedBefore) selectVoice('', { notify: false });
       if (changed || selectedVoice !== selectedBefore) renderCopy();
       if (changed || selectedVoice !== selectedBefore || forcePreview) {
         onProfilesChanged({
@@ -238,6 +244,11 @@ export function createVoiceProfileController({
 
   async function save({ replace = false } = {}) {
     if (disposed || saveInFlight || !supportsProfiles() || typeof requestSave !== 'function') return false;
+    // Saving must use the visible temporary reference, not a hidden draft.
+    if (!canSaveDraft()) {
+      onProgress(descriptor('profile.id_hint'), true);
+      return false;
+    }
     if (!ensureSaveAuthorized()) return false;
     const file = getPromptAudioFile();
     const promptText = String(elements.promptText?.value || '').trim();
@@ -253,16 +264,9 @@ export function createVoiceProfileController({
       onProgress(descriptor('profile.save_conflict'), true);
       return false;
     }
-    if (replace) {
-      // A saved voice hides the draft recording and transcript. Never replace from hidden inputs.
-      if (getSelectedVoice()) {
-        onProgress(descriptor('profile.id_hint'), true);
-        return false;
-      }
-      if (!env.confirm(translate('profile.confirm_replace', {
-        engine: engineId, name: target.name || voiceId, voice_id: voiceId, file: file.name,
-      }))) return false;
-    }
+    if (replace && !env.confirm(translate('profile.confirm_replace', {
+      engine: engineId, name: target.name || voiceId, voice_id: voiceId, file: file.name,
+    }))) return false;
     const lifecycle = lifecycleGeneration;
     const generation = ++saveGeneration;
     const current = () => isCurrent(lifecycle, generation, () => saveGeneration, engineId);
@@ -385,7 +389,7 @@ export function createVoiceProfileController({
         return false;
       }
       const deletedSelectedVoice = getSelectedVoice() === voiceId;
-      if (deletedSelectedVoice) setSelectedVoice('');
+      if (deletedSelectedVoice) selectVoice('', { notify: false });
       profiles = profiles.filter(profile => profile.voice_id !== voiceId);
       signature = profileSignature(profiles);
       renderCopy();
@@ -432,6 +436,10 @@ export function createVoiceProfileController({
     disposed = true;
     lifecycleGeneration += 1;
     clearDeleteConfirmation({ render: false });
+    if (elements.recommendedPrompts) {
+      elements.recommendedPrompts.innerHTML = '';
+      elements.recommendedPrompts.hidden = true;
+    }
     elements.profileSelect?.removeEventListener?.('change', handlers.select);
     elements.recommendButton?.removeEventListener?.('click', handlers.recommend);
     elements.profileId?.removeEventListener?.('input', setButtonState);

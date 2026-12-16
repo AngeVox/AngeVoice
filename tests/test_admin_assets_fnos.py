@@ -83,7 +83,7 @@ def test_voice_profile_metadata_and_integrity_verification(tmp_path):
     assert changed["name"] == "发布音色"
     assert changed["tags"] == ["nas", "cpu"]
     assert store.verify("profile_a")["ready"] is True
-    (cfg.zipvoice_profiles_dir / "profile_a" / "reference.wav").write_bytes(b"modified")
+    Path(store.load("profile_a")["reference_audio_path"]).write_bytes(b"modified")
     result = store.verify("profile_a")
     assert result["ready"] is False
     assert "reference_audio_sha256 mismatch" in result["profiles"][0]["issues"]

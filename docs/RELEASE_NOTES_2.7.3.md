@@ -13,7 +13,7 @@
 - **工作台体验。** 浏览器不允许保存偏好时仍可生成语音；换模型时会提示共用音色是否太长；错误提示不再挡住语言菜单。
 - **只用 CPU：建议关掉「边生成边播放」**，让 CosyVoice 3 或 Ming-Omni 生成完整音频后再听。快速交互先试 Kokoro。[模型选择与使用](MODEL_RUNTIME.md) · [不同设备的合成速度](NATIVE_TTS_BENCHMARK.md)
 
-升级前备份 **models、prompts、outputs、credentials、config、logs** 和自定义的 `docker/angevoice.local.env`（如有），并按 [Docker 部署说明](DEPLOYMENT_PROFILES.md) 或 [fnOS/FygoOS 指南](FNOS_FPK.md) 用原有入口升级。[离线迁移 ZipVoice](TROUBLESHOOTING.md#zipvoice-离线迁移)时请保留已验证的整个目录和原始 `assets_status.json`。不要把不同版本的镜像和本地工作台资源混用。旧卡支持与模型运行库的构建选项有关，不保证所有 CUDA 驱动兼容。
+升级前备份 **models、prompts、outputs、credentials、config、logs**。Docker 用户还需保留 `docker/angevoice.local.env`、各模式的 `.env` 及 [Compose 覆盖文件](DEPLOYMENT_PROFILES.md#持久化目录)（如有）。请按 [Docker 部署说明](DEPLOYMENT_PROFILES.md) 或 [fnOS/FygoOS 指南](FNOS_FPK.md) 用原有入口升级。[离线迁移 ZipVoice](TROUBLESHOOTING.md#zipvoice-离线迁移)时请保留已验证的整个目录和原始 `assets_status.json`。不要把不同版本的镜像和本地工作台资源混用。旧卡支持与模型运行库的构建选项有关，不保证所有 CUDA 驱动兼容。
 
 ## English
 
@@ -28,4 +28,4 @@
 - **Studio reliability:** browser storage restrictions no longer prevent synthesis, switching models rechecks shared-voice length, and error notices no longer block the language menu.
 - **CPU-only users:** turn live playback off for CosyVoice 3 and Ming-Omni. Generate the complete audio before listening or downloading. For interactive speech, try Kokoro. [Synthesis speed by device](NATIVE_TTS_BENCHMARK.md)
 
-Back up `models`, `prompts`, `outputs`, `credentials`, `config`, `logs` and any `docker/angevoice.local.env` overrides. [Offline ZipVoice migration](TROUBLESHOOTING.md#zipvoice-离线迁移) requires the entire verified folder with its original `assets_status.json`. Use the same [Docker](DEPLOYMENT_PROFILES.md) or [fnOS/FygoOS](FNOS_FPK.md) installation method and keep frontend files and images on the same version.
+Back up `models`, `prompts`, `outputs`, `credentials`, `config` and `logs`. On Docker, also save `docker/angevoice.local.env`, each mode’s `.env` and any [Compose overrides](DEPLOYMENT_PROFILES.md#持久化目录). [Offline ZipVoice migration](TROUBLESHOOTING.md#zipvoice-离线迁移) requires the entire verified folder with its original `assets_status.json`. Use the same [Docker](DEPLOYMENT_PROFILES.md) or [fnOS/FygoOS](FNOS_FPK.md) installation method and keep frontend files and images on the same version.

@@ -1162,13 +1162,25 @@ async function switchModel(modelId) {
 
 async function unloadModel(modelId, force = false) {
   if (force && !confirm(t('confirm.force_unload_model', { model: modelId }))) return;
-  await api(`/admin/api/models/${encodeURIComponent(modelId)}/unload`, {
+  const previous = lastData?.models?.find(item => item.id === modelId);
+  const result = await api(`/admin/api/models/${encodeURIComponent(modelId)}/unload`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({force})
   });
-  await refresh();
-  toast(force ? t('toast.force_unloaded') : t('toast.model_unloaded'));
+  const refreshed = await statusRefresh.refresh();
+  const model = refreshed ? lastData?.models?.find(item => item.id === modelId) : null;
+  if (!force && Number(model?.active_count || 0) > 0) {
+    toast(t('toast.model_unload_busy'), true);
+  } else if (model?.loaded === false && !model.process_alive) {
+    if (result.unloaded === true && (previous?.loaded || previous?.process_alive)) {
+      toast(force ? t('toast.force_unloaded') : t('toast.model_unloaded'));
+    } else {
+      toast(t('toast.model_already_unloaded'));
+    }
+  } else {
+    toast(t('toast.model_unload_not_confirmed'), true);
+  }
 }
 
 async function checkAsset(modelId) {
@@ -1362,18 +1374,34 @@ $('clear-cache-btn').onclick = async () => {
   await refresh();
   toast(t('toast.cache_cleared'));
 };
-$('unload-btn').onclick = async () => {
-  if (!confirm(t('confirm.unload_all'))) return;
-  await api('/admin/api/models/unload', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({include_current: true, force: false})});
-  await refresh();
-  toast(t('toast.idle_models_unloaded'));
-};
-$('force-unload-btn').onclick = async () => {
-  if (!confirm(t('confirm.force_unload_all'))) return;
-  await api('/admin/api/models/unload', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({include_current: true, force: true})});
-  await refresh();
-  toast(t('toast.force_unloaded'));
-};
+async function unloadModels(force) {
+  if (!confirm(force ? t('confirm.force_unload_all') : t('confirm.unload_all'))) return;
+  const before = new Set((lastData?.models || []).filter(model => model.loaded || model.process_alive).map(model => model.id));
+  try {
+    const result = await api('/admin/api/models/unload', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({include_current: true, force}),
+    });
+    const refreshed = await statusRefresh.refresh();
+    const running = new Set((lastData?.models || []).filter(model => model.loaded || model.process_alive).map(model => model.id));
+    // The endpoint can include dormant engine instances in its acknowledgements.
+    const released = refreshed && Array.isArray(result.unloaded)
+      && result.unloaded.some(id => before.has(id) && !running.has(id));
+    if (released) {
+      toast(running.size ? t('toast.models_unload_partial')
+        : force ? t('toast.force_unloaded') : t('toast.idle_models_unloaded'));
+    } else if (refreshed && !running.size) {
+      toast(t('toast.no_models_to_unload'));
+    } else {
+      toast(t('toast.model_unload_not_confirmed'), true);
+    }
+  } catch (error) {
+    toast(t('toast.action_failed', {message: error.message}), true);
+  }
+}
+$('unload-btn').onclick = () => unloadModels(false);
+$('force-unload-btn').onclick = () => unloadModels(true);
 document.querySelectorAll('[data-config-save]').forEach(button => {
   button.onclick = () => saveConfig().catch(err => toast(err.message, true));
 });

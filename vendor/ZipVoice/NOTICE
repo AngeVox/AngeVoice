@@ -1,0 +1,14 @@
+Vendored ZipVoice inference subset
+Upstream: https://github.com/k2-fsa/ZipVoice/tree/2f7326fbfe999a3ad179e3f1af82a424d4a62819
+The original license is in LICENSE; retain notices and copyright headers.
+
+AngeVoice retains the Python inference paths used by its CPU and CUDA adapters.
+Training, evaluation, model export and the separate dialogue command are not
+included. The modified tokenizer, ONNX inference script, common utilities and
+TensorRT helper carry local-change notices.
+
+The English normalizer follows ESPnet's Tacotron cleaner:
+https://github.com/espnet/espnet_tts_frontend/blob/ad36ee0f6c9772a7ddf1da54bb5711e5c7ed6ecf/tacotron_cleaner/cleaners.py
+The original Tacotron code is copyright (c) 2017 Keith Ito, MIT licensed.
+https://github.com/keithito/tacotron/blob/d26c763342518d4e432e9c4036a1aff3b4fdaa1e/LICENSE
+The full notice is in LICENSE.tacotron.

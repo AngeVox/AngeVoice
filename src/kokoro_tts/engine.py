@@ -19,7 +19,7 @@ from typing import Optional
 from .audio import encode_audio_segment, normalize_audio_array, write_wav_bytes
 from .config import TTSConfig, load_config
 from .resources.cpu_budget import inference_threads
-from .text.kokoro_pinyin import synthesize_annotated_text
+from .text.kokoro_pinyin import synthesize_annotated_text, synthesize_plain_text
 from .text.legacy import normalize_text_for_tts
 from .text.polyphone import apply_contextual_readings
 from .text.protection import PINYIN_TAG_RE
@@ -334,7 +334,7 @@ class TTSEngine:
 
                 self._en_pipeline = KPipeline(lang_code="a", repo_id=repo_id, model=False)
             try:
-                return next(self._en_pipeline(text)).phonemes
+                return " ".join(result.phonemes for result in self._en_pipeline(text) if result.phonemes)
             except Exception:
                 return text
 
@@ -474,7 +474,7 @@ class TTSEngine:
             if PINYIN_TAG_RE.search(model_text):
                 results = synthesize_annotated_text(pipeline, model_text, voice=voice_source, speed=speed_fn)
             else:
-                results = (next(pipeline(model_text, voice=voice_source, speed=speed_fn)),)
+                results = synthesize_plain_text(pipeline, model_text, voice=voice_source, speed=speed_fn)
             waves = []
             for result in results:
                 audio = result.audio

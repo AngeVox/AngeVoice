@@ -56,15 +56,13 @@ ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidi
 # MOSS-TTS-Nano ONNX 推理运行时也预装在 legacy GPU 镜像中，
 # Compose 默认启用 MOSS CUDA，允许在不可用时回退到 CPU。
 # 保留上游 OpenMOSS 许可证到预构建镜像中。
+# Only export files required by the upstream ONNX runtime, never demo/training media.
+COPY scripts/stage_runtime_sources.py /app/scripts/stage_runtime_sources.py
 RUN if [ "$INSTALL_MOSS" = "true" ]; then \
-      mkdir -p "$MOSS_TTS_NANO_PATH" && \
-      git init "$MOSS_TTS_NANO_PATH" && \
-      cd "$MOSS_TTS_NANO_PATH" && git remote add origin "$MOSS_REPO" && \
-      (git fetch --depth 1 origin "$MOSS_REF" || git fetch --depth 1 origin main) && \
-      git checkout --detach "$MOSS_REF" && \
-      rm -rf .git && cd /app && \
+      python3 /app/scripts/stage_runtime_sources.py stage-openmoss \
+        "$MOSS_REPO" "$MOSS_REF" "$MOSS_TTS_NANO_PATH" && \
       mkdir -p /app/licenses && \
-      if [ -f "$MOSS_TTS_NANO_PATH/LICENSE" ]; then cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE; fi && \
+      cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE && \
       python3 -m pip install --no-cache-dir -c /app/docker/constraints-legacy-gpu.lock sentencepiece huggingface_hub modelscope coloredlogs flatbuffers numpy packaging protobuf sympy && \
       python3 -m pip install --no-cache-dir -c /app/docker/constraints-legacy-gpu.lock --index-url "$MOSS_RUNTIME_INDEX_URL" "$MOSS_RUNTIME_PACKAGE" && \
       python3 -c "import sys; sys.path.insert(0, '$MOSS_TTS_NANO_PATH'); import onnx_tts_runtime; print('MOSS ONNX runtime import smoke check: OK')"; \
@@ -76,7 +74,8 @@ COPY src/kokoro_tts/__init__.py src/kokoro_tts/__init__.py
 # 完整项目依赖在源码复制前安装；pip_config secret 可选且不会进入镜像。
 RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
     --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
-    python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock -e ".[tn]"
+    python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock -e ".[tn]" && \
+    python3 /app/scripts/stage_runtime_sources.py prune-misaki
 
 # ZipVoice 使用已冻结的 ONNX INT8 CPU runtime。GPU 镜像复用 onnxruntime-gpu 的 CPUExecutionProvider，
 # 不额外安装 onnxruntime CPU 包，避免覆盖 MOSS 的 CUDA runtime。
@@ -114,7 +113,8 @@ RUN apt-get -o Dir::Etc::sourceparts=- update && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 构建阶段验证 Kokoro import 链，避免 transformers/torch 版本组合漂移到运行时才失败。
-RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
+RUN python3 /app/scripts/stage_runtime_sources.py verify-misaki && \
+    python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
 
 # Validate actual reference/output audio I/O, not only runtime imports.
 RUN python3 scripts/check_runtime_audio_io.py

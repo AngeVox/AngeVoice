@@ -184,19 +184,20 @@ class EngineManager:
             return False
         return True
 
-    def _invoke_unload(self, unload, *, force: bool) -> None:
+    def _invoke_unload(self, engine, *, force: bool) -> None:
         """调用前适配旧签名；运行中的异常不触发第二次卸载。"""
-        if self._unload_accepts_force(unload):
-            unload(force=force)
-        else:
-            unload()
-
-    def _close_engine(self, model_id: str, engine, *, force: bool) -> bool:
         unload = getattr(engine, "unload", None)
         if not callable(unload):
-            return True
+            if self._has_runtime(engine):
+                raise RuntimeError("Model has no release method")
+            return
+        result = unload(force=force) if self._unload_accepts_force(unload) else unload()
+        if result is False or getattr(engine, "owns_process", False) is True:
+            raise RuntimeError("Model runtime was not released")
+
+    def _close_engine(self, model_id: str, engine, *, force: bool) -> bool:
         try:
-            self._invoke_unload(unload, force=force)
+            self._invoke_unload(engine, force=force)
             return True
         except Exception:
             logger.warning("应用关闭时模型释放失败：%s", model_id, exc_info=True)
@@ -465,7 +466,7 @@ class EngineManager:
             if getattr(engine, "is_healthy", True) is False:
                 logger.info("模型 %s 状态异常，丢弃旧实例并创建干净的新实例", target_id)
                 try:
-                    self.drop_model(target_id, force=True, raise_if_busy=False)
+                    self._retire_for_replacement(target_id, force=True)
                     engine = self.get_engine(target_id, load=True, provider_hint=resolution.provider_hint)
                 except Exception:
                     logger.exception("替换异常模型失败：%s", target_id)
@@ -503,6 +504,9 @@ class EngineManager:
                 continue
             if self._active_count(model_id) > 0:
                 raise HTTPException(status_code=409, detail=f"Model {model_id} is busy; cannot wake {target_id} yet")
+            if model_id in self._pending_rebuild:
+                self._retire_for_replacement(model_id, force=False)
+                continue
             if not self._has_runtime(other):
                 continue
             if not self.unload_model(model_id, force=False, raise_if_busy=False):
@@ -515,6 +519,13 @@ class EngineManager:
             raise HTTPException(status_code=409, detail=f"Model {target_id} is recovering")
         self._unload_other_loaded_models(target_id)
 
+    def _retire_for_replacement(self, target_id: str, *, force: bool) -> None:
+        """Never replace a borrowed engine or overwrite a failed release."""
+        if self._active_count(target_id):
+            raise HTTPException(status_code=409, detail=f"Model {target_id} is busy")
+        if not self.drop_model(target_id, force=force, raise_if_busy=True):
+            raise HTTPException(status_code=503, detail=f"Model {target_id} could not be released")
+
     def get_engine(self, model_id: str | None = None, *, load: bool = True, provider_hint: str | None = None):
         resolution = self.resolve_enabled_model(model_id)
         target_id = resolution.canonical_id
@@ -522,17 +533,16 @@ class EngineManager:
         with self._lock:
             self._ensure_open()
             engine = self._engines.get(target_id)
-            if self._needs_provider_replacement(target_id, engine, effective_provider_hint):
-                if self._active_count(target_id) > 0:
-                    raise HTTPException(status_code=409, detail="MOSS provider switch is busy")
-                self.drop_model(target_id, force=False, raise_if_busy=True)
+            retry_drop = target_id in self._pending_rebuild and not self._active_count(target_id)
+            if retry_drop or self._needs_provider_replacement(target_id, engine, effective_provider_hint):
+                self._retire_for_replacement(target_id, force=False)
                 engine = None
             if load and not getattr(engine, "is_loaded", False):
                 self._prepare_cold_load(target_id)
 
             if engine is not None and (getattr(engine, "is_healthy", True) is False):
                 logger.info("丢弃异常模型实例后重新创建：%s", target_id)
-                self.drop_model(target_id, force=True, raise_if_busy=False)
+                self._retire_for_replacement(target_id, force=True)
                 engine = None
             if engine is None:
                 engine = self._create_engine(target_id, provider_hint=effective_provider_hint)
@@ -567,12 +577,13 @@ class EngineManager:
     def _discard_failed_load(self, target_id, engine) -> None:
         """在同一锁域清理加载失败的实例，不覆盖原始加载异常。"""
         self._active_counts[target_id] = 0
-        unload = getattr(engine, "unload", None)
-        if callable(unload):
-            try:
-                self._invoke_unload(unload, force=True)
-            except Exception:
-                logger.debug("加载失败后的模型清理失败：%s", target_id, exc_info=True)
+        try:
+            self._invoke_unload(engine, force=True)
+        except Exception:
+            logger.warning("加载失败后的模型清理失败：%s", target_id, exc_info=True)
+            if self._has_runtime(engine):
+                self._pending_rebuild.add(target_id)
+                return
         self._engines.pop(target_id, None)
 
     def warm_model(self, model_id: str, *, provider_hint: str | None = None) -> dict[str, Any]:
@@ -600,13 +611,11 @@ class EngineManager:
             engine = self._engines.get(target_id)
             if engine is None:
                 return False
-            unload = getattr(engine, "unload", None)
-            if callable(unload):
-                try:
-                    self._invoke_unload(unload, force=force)
-                except Exception:
-                    logger.warning("模型卸载失败：%s", target_id, exc_info=True)
-                    return False
+            try:
+                self._invoke_unload(engine, force=force)
+            except Exception:
+                logger.warning("模型卸载失败：%s", target_id, exc_info=True)
+                return False
             if force:
                 self._active_counts[target_id] = 0
             return True
@@ -668,14 +677,12 @@ class EngineManager:
             if engine is None:
                 self._pending_rebuild.discard(target_id)
                 return False
-            unload = getattr(engine, "unload", None)
-            if callable(unload):
-                try:
-                    self._invoke_unload(unload, force=force)
-                except Exception:
-                    logger.warning("模型重建前卸载失败：%s", target_id, exc_info=True)
-                    self._pending_rebuild.add(target_id)
-                    return False
+            try:
+                self._invoke_unload(engine, force=force)
+            except Exception:
+                logger.warning("模型重建前卸载失败：%s", target_id, exc_info=True)
+                self._pending_rebuild.add(target_id)
+                return False
             self._pending_rebuild.discard(target_id)
             self._engines.pop(target_id, None)
             if force:

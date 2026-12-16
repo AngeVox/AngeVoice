@@ -267,7 +267,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
         request_id = _request_id_for_http_request(request, state)
         req = _build_openai_request(await _read_limited_json(request, cfg.tts_request_max_bytes))
         response_encoding = _normalize_response_encoding(req.response_encoding)
-        internal_request = state.synthesis.build_request(
+        internal_request = await run_in_threadpool(
+            state.synthesis.build_request,
             text=req.input,
             voice=req.voice,
             speed=req.speed,
@@ -305,7 +306,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
 
         try:
             response_encoding = _normalize_response_encoding(params["response_encoding"])
-            internal_request = state.synthesis.build_request(
+            internal_request = await run_in_threadpool(
+                state.synthesis.build_request,
                 text=params["text"], voice=params["voice"], speed=params["speed"], response_format=params["fmt"],
                 response_encoding=response_encoding, model_id=params["model"], request_id=request_id,
                 prompt_audio_path=prompt_audio_path, prompt_audio_id=params["prompt_audio_id"],
@@ -348,7 +350,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
     ):
         request_id = state.request_id_from_client(request_id)
         response_encoding = _normalize_response_encoding(response_encoding)
-        internal_request = state.synthesis.build_request(
+        internal_request = await run_in_threadpool(
+            state.synthesis.build_request,
             text=text, voice=voice, speed=speed, response_format=response_format,
             response_encoding=response_encoding, model_id=model, request_id=request_id,
             text_normalization=text_normalization,

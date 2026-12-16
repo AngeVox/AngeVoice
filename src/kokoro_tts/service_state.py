@@ -54,6 +54,7 @@ class ServiceState(
         self.active_requests: dict[str, dict] = {}
         self.reserved_request_ids: set[str] = set()
         self.cancelled_requests: set[str] = set()
+        self.pending_cancellations: OrderedDict[str, float] = OrderedDict()
         self.stats_lock = threading.Lock()
         self.output_lock = threading.Lock()
         self.request_lock = threading.Lock()

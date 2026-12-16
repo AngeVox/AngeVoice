@@ -72,6 +72,7 @@ jobs:
           PROFILE: ${{ matrix.profile }}
           ANGEVOICE_STARTUP_PRELOAD_ENABLED: "false"
           ANGEVOICE_MODEL_SOURCE: offline
+          ANGEVOICE_MODELS_ROOT: models
           KOKORO_HOST: "127.0.0.1"
           ANGEVOICE_CREDENTIALS_DIR: credentials
           ANGEVOICE_RUNTIME_CONFIG_FILE: config/runtime.json
@@ -96,10 +97,21 @@ jobs:
           angevoice prepare-weights --help
           python -I -c 'from importlib.metadata import version; import kokoro_tts; assert version("angevoice") == kokoro_tts.__version__'
           python -I - <<'PY'
+          import os
+          from pathlib import Path
+          from tempfile import TemporaryFile
           from fastapi.testclient import TestClient
+          from kokoro import KModel, KPipeline
+          from misaki import zh
+          from kokoro_tts.config import load_config
           from kokoro_tts.server import create_app
 
-          with TestClient(create_app()) as client:
+          cfg = load_config()
+          assert cfg.model_dir.parent.resolve() == Path(os.environ["ANGEVOICE_MODELS_ROOT"]).resolve()
+          cfg.model_dir.mkdir(parents=True, exist_ok=True)
+          with TemporaryFile(dir=cfg.model_dir) as probe:
+              probe.write(b"ok")
+          with TestClient(create_app(config=cfg)) as client:
               live = client.get("/livez")
               assert live.status_code == 200 and live.text == "ok"
               studio = client.get("/")
