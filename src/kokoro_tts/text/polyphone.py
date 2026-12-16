@@ -348,11 +348,7 @@ def _is_moss_model(model: str) -> bool:
 
 def _uses_kokoro_polyphone_proxy(model: str) -> bool:
     raw = str(model or "kokoro").strip().lower()
-    return not (
-        raw.startswith("moss")
-        or raw.startswith("zipvoice")
-        or raw.startswith("cosyvoice3")
-    )
+    return not raw or raw.startswith("kokoro")
 
 
 def apply_polyphone_overrides(text: str, model: str = "kokoro") -> str:
