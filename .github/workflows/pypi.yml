@@ -84,13 +84,21 @@ jobs:
           else
             source "$RUNNER_TEMP/angevoice-env/bin/activate"
           fi
-          wheels=("$PWD"/dist/*.whl)
-          wheel="${wheels[0]}"
           cd "$RUNNER_TEMP"
-          if [[ "$PROFILE" == extras ]]; then
-            wheel="$wheel[tn,moss,zipvoice]"
-          fi
-          python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple "$wheel"
+          # Keep the complete requirement inside Python: MSYS rewrites POSIX paths with extras.
+          python -I - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          wheel, = (Path(os.environ["GITHUB_WORKSPACE"]) / "dist").glob("*.whl")
+          extras = {"base": "", "extras": "[tn,moss,zipvoice]"}[os.environ["PROFILE"]]
+          subprocess.run([
+              sys.executable, "-m", "pip", "--isolated", "install", "--no-cache-dir",
+              "--index-url", "https://pypi.org/simple", f"angevoice{extras} @ {wheel.resolve().as_uri()}",
+          ], check=True)
+          PY
           python -m pip check
           angevoice --version
           kokoro-tts --version
