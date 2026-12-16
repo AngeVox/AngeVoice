@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -102,11 +103,34 @@ def test_sign_mode_rejects_unsigned_output_without_overwriting_existing_package(
     )
     fnpack.chmod(0o755)
     output = tmp_path / "AngeVoice.fpk"
+    # Only synthetic binaries are used: the signature rejection test must
+    # still run after the new digest and platform checks pass.
+    lock = tmp_path / "release-images.json"
+    lock.write_text(json.dumps({
+        "revision": "a" * 40, "native_sha256": "b" * 64, "tag": f"v{__version__}",
+        "images": {p: "sha256:" + str(i) * 64 for i, p in enumerate(("cpu", "gpu", "legacy-gpu"), 1)},
+    }))
+    docker = tmp_path / "docker"
+    docker.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+assert sys.argv[1:4] == ["buildx", "imagetools", "inspect"]
+images = json.loads(Path(__file__).with_name("release-images.json").read_text())["images"]
+p = sys.argv[-1].split("angevoice-")[1].split(":")[0]
+arches = ["amd64", "arm64"] if p == "cpu" and not os.getenv("QA_MISSING_ARM") else ["amd64"]
+print(json.dumps({"digest": images[p], "manifests": [
+    {"platform": {"os": "linux", "architecture": arch}, "digest": "sha256:" + "c" * 64} for arch in arches]}))
+""")
+    docker.chmod(0o755)
     original = b"previous package"
     output.write_bytes(original)
+    args = ["bash", str(ROOT / "scripts/build_fnos_release.sh"), "--sign", "--image-lock", str(lock), str(output)]
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    missing = subprocess.run(args, env={**env, "QA_MISSING_ARM": "1"}, text=True, capture_output=True, timeout=30)
+    assert missing.returncode != 0 and "Platform matrix mismatch" in missing.stderr
+    assert output.read_bytes() == original
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/build_fnos_release.sh"), "--sign", str(output)],
-        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        args, env=env,
         capture_output=True,
         text=True,
         timeout=30,

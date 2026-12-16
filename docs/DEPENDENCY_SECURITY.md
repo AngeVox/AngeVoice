@@ -49,9 +49,11 @@ Dockerfile 在实际导入和音频 I/O 检查前更新发行版系统组件；G
 
 ## 已测试的模型与硬件
 
-Tesla P4（驱动 580.142、8 GB、SM 6.1）在标准与 legacy GPU 画像中通过三模型的隔离 HTTP/WS、取消与恢复验证，显式 CUDA 场景未自动回退。标准 P4 无需强制使用 legacy；legacy 模板仍默认 MOSS/ZipVoice CPU。其他 GPU、驱动与显存规模须分别验证。
+从 2.7.3 起，Legacy GPU 的五个模型默认请求 CUDA。MOSS 和 ZipVoice 可在 CUDA 不可用时回退到 CPU。生成后请在管理后台查看实际设备。如果已为旧版设置 CPU，升级后请检查环境变量和 Compose 覆盖文件。
 
-上述硬件测试使用 2.7.0 镜像。2.7.1 继续使用同一 GPU 依赖组合。2.7.0 的三个镜像还用测试证书检查了 HTTPS、WSS 和浏览器会话。实际部署时，请用自己的反向代理和证书测试登录和合成。CPU 模式中的 ZipVoice 使用 ONNX INT8。
+在 Tesla P4（驱动 580.142）和 GeForce RTX 3070（驱动 621.24，Docker Desktop）上，同一份 2.7.3 Legacy GPU 候选镜像通过了五个模型的 HTTP 短文、长文和 WebSocket 合成测试。两台设备上的推理均使用 CUDA，未回退到 CPU。这些结果仅覆盖上述显卡和驱动组合。
+
+历史测试使用 2.7.0 镜像，覆盖 Kokoro、MOSS 和 ZipVoice 的 P4 合成、取消与恢复，以及 HTTPS、WSS 和浏览器会话。实际部署时，请用自己的反向代理和证书测试登录和合成。CPU 模式中的 ZipVoice 使用 ONNX INT8。
 
 MOSS 的中英混合效果受模型能力限制。对读音、真人克隆或长时间运行有要求时，请用目标设备、实际文本和参考录音试听并测试。其他 GPU 和 ARM64 设备需要单独验证。
 

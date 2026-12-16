@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import re
+from scripts.validate_fnos_package_images import extract_image_references
+
 from pathlib import Path
 
 import tomllib
@@ -43,10 +45,9 @@ def test_release_docker_and_fnos_templates_use_v_prefixed_version_tags():
         ROOT / "docker/legacy-gpu/docker-compose.yml",
         ROOT / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml",
     ]
-    image_pattern = re.compile(r"maxblack777/angevoice-(?:cpu|gpu|legacy-gpu):([^\s\"']+)")
     for path in compose_files:
         text = path.read_text(encoding="utf-8")
-        tags = image_pattern.findall(text)
+        tags = [image.rsplit(":", 1)[-1] for image in extract_image_references(text)]
         assert tags, path
         assert all(tag == IMAGE_TAG for tag in tags), (path, tags)
         assert f":{VERSION}" not in text

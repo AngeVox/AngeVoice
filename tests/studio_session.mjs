@@ -1,0 +1,288 @@
+// Exercise the shipped entry point with the template's IDs; only browser I/O is faked.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { setImmediate as settle } from 'node:timers/promises';
+
+class Element extends EventTarget {
+  value = ''; dataset = {}; style = {}; children = []; className = '';
+  classList = { add() {}, remove() {}, toggle() {} };
+  get options() { return this.children; }
+  set innerHTML(html) { assert.equal(html, ''); this.replaceChildren(); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  append(...nodes) { this.children.push(...nodes); }
+  appendChild(node) { this.append(node); return node; }
+  setAttribute(name, value) { this[name] = value; }
+  removeAttribute(name) { delete this[name]; }
+  pause() {} load() {} reset() {} close() {}
+  focus() { document.activeElement = this; }
+  querySelectorAll() { return []; }
+  querySelector(selector) {
+    if (selector === 'b' || selector === '.counter') return new Element();
+    return this.children.find(node => node.className.split(' ').includes(selector.slice(1)))
+      ?? this.children.map(node => node.querySelector(selector)).find(Boolean);
+  }
+}
+
+const html = readFileSync(new URL('../src/kokoro_tts/templates/index.html', import.meta.url), 'utf8');
+const ids = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
+const el = id => ids.get(id);
+const healthLabel = new Element();
+el('health-pill').querySelector = () => healthLabel;
+const storage = new Map([['angevoice.locale.v1', 'zh-CN']]);
+const scenario = process.argv[2];
+const models = Array.from({length: 6}, (_, i) => ({
+  id: 'fixture-' + i, available: i !== 1, loaded: true, modes: ['preset_voice'], voices: ['zf_test'],
+}));
+if (scenario === 'profiles') {
+  Object.assign(models[2], {
+    id: 'zipvoice', modes: ['voice_clone', 'saved_voice_profile'], voices: [],
+    supports_saved_voice_profiles: true, requires_prompt_audio: true, requires_prompt_text: true,
+    reference_max_seconds: 7,
+  });
+}
+if (scenario === 'logout') models[0].modes.push('voice_clone');
+if (scenario === 'shared-limit') {
+  for (const i of [0, 2]) models[i].modes.push('voice_clone');
+  models[0].reference_max_seconds = 15;
+  models[2].reference_max_seconds = 8;
+}
+el('angevoice-bootstrap').textContent = JSON.stringify({
+  models, currentModel: models[0].id, voices: models[0].voices, defaultVoice: 'zf_test',
+  maxTextLength: 1000, streamEnabled: true, authRequired: true, hasCookieSession: true,
+});
+let poll, logoutStatus, profile, loginStatus = 200;
+const writes = [];
+const requests = [], sent = {};
+Object.assign(globalThis, {
+  document: Object.assign(new Element(), {
+    documentElement: new Element(), getElementById: el, createElement: () => new Element(),
+  }),
+  window: globalThis, location: new URL('http://studio.invalid/'),
+  addEventListener() {}, setTimeout() {}, setInterval(fn) { poll = fn; },
+  localStorage: { getItem: key => storage.get(key), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
+  sessionStorage: { getItem() {}, setItem() {}, removeItem() {} },
+  Option: class extends Element { constructor(text, value) { super(); this.textContent = text; this.value = value; } },
+  async fetch(url, options) {
+    requests.push(url);
+    if (url === '/health') return Response.json({status: 'ok', models, current_model: models[0].id});
+    if (url === '/v1/auth/session' && options.method === 'POST') {
+      return Response.json({}, { status: loginStatus });
+    }
+    if (url === '/v1/auth/session' && options.method === 'DELETE') {
+      if (!logoutStatus) throw new Error('offline');
+      return Response.json({code: 'browser_origin_forbidden'}, {status: logoutStatus});
+    }
+    if (url === '/api/tts') {
+      sent.http = options.body.get('model');
+      return Response.json({}, {status: 503}); // do not play audio
+    }
+    if (scenario === 'profiles') {
+      if (url === '/v1/reference-audio/zipvoice/recommended-prompts') return Response.json({items: ['Hello.']});
+      if (url === '/v1/voice-profiles?engine=zipvoice') return Response.json({profiles: profile ? [profile] : []});
+      if (url.startsWith('/v1/voice-profiles/') && options.method) {
+        const {method, credentials, body} = options;
+        writes.push([method, url, credentials, body]);
+        if (method === 'DELETE') return Response.json({deleted: true});
+        if (method === 'POST') profile = {voice_id: body.get('voice_id'), name: body.get('name')};
+        if (method === 'PATCH') profile.name = JSON.parse(body).name;
+        return Response.json({profile});
+      }
+    }
+    if (scenario === 'shared-limit' && url === '/v1/voice-profiles?engine=shared') {
+      return Response.json({profiles: [{voice_id: 'long', duration_seconds: 9}]});
+    }
+    return Response.json({profiles: []});
+  },
+  WebSocket: class {
+    constructor() { queueMicrotask(() => this.onopen()); }
+    send(body) { sent.ws = JSON.parse(body).model; }
+  },
+});
+
+if (scenario === 'blocked') {
+  Object.defineProperty(globalThis, 'localStorage', {
+    get() { throw new DOMException('Storage disabled', 'SecurityError'); },
+  });
+} else if (scenario === 'quota') {
+  localStorage.setItem = () => { throw new DOMException('Storage full', 'QuotaExceededError'); };
+}
+
+const {applyLocale, translate: t} = await import('../src/kokoro_tts/static/common/i18n.js');
+await import('../src/kokoro_tts/static/app.js');
+await settle();
+const text = el('text'), model = el('model-select');
+function submitAccess() {
+  const event = new Event('submit', {cancelable: true});
+  el('settings-form').dispatchEvent(event);
+  assert(event.defaultPrevented);
+}
+if (scenario === 'profiles') {
+  const click = async id => { el(id).dispatchEvent(new Event('click')); await settle(); };
+  const name = el('zipvoice-profile-name'), remove = el('zipvoice-delete-profile');
+  assert.equal(el('model-guide').textContent, t('guide.preset'));
+  const voices = models[0].voices;
+  models[0].voices = [];
+  await poll();
+  assert.equal(el('voice-field').hidden, true);
+  assert.equal(el('voice-panel').hidden, true);
+  assert.equal(el('model-guide').textContent, t('guide.preset_empty'));
+  models[0].voices = voices;
+  await poll();
+  assert.equal(el('voice-field').hidden, false);
+  assert.equal(el('voice-panel').hidden, false);
+  assert.equal(el('voice').value, voices[0]);
+  model.value = models[2].id;
+  model.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(el('model-guide').textContent, t('guide.long_form', {limit: 7}));
+  await click('zipvoice-recommend-btn');
+  el('zipvoice-recommended-prompts').children[0].dispatchEvent(new Event('click'));
+  el('prompt-audio').files = [Object.assign(new Blob(['audio']), {name: 'ref.wav'})];
+  el('prompt-audio').dispatchEvent(new Event('change'));
+  el('zipvoice-profile-id').value = 'demo';
+  name.value = 'Original';
+  await click('zipvoice-save-profile');
+  assert.equal(writes[0][3].get('reference_audio').name, 'ref.wav');
+  assert.equal(writes[0][3].get('prompt_text'), 'Hello.');
+  assert.equal(el('voice').value, 'demo');
+  assert.equal(name.value, 'Original');
+  await click('zipvoice-delete-profile');
+  assert.equal(remove.dataset.confirming, 'demo');
+  assert.equal(writes.length, 1);
+  name.value = 'Updated';
+  await click('zipvoice-update-profile');
+  assert.equal(el('zipvoice-profile-select').options[1].textContent, 'Updated');
+  assert.equal(remove.dataset.confirming, '');
+
+  logoutStatus = 200;
+  await click('clear-token-btn');
+  let prompts = 0;
+  el('settings-dialog').showModal = () => prompts++;
+  await click('zipvoice-save-profile');
+  await click('zipvoice-delete-profile');
+  assert.equal(prompts, 2);
+  assert.equal(writes.length, 2);
+  assert.equal(remove.dataset.confirming, '');
+  el('api-token').value = 'test-session';
+  submitAccess();
+  await settle();
+  await click('zipvoice-delete-profile');
+  assert.equal(writes.length, 2);
+  await click('zipvoice-delete-profile');
+  assert.equal(el('voice').value, '');
+  assert.deepEqual(writes.map(entry => entry.slice(0, 3)), [
+    ['POST', '/v1/voice-profiles/zipvoice', 'same-origin'],
+    ['PATCH', '/v1/voice-profiles/zipvoice/demo', 'same-origin'],
+    ['DELETE', '/v1/voice-profiles/zipvoice/demo', 'same-origin'],
+  ]);
+} else if (scenario === 'logout') {
+  el('shared-open').dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(el('shared-list').hidden, false);
+  for (const [status, key] of [
+    [0, 'studio.error.session_remove_failed'],
+    [403, 'studio.error.browser_origin_forbidden'],
+    [200, 'studio.session.removed'],
+  ]) {
+    logoutStatus = status;
+    requests.length = 0;
+    el('clear-token-btn').dispatchEvent(new Event('click'));
+    await settle();
+    assert.equal(el('progress-track').textContent, t(key));
+    assert.equal(el('access-btn').hidden, status !== 200);
+    assert.equal(el('shared-list').hidden, status === 200);
+    assert.deepEqual(requests, status === 200 ? ['/v1/auth/session', '/health'] : ['/v1/auth/session']);
+  }
+  // Enter and a Save click must target the same native form action, not Close.
+  const form = html.match(/<form\b[^>]*id="settings-form"[^>]*>[\s\S]*?<\/form>/)[0];
+  const submits = form.match(/<button\b(?![^>]*type="button")[^>]*>/g);
+  assert.equal(submits.length, 1);
+  assert.match(submits[0], /id="save-token-btn"/);
+  const dialog = el('settings-dialog'), token = el('api-token');
+  dialog.open = true;
+  dialog.close = () => { dialog.open = false; };
+  for (const code of [401, 200]) {
+    loginStatus = code;
+    token.value = 'fixture';
+    requests.length = 0;
+    submitAccess();
+    submitAccess();
+    await settle();
+    assert.equal(requests.filter(url => url === '/v1/auth/session').length, 1);
+    assert.equal(dialog.open, code === 401);
+    assert.equal(el('save-token-btn').disabled, false);
+    if (dialog.open) {
+      assert.equal(el('settings-feedback').textContent, t('studio.error.api_key_invalid'));
+      assert.equal(document.activeElement, token);
+    }
+  }
+  assert.equal(token.value, '');
+} else if (scenario === 'shared-limit') {
+  el('shared-open').dispatchEvent(new Event('click'));
+  await settle();
+  const picker = el('shared-voice');
+  picker.value = 'profile:shared:long';
+  picker.dispatchEvent(new Event('change'));
+  model.value = models[2].id;
+  model.dispatchEvent(new Event('change'));
+  for (const stream of [false, true]) {
+    el('stream-toggle').checked = stream;
+    el('tts-form').dispatchEvent(new Event('submit'));
+    await settle();
+  }
+  el('preview-btn').dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual(sent, {});
+  assert.equal(el('progress-track').textContent, t('profile.shared_limit', {limit: 8}));
+  assert.equal(document.activeElement, el('shared-open'));
+  models[2].reference_max_seconds = 0;
+  await poll();
+  el('stream-toggle').checked = false;
+  el('tts-form').dispatchEvent(new Event('submit'));
+  await settle();
+  assert.equal(sent.http, models[2].id);
+} else if (scenario === 'locale') {
+  assert.match(html, /<textarea\b[^>]*\bid="text"[^>]*>\s*<\/textarea>/);
+  assert.equal(text.value, t('studio.compose.default_text'));
+  submitAccess();
+  const initial = text.value;
+  applyLocale('en');
+  assert.equal(healthLabel.textContent, t('studio.health.ready'));
+  assert.notEqual(text.value, initial);
+  assert.equal(text.value, t('studio.compose.default_text'));
+  assert.equal(el('progress-track').textContent, t('studio.session.token_required'));
+  assert.equal(el('model-status').textContent, t('studio.model.loaded'));
+  assert.equal(model.options[1].textContent, t('studio.model.disabled', {name: models[1].id}));
+  assert.equal(el('voice-tabs').children[0].textContent, t('voices.all') + ' 1');
+  assert.equal(el('voice-list').querySelector('.voice-kind').textContent, t('voices.female_zh'));
+  assert.equal(el('favorite-btn').textContent, t('voices.favorite'));
+  assert.equal(el('generate-btn').textContent, t('action.generate'));
+  text.value = '用户草稿';
+  text.dispatchEvent(new Event('input'));
+  applyLocale('zh-CN');
+  assert.equal(text.value, '用户草稿');
+} else {
+  assert(['model', 'blocked', 'quota'].includes(scenario));
+  if (scenario !== 'model') {
+    assert(requests.includes('/health'));
+    applyLocale('zh-CN');
+    const before = el('generate-btn').textContent;
+    applyLocale('en');
+    assert.notEqual(el('generate-btn').textContent, before);
+    assert.equal(el('generate-btn').textContent, t('action.generate'));
+  }
+  const choice = models.at(-1).id;
+  model.value = choice;
+  model.dispatchEvent(new Event('change'));
+  models[0].name = 'Catalog refreshed';
+  await poll();
+  assert.equal(model.options[0].textContent, models[0].name);
+  assert.equal(model.value, choice);
+  for (const stream of [false, true]) {
+    el('stream-toggle').checked = stream;
+    el('tts-form').dispatchEvent(new Event('submit'));
+    await settle();
+  }
+  assert.deepEqual(sent, {http: choice, ws: choice});
+  assert(!requests.some(url => new URL(url, location).pathname === '/v1/models/switch'));
+}

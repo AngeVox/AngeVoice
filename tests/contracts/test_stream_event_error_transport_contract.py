@@ -271,9 +271,13 @@ class TestThreeEngineStreamingModes:
         assert capabilities_for("kokoro", cfg).stream_mode == "segmented"
         assert capabilities_for("moss", cfg).stream_mode == "native"
         assert capabilities_for("zipvoice", cfg).stream_mode == "segmented"
+        assert capabilities_for("cosyvoice3", cfg).stream_mode == "segmented"
         assert "_synthesize_segment" in kokoro and "_split_stream_audio" in kokoro
         assert "_push_stream_waveforms" in moss and "_synthesize_stream_process_isolated" in moss
-        assert "self.synthesize(segment" in zipvoice and '"stream_mode": "segmented"' in zipvoice
+        cosyvoice = _source("src/kokoro_tts/engines/adapters/cosyvoice3.py")
+        segmented = _source("src/kokoro_tts/engines/segmented_stream.py")
+        assert "yield from iter_segmented_clone(" in zipvoice and "yield from iter_segmented_clone(" in cosyvoice
+        assert '"stream_mode": "segmented"' in segmented
 
     def test_p3a1_adapter_boundary_remains_owned_by_existing_types(self) -> None:
         assert getattr(KokoroAdapter, "synthesize_stream") is not None
@@ -381,7 +385,23 @@ class TestWorkerMessageMapping:
         assert '(request_id, "error",' in worker
         assert '(request_id, "done", None)' in worker
         assert 'done_payload = {"type": "done"' in worker
-        assert "始终发送终止消息" in worker
+
+    def test_push_terminal_event_is_followed_by_one_transport_done(self) -> None:
+        from queue import Queue
+        from types import SimpleNamespace
+        from kokoro_tts.workers.process_worker import _run_child_stream_phase
+
+        def push(*, emit, cancel_check):
+            assert not cancel_check()
+            emit({"type": "done"})
+
+        results = Queue()
+        _run_child_stream_phase(
+            SimpleNamespace(synthesize_stream_push=push), {}, "req", results, SimpleNamespace(value=0),
+        )
+        assert results.get_nowait() == ("req", "event", {"type": "done"})
+        assert results.get_nowait() == ("req", "done", None)
+        assert results.empty()
 
     def test_worker_error_uses_typed_transport_without_public_traceback(
         self,
@@ -487,8 +507,9 @@ class TestCancellationDisconnectAndLateAudioBoundary:
         assert "except WebSocketDisconnect" in streaming
         assert "self.state.request_cancel(self.request_id)" in streaming
         assert "self.cancel_event.set()" in streaming
-        assert "await asyncio.wait_for(self.producer_task, timeout=5.0)" in cancel
-        assert "producer_task.cancel()" in cancel
+        assert "await asyncio.wait_for(asyncio.shield(self.producer_task), timeout=5.0)" in cancel
+        assert "producer_task.cancel()" not in cancel
+        assert "await asyncio.shield(self.producer_task)" in cancel
 
 
 class TestQueueBackpressureAndCleanupBoundary:

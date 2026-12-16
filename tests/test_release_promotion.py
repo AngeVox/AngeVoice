@@ -1,0 +1,136 @@
+"""Synthetic, offline release fixtures; no credentials, image publication or model inference."""
+from hashlib import sha256
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import release_images as release
+from scripts.release_audio import CASES, check_native_provenance, check_rows
+
+
+# Actual worker names, independent of the gate's policy and of requested device names.
+WORKERS = {
+    "cpu": {"kokoro": "cpu", "moss": "cpu", "zipvoice": "cpu_onnx_int8", "cosyvoice3": "cpu", "ming-omni": "cpu"},
+    "gpu": {"kokoro": "cuda", "moss": "cuda", "zipvoice": "cuda_pytorch", "cosyvoice3": "cuda", "ming-omni": "cuda"},
+    "legacy-gpu": {"kokoro": "cuda", "moss": "cuda", "zipvoice": "cuda_pytorch",
+                   "cosyvoice3": "cuda", "ming-omni": "cuda"},
+}
+
+
+def fixtures():
+    lock = {"tag": "v2.7.3", "revision": "a" * 40, "native_sha256": "b" * 64,
+            "images": {p: "sha256:" + str(n) * 64 for n, p in enumerate(release.TARGETS, 1)}}
+    reports = []
+    for profile, arches in release.TARGETS.items():
+        for arch in arches:
+            rows = []
+            for model, case in sorted(CASES):
+                mode = "native" if profile in ("gpu", "legacy-gpu") and model == "ming-omni" else "segmented"
+                rows.append(dict(model=model, case=case, sha256="c" * 64, review=[], provider_source="worker",
+                                 provider=WORKERS[profile][model], fallback=False, chunks=2,
+                                 declared_stream=mode, stream_mode=mode, stream_fallback=False))
+            reports.append(dict(profile=profile, arch=arch, digest=lock["images"][profile],
+                                set_sha256=sha256(release.canonical(lock)).hexdigest(), rows=rows,
+                                gate=dict(passed=True, cache_enabled=False, stream=True, failed=0, completed=15)))
+    return lock, reports
+
+
+@pytest.mark.parametrize("fault", ["missing-arm", "wrong-digest", "unsigned", "repeated-audio",
+                                  "unknown-worker", "cpu-fallback", "silent-zip-cpu",
+                                  "missing-platform", "version-conflict", None])
+def test_promotion_checks_entire_matrix_before_first_write(monkeypatch, tmp_path, fault):
+    lock, reports = fixtures()
+    gpu = next(r for r in reports if r["profile"] == "gpu")
+    if fault == "missing-arm":
+        reports.pop(1)
+    elif fault == "wrong-digest":
+        gpu["digest"] = lock["images"]["cpu"]
+    elif fault == "repeated-audio":
+        gpu["rows"][1] = gpu["rows"][0]
+    elif fault == "unknown-worker":
+        gpu["rows"][0]["provider_source"] = "requested"
+    elif fault == "cpu-fallback":
+        gpu["rows"][0].update(provider="cpu", fallback=True)
+    elif fault == "silent-zip-cpu":
+        row = next(r for r in gpu["rows"] if r["model"] == "zipvoice" and r["case"] == "long")
+        row.update(provider="cpu_onnx_int8", fallback=False)
+
+    path = tmp_path / "lock.json"
+    path.write_bytes(release.canonical(lock))
+    expected = sha256(release.canonical(reports)).hexdigest()
+    for key, value in dict(GITHUB_SHA=lock["revision"], GITHUB_REF_NAME=lock["tag"], GITHUB_REPOSITORY_OWNER="Example",
+                           NATIVE_SHA=lock["native_sha256"], AUDIO_REPORTS=json.dumps(reports),
+                           APPROVED_AUDIO_SHA=expected if fault != "unsigned" else "").items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", ["release_images.py", "promote", str(path)])
+    writes = []
+
+    def registry(cmd, **kwargs):
+        assert cmd[:3] == ["docker", "buildx", "imagetools"]
+        ref = cmd[-1]
+        if cmd[3] == "create":
+            assert ref.split("@")[1] in lock["images"].values()
+            writes.append(cmd[-2])
+            return SimpleNamespace(returncode=0)
+        assert cmd[3] == "inspect"
+        profile = ref.split("angevoice-")[-1].split("@")[0].split(":")[0]
+        final = profile == "legacy-gpu" and ref.startswith("ghcr.io/")
+        if ref.endswith(lock["tag"]) and ref not in writes:
+            if fault == "version-conflict" and final:
+                return SimpleNamespace(returncode=0, stdout='{"digest":"different"}')
+            return SimpleNamespace(returncode=1, stderr="ERROR: registry image: not found")
+        arches = [] if final and fault == "missing-platform" else release.TARGETS[profile]
+        children = [{"platform": {"os": "linux", "architecture": arch}, "digest": "sha256:" + "a"*64}
+                    for arch in arches]
+        data = {"digest": lock["images"][profile], "manifests": children}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(release.subprocess, "run", registry)
+    if fault:
+        with pytest.raises(ValueError):
+            release.main()
+        assert writes == []
+    else:
+        release.main()
+        assert len(set(writes)) == 12
+        assert all(ref.endswith(lock["tag"]) for ref in writes[:6])
+        assert all(ref.endswith(":latest") for ref in writes[6:])
+        release.main()  # Replays never overwrite a different versioned image.
+        assert len(writes) == 18 and all(ref.endswith(":latest") for ref in writes[12:])
+
+
+@pytest.mark.parametrize("profile,model,case,change", [
+    ("cpu", "kokoro", "short", dict(provider="cuda")),
+    ("cpu", "moss", "long", dict(fallback=True)),
+    ("gpu", "moss", "ws", dict(provider="cpu", fallback=False)),
+    ("gpu", "kokoro", "short", dict(provider=None, requested_provider="cuda")),
+    ("gpu", "zipvoice", "ws", dict(provider="cuda")),
+    ("gpu", "moss", "short", dict(provider_source="requested")),
+    ("legacy-gpu", "kokoro", "long", dict(provider="cpu")),
+    ("legacy-gpu", "moss", "short", dict(provider="cpu")),
+    ("legacy-gpu", "zipvoice", "ws", dict(provider="cpu_onnx_int8")),
+    ("legacy-gpu", "zipvoice", "short", dict(fallback=True)),
+    ("legacy-gpu", "cosyvoice3", "short", dict(provider="cpu")),
+    ("legacy-gpu", "ming-omni", "long", dict(provider="cpu")),
+    ("legacy-gpu", "ming-omni", "ws", dict(chunks=1)),
+    ("legacy-gpu", "ming-omni", "ws", dict(fallback=0)),
+])
+def test_release_requires_exact_per_render_worker(profile, model, case, change):
+    _, reports = fixtures()
+    report = next(r for r in reports if r["profile"] == profile)
+    rows, gate = report["rows"], report["gate"]
+    check_rows(profile, gate, rows)
+    row = next(r for r in rows if (r["model"], r["case"]) == (model, case))
+    row.update(change)
+    with pytest.raises(ValueError, match=f"{profile}/{model}/{case}"):
+        check_rows(profile, gate, rows)
+
+
+def test_legacy_rejects_wrong_variant_from_same_bundle():
+    pin = "a" * 64
+    for variant in ("cpu-amd64", "cu126-amd64", "cu118-arm64"):
+        with pytest.raises(ValueError, match="Wrong native variant"):
+            check_native_provenance({"manifest_sha256": pin, "variant": variant}, pin, "legacy-gpu", "amd64")
+    check_native_provenance({"manifest_sha256": pin, "variant": "cu118-amd64"}, pin, "legacy-gpu", "amd64")

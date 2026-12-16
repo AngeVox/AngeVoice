@@ -1,3 +1,4 @@
+import { readPreference, savePreference } from './preferences.js';
 import { messages as commonZhCNMessages } from '../locale/common/messages.zh-cn.js';
 import { messages as commonEnMessages } from '../locale/common/messages.en.js';
 import { messages as studioZhCNMessages } from '../locale/studio/messages.zh-cn.js';
@@ -25,44 +26,39 @@ const catalogs = Object.freeze({
   'zh-CN': mergeDomains('zh-CN', [commonZhCNMessages, studioZhCNMessages, adminZhCNMessages, docsZhCNMessages]),
   en: mergeDomains('en', [commonEnMessages, studioEnMessages, adminEnMessages, docsEnMessages])
 });
-const aliases = {
-  'zh': 'zh-CN',
-  'zh-cn': 'zh-CN',
-  'zh-CN': 'zh-CN',
-  'en': 'en',
-  'en-us': 'en',
-  'en-US': 'en'
-};
-
 const boundLocaleChoices = new WeakSet();
 const boundLocaleMenus = new WeakSet();
 let documentListenersBound = false;
 let domContentLoadedRegistered = false;
 let initialized = false;
 
-function available(locale) {
-  return Boolean(catalogs[locale]);
+function supportedLocale(locale) {
+  const tag = String(locale || '').trim();
+  if (/^en(?:[-_][a-z0-9]{1,8})*$/i.test(tag)) return 'en';
+  if (/^zh(?:[-_][a-z0-9]{1,8})*$/i.test(tag)) return 'zh-CN';
+  return null;
 }
 
 export function normalizeLocale(locale) {
-  const key = aliases[String(locale || '').trim()] || 'zh-CN';
-  return available(key) ? key : 'zh-CN';
+  return supportedLocale(locale) || 'zh-CN';
 }
 
 export function getCurrentLocale() {
-  const saved = localStorage.getItem(storageKey);
-  return normalizeLocale(saved || navigator.language || 'zh-CN');
+  return supportedLocale(readPreference(storageKey)) || normalizeLocale(navigator.language);
 }
+
+const placeholderPattern = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g;
 
 export function translate(key, params, locale) {
   const lang = normalizeLocale(locale || getCurrentLocale());
-  const messages = catalogs[lang] || {};
-  const fallback = catalogs['zh-CN'] || {};
-  let template = messages[key] || fallback[key] || key;
-  Object.keys(params || {}).forEach(name => {
-    template = template.replaceAll(`{${name}}`, String(params[name]));
-  });
-  return template;
+  const messages = catalogs[lang];
+  const fallback = catalogs['zh-CN'];
+  const template = Object.hasOwn(messages, key) ? messages[key]
+    : Object.hasOwn(fallback, key) ? fallback[key] : String(key);
+  // Parameter values are literal text, never replacement patterns or new slots.
+  if (!params) return template;
+  return template.replace(placeholderPattern, (slot, name) =>
+    Object.hasOwn(params, name) ? String(params[name]) : slot);
 }
 
 function templateSlots(node, slots) {
@@ -83,9 +79,8 @@ export function renderTranslationTemplate(node, key, slots = null, locale = null
   const used = new Set();
   const fragment = owner.createDocumentFragment();
   const template = translate(key, null, locale || getCurrentLocale());
-  const pattern = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g;
   let cursor = 0;
-  for (const match of template.matchAll(pattern)) {
+  for (const match of template.matchAll(placeholderPattern)) {
     const name = match[1];
     if (!available.has(name)) throw new Error(`Missing i18n template slot for ${key}: ${name}`);
     if (used.has(name)) throw new Error(`Repeated i18n template slot for ${key}: ${name}`);
@@ -120,7 +115,7 @@ function applyNode(node, locale) {
 
 export function applyLocale(locale) {
   const lang = normalizeLocale(locale);
-  localStorage.setItem(storageKey, lang);
+  savePreference(storageKey, lang);
   document.documentElement.lang = lang;
   document.documentElement.dataset.locale = lang;
   document.querySelectorAll('[data-i18n-template],[data-i18n],[data-i18n-placeholder],[data-i18n-title],[data-i18n-aria-label]').forEach(node => {

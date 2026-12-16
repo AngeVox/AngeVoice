@@ -1,105 +1,95 @@
 #!/usr/bin/env python3
-"""Build a deterministic UTF-8 source ZIP for AngeVoice releases.
-
-When executed from a Git checkout, the archive contains tracked files plus
-unignored new source files.  Including unignored additions matters when a user
-applies the release patch before committing it.  A published source ZIP
-intentionally has no ``.git`` directory; running this script from an extracted
-release falls back to a conservative source walk that excludes generated, cache
-and local-secret files.  This keeps release
-artifacts reproducible and lets the extracted source package pass its own
-release-contract tests.
-"""
+"""Build a deterministic UTF-8 ZIP from the AngeVoice source tree."""
 from __future__ import annotations
 
 import argparse
 import fnmatch
+import json
+import shutil
 import subprocess
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-_EXCLUDED_DIRS = {
-    ".git",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".venv",
-    "__pycache__",
-    "dist",
+_RELEASE_ROOTS = {
+    ".github", "docker", "docs", "licenses", "packaging", "requirements", "scripts",
+    "src", "tests", "vendor", "xiaozhi",
 }
-_EXCLUDED_FILES = {
-    ".coverage",
-    "docker/angevoice.local.env",
+_ROOT_TEMPLATES = {".env.dev", ".env.example", ".env.prod", ".env.staging"}
+_PUBLIC_TEMPLATES = _ROOT_TEMPLATES | {
+    "docker/.env.example", "docker/angevoice.env", "docker/angevoice.local.env.example",
+    "packaging/fnos/AngeVoice/app/docker/angevoice.env",
 }
-_EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
+_RELEASE_TOP_LEVEL = {
+    ".dockerignore", ".gitattributes", ".gitignore", "ACKNOWLEDGEMENTS.md", "CHANGELOG.md",
+    "constraints.txt", "LICENSE", "NOTICE", "pyproject.toml", "README_EN.md",
+    "README.md", "THIRD_PARTY_NOTICES.md",
+} | _ROOT_TEMPLATES
+_EXCLUDED_PARTS = {
+    ".git", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv",
+    "__pycache__", ".idea", ".vscode", "node_modules", "dist", "build",
+    "credentials", "secrets", "outputs", "logs",
+}
+_EXCLUDED_SUFFIXES = {
+    ".pyc", ".pyo", ".log", ".gguf", ".onnx", ".safetensors", ".pth", ".pt",
+    ".key", ".pem", ".p12", ".wav", ".mp3", ".flac", ".pcm",
+}
 _EXCLUDED_PREFIXES = {
-    "docs/delivery/",
-    "docs/internal/",
-    "docs/refactor/",
+    "docs/delivery/", "docs/internal/", "docs/refactor/", "docker/native-bundle/",
+    "docker/cpu/models/", "docker/gpu/models/", "docker/legacy-gpu/models/",
+    "docker/cpu/prompts/", "docker/gpu/prompts/", "docker/legacy-gpu/prompts/",
+    "docker/cpu/config/", "docker/gpu/config/", "docker/legacy-gpu/config/",
 }
-_EXCLUDED_PATTERNS = {
-    "README_*_FOR_*.md",
-}
+_MAX_SOURCE_FILE_BYTES = 32 * 1024 * 1024
 
 
-def _git_source_files(root: Path, output: Path) -> list[Path] | None:
-    """Return tracked and unignored added files, or ``None`` outside Git."""
-    try:
-        out = subprocess.check_output(
-            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            cwd=root,
-            stderr=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    names = [part.decode("utf-8") for part in out.split(b"\0") if part]
-    result: list[Path] = []
-    for name in sorted(names):
-        path = root / name
-        if not path.is_file() or path.resolve() == output:
-            continue
-        if any(part.startswith(".tmp_") for part in path.relative_to(root).parts):
-            continue
-        if (
-            name in _EXCLUDED_FILES
-            or any(fnmatch.fnmatch(name, pattern) for pattern in _EXCLUDED_PATTERNS)
-            or any(name.startswith(prefix) for prefix in _EXCLUDED_PREFIXES)
-            or path.suffix in _EXCLUDED_SUFFIXES
-        ):
-            continue
-        result.append(path)
-    return result
+def _include_file(root: Path, path: Path, output: Path) -> bool:
+    rel = path.relative_to(root)
+    name = rel.as_posix()
+    if (len(rel.parts) == 1 and name not in _RELEASE_TOP_LEVEL
+            or len(rel.parts) > 1 and rel.parts[0] not in _RELEASE_ROOTS):
+        return False
+    if (
+        any(part.casefold() in _EXCLUDED_PARTS or part.startswith(".tmp_") for part in rel.parts)
+        or any(name.startswith(prefix) for prefix in _EXCLUDED_PREFIXES)
+        or path.suffix.casefold() in _EXCLUDED_SUFFIXES
+        or fnmatch.fnmatch(name, "README_*_FOR_*.md")
+    ):
+        return False
+    leaf = path.name.casefold()
+    if name not in _PUBLIC_TEMPLATES and ".env" in leaf:
+        return False
+    # Reject symlinks (even inside the tree) and do not follow links outside it.
+    if path == output or path.is_symlink() or path.resolve() != path or not path.is_file():
+        return False
+    return path.stat().st_size <= _MAX_SOURCE_FILE_BYTES
 
 
-def _release_tree_files(root: Path, output: Path) -> list[Path]:
-    """Safely enumerate files in an extracted source release without ``.git``."""
-    result: list[Path] = []
-    for path in root.rglob("*"):
-        if not path.is_file() or path.resolve() == output:
-            continue
-        rel = path.relative_to(root)
-        if any(part in _EXCLUDED_DIRS for part in rel.parts):
-            continue
-        if any(part.startswith(".tmp_") for part in rel.parts):
-            continue
-        rel_posix = rel.as_posix()
-        if (
-            rel_posix in _EXCLUDED_FILES
-            or any(fnmatch.fnmatch(rel_posix, pattern) for pattern in _EXCLUDED_PATTERNS)
-            or any(rel_posix.startswith(prefix) for prefix in _EXCLUDED_PREFIXES)
-            or path.suffix in _EXCLUDED_SUFFIXES
-        ):
-            continue
-        result.append(path)
-    return sorted(result, key=lambda item: item.relative_to(root).as_posix())
+def _git_source_files(root: Path, *, tracked_only: bool) -> list[Path]:
+    cmd = ["git", "ls-files", "-z", "--cached"]
+    if not tracked_only:
+        cmd.extend(("--others", "--exclude-standard"))
+    out = subprocess.check_output(cmd, cwd=root)
+    return [root / part.decode("utf-8") for part in out.split(b"\0") if part]
 
 
-def source_files(root: Path, output: Path) -> tuple[list[Path], str]:
-    tracked = _git_source_files(root, output)
-    if tracked is not None:
-        return tracked, "git-tracked+unignored-new"
-    return _release_tree_files(root, output), "extracted-release"
+def source_files(root: Path, output: Path, *, tracked_only: bool = False) -> tuple[list[Path], str]:
+    root = root.resolve()
+    output = output.resolve()
+    if (root / ".git").exists():
+        candidates = _git_source_files(root, tracked_only=tracked_only)
+        if not tracked_only:
+            # An untracked lookalike must never become a public configuration template.
+            indexed = set(_git_source_files(root, tracked_only=True))
+            candidates = [p for p in candidates if p.relative_to(root).as_posix() not in _PUBLIC_TEMPLATES or p in indexed]
+        mode = "git-tracked" if tracked_only else "git-tracked+unignored-new"
+    else:
+        if tracked_only:
+            raise ValueError("--tracked-only requires a Git checkout")
+        candidates = root.rglob("*")
+        mode = "extracted-release"
+    return sorted({path for path in candidates if _include_file(root, path, output)}), mode
 
 
 def version(root: Path) -> str:
@@ -111,26 +101,58 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path, help="Output .zip path")
     parser.add_argument("--prefix", default="", help="Archive root prefix; defaults to AngeVoice-<version>/")
+    parser.add_argument("--tracked-only", action="store_true", help="Include only indexed paths; use for public release")
+    parser.add_argument("--image-lock", type=Path, help="Pin Compose templates to reviewed registry digests")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
     prefix = args.prefix or f"AngeVoice-{version(root)}/"
-    if not prefix.endswith("/"):
-        prefix += "/"
+    if "\\" in prefix or PurePosixPath(prefix).is_absolute() or ".." in PurePosixPath(prefix).parts:
+        parser.error("Unsafe archive root prefix")
+    prefix = prefix.rstrip("/") + "/"
+
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        output.unlink()
+    files, mode = source_files(root, output, tracked_only=args.tracked_only)
+    pinned = {}
+    if args.image_lock:
+        from release_images import validate_lock
+        from validate_fnos_package_images import pin_reference, normalize_fnos_image_tags
 
-    files, mode = source_files(root, output)
-    with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
-        for path in files:
-            rel = path.relative_to(root).as_posix()
-            info = ZipInfo(prefix + rel, date_time=(1980, 1, 1, 0, 0, 0))
-            info.compress_type = ZIP_DEFLATED
-            info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
-            info.flag_bits |= 0x800  # Mark UTF-8 names explicitly.
-            archive.writestr(info, path.read_bytes(), compress_type=ZIP_DEFLATED, compresslevel=9)
+        tag = "v" + version(root)
+        images = validate_lock(json.loads(args.image_lock.read_bytes()), tag)
+        for profile in images:
+            name = f"docker/{profile}/docker-compose.yml"
+            image = f"maxblack777/angevoice-{profile}:{tag}"
+            text = (root / name).read_text(encoding="utf-8")
+            if text.count(image) != 1:
+                raise ValueError(f"Expected the versioned release image in {name}")
+            pinned[name] = text.replace(image, pin_reference(image, tag, images))
+        name = "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml"
+        pinned[name] = normalize_fnos_image_tags((root / name).read_text(encoding="utf-8"), tag, images)
+        if not pinned.keys() <= {p.relative_to(root).as_posix() for p in files}:
+            raise ValueError("Missing versioned deployment template")
+    # A failed build must not replace a previous complete artifact.
+    with NamedTemporaryFile(prefix=".source-release-", suffix=".zip", dir=output.parent, delete=False) as handle:
+        staged = Path(handle.name)
+    try:
+        with ZipFile(staged, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
+            for path in files:
+                if not _include_file(root, path, output):
+                    raise ValueError("Source tree changed while building release")
+                rel = path.relative_to(root).as_posix()
+                info = ZipInfo(prefix + rel, date_time=(1980, 1, 1, 0, 0, 0))
+                info.compress_type = ZIP_DEFLATED
+                info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+                info.flag_bits |= 0x800
+                if rel in pinned:
+                    archive.writestr(info, pinned[rel].encode("utf-8"))
+                else:
+                    with path.open("rb") as payload, archive.open(info, "w") as member:
+                        shutil.copyfileobj(payload, member, length=1024 * 1024)
+        staged.replace(output)
+    finally:
+        staged.unlink(missing_ok=True)
     print(f"Built UTF-8 source archive: {output}")
     print(f"Source mode: {mode}; files: {len(files)}; prefix: {prefix}")
     return 0

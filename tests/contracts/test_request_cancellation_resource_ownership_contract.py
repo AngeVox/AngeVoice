@@ -13,6 +13,7 @@ import asyncio
 from contextlib import contextmanager
 from enum import Enum
 import inspect
+import multiprocessing as mp
 from pathlib import Path
 import queue
 import textwrap
@@ -173,8 +174,10 @@ class _Latency:
         self.values.append(value)
 
 
-class _NonstreamState:
+class _NonstreamState(_Registry):
     def __init__(self, *, cancelled: bool = False) -> None:
+        super().__init__()
+        self.reserved_request_ids = set()
         self.cfg = SimpleNamespace(request_timeout_seconds=2, save_outputs=True)
         self.tts_semaphore = asyncio.Semaphore(1)
         self.cancelled = cancelled
@@ -340,7 +343,7 @@ def _worker_client(result_queue: _ResultQueue) -> tuple[EngineProcessClient, _Tr
     sent: dict[str, Any] = {}
     client._request_lock = lock
     client._stream_generation = 0
-    client._cancel_flag = SimpleNamespace(value=0)
+    client._cancel_flag = mp.get_context("spawn").Value("i", 0)
     client.config = SimpleNamespace(
         engine_process_stream_idle_timeout_seconds=5,
         engine_process_stream_drain_seconds=0.1,
@@ -590,7 +593,7 @@ class TestWebSocketLocalCancellation:
         assert "except Exception" in streaming
         assert "self.state.request_cancel(self.request_id)" in streaming
         assert "self.cancel_event.set()" in streaming
-        assert "await asyncio.wait_for(self.producer_task, timeout=5.0)" in cancel
+        assert "await asyncio.wait_for(asyncio.shield(self.producer_task), timeout=5.0)" in cancel
         assert "engine" not in inspect.getsource(TtsWebSocketSession._cancel_background_tasks)
 
 
@@ -1055,7 +1058,7 @@ class TestPerRequestResourceOwnership:
         audio = _source("src/kokoro_tts/routes/audio.py")
         worker = _source("src/kokoro_tts/workers/process_worker.py")
         assert "try:\n            yield engine\n        finally:" in manager
-        assert "with self._request_lock:" in worker
+        assert worker.count("with admitted(self._request_lock):") == 2
         assert "if self.prompt_audio_path:\n                delete_prompt_audio_path" in session
         assert "if prompt_audio_path:\n                delete_prompt_audio_path" in audio
 

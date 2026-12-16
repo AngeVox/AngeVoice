@@ -21,9 +21,12 @@ from ..contracts.errors import (
     ENGINE_ERROR_CODES,
     WORKER_FAILURE_ENVELOPE_VERSION,
     EngineError,
+    OfflineAssetError,
     WorkerFailureEnvelope,
 )
 from .spec import EngineWorkerSpec, create_worker_engine
+from ..resources.cpu_budget import configure_child_pools
+from .ownership import OfflineCommandCancelled, RenderReply, ReportingQueue, admitted, current_scope
 
 
 @dataclass(frozen=True)
@@ -78,7 +81,7 @@ def _engine_error_from_payload(
 def _child_failure(code: str, exc: BaseException) -> WorkerFailureEnvelope:
     return WorkerFailureEnvelope(
         version=WORKER_FAILURE_ENVELOPE_VERSION,
-        code=code,
+        code=exc.code if isinstance(exc, OfflineAssetError) else code,
         message=f"{type(exc).__name__}: {exc}",
     )
 
@@ -117,7 +120,7 @@ class EngineProcessClient:
         self._last_exit_reason = ""
         # 共享内存中的取消代次：主进程写入要取消的流式请求代次，
         # 子进程只取消匹配代次，避免旧请求的延迟取消误伤新请求。
-        self._cancel_flag = self._ctx.Value("i", 0)
+        self._cancel_flag = None
         self._stream_generation = 0
 
     @property
@@ -159,10 +162,18 @@ class EngineProcessClient:
     def _soft_cancel_worker(self, generation: int | None = None) -> None:
         """通知子进程停止指定代次的流式合成。"""
         token = int(generation or 0)
-        if token <= 0:
+        flag = self._cancel_flag
+        if token <= 0 or flag is None:
             return
         try:
-            self._cancel_flag.value = token
+            lock = flag.get_lock()
+            # A terminated child can leave its process-shared lock acquired.
+            # A racing cancellation must also let go of that generation.
+            if lock.acquire(timeout=0.05):
+                try:
+                    flag.get_obj().value = token
+                finally:
+                    lock.release()
         except Exception:
             if self.logger:
                 self.logger.debug("设置 cancel_flag 失败", exc_info=True)
@@ -176,12 +187,10 @@ class EngineProcessClient:
             self._command_queue = self._ctx.Queue()
             self._result_queue = self._ctx.Queue()
             self._loaded = False
-            # 启动新 worker 进程时重置取消标志。
-            try:
-                self._cancel_flag.value = 0
-            except Exception:
-                if self.logger:
-                    self.logger.debug("重置 cancel_flag 失败", exc_info=True)
+            self._last_metadata = {}
+            # A new process owns a new cancellation flag and semaphore,
+            # just as it owns a fresh command and result queue.
+            self._cancel_flag = self._ctx.Value("i", 0)
             self._process = self._ctx.Process(
                 target=_worker_main,
                 args=(self.config, self.spec,
@@ -203,7 +212,9 @@ class EngineProcessClient:
 
     def _close_locked(self, *, kill: bool) -> None:
         process = self._process
+        self._last_metadata = {}
         if process is None:
+            self._cancel_flag = None
             self._loaded = False
             self._discard_queues()
             return
@@ -232,14 +243,11 @@ class EngineProcessClient:
             process, shutdown_request_id=shutdown_request_id, forced=forced
         )
         self._process = None
+        # A spawning child can still be opening the semaphore. Keep it alive
+        # until the join, then discard the flag without touching its lock.
+        self._cancel_flag = None
         self._loaded = False
         self._unhealthy = False
-        # 在下次全新启动前重置取消标志。
-        try:
-            self._cancel_flag.value = 0
-        except Exception:
-            if self.logger:
-                self.logger.debug("重置 cancel_flag 失败", exc_info=True)
         self._discard_queues()
 
     def _shutdown_exit_reason(self, process, *, shutdown_request_id: str | None, forced: bool) -> str:
@@ -285,30 +293,73 @@ class EngineProcessClient:
             return "worker_protocol_failed"
 
     def load(self, *, timeout: float) -> dict:
-        value = self.request("load", {}, timeout=timeout)
+        scope = current_scope()
+        reference = scope is not None and scope.reference_model == self.engine_id
+        value = self.request("load", {"reference": True} if reference else {}, timeout=timeout)
+        return dict(value) if isinstance(value, dict) else {}
+
+    def _render_reply(self, result: WorkerResult) -> WorkerResult:
+        """Only consume a matching reply, while its generation still owns the lock."""
+        reply = result.payload
+        if not isinstance(reply, RenderReply):
+            return result
+        metadata = reply.metadata
+        self._last_metadata = {**self._last_metadata, **metadata,
+                               "actual_provider": metadata.get("actual_provider"), "loaded": True}
         self._loaded = True
         self._unhealthy = False
         self._last_exit_reason = ""
-        self._last_metadata = dict(value) if isinstance(value, dict) else {}
-        return dict(self._last_metadata)
+        scope = current_scope()
+        if scope is not None:
+            scope.receipt.update(provider=metadata.get("actual_provider") or None,
+                                 fallback=metadata.get("fallback"), provider_source="worker")
+        return WorkerResult(result.request_id, result.kind, reply.value)
 
-    def request(self, command: str, payload: dict | None = None, *, timeout: float) -> object:
-        with self._request_lock:
+    def request(
+        self, command: str, payload: dict | None = None, *, timeout: float,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> object:
+        deadline = time.monotonic() + timeout
+        scope = current_scope()
+        if scope is not None:
+            deadline = min(deadline, scope.deadline)
+            # An accepted load may finish and stay hot when only its initiating
+            # request was cancelled. Never dispatch synthesis after that cancellation.
+            if command != "load":
+                cancel_check = cancel_check or scope.cancelled
+        with admitted(self._request_lock):
+            if cancel_check is not None and cancel_check():
+                raise OfflineCommandCancelled()
+            if time.monotonic() >= deadline:
+                raise EngineProcessTimeoutError(f"{self.engine_id} worker 请求超时")
+            if scope is not None and command in {"synthesize", "synthesize_array"}:
+                self._stream_generation += 1
+                payload = {**(payload or {}), "_cancel_generation": self._stream_generation}
             request_id = self._send(command, payload or {})
-            result = self._wait_for(request_id, timeout=timeout)
-            if result.kind == "error":
-                legacy_code = "engine_load_failed" if command == "load" else "engine_runtime_failed"
-                raise _engine_error_from_payload(
-                    result.payload,
-                    engine_id=self.engine_id,
-                    legacy_code=legacy_code,
-                )
-            if result.kind != "result":
-                raise _protocol_error(self.engine_id, f"未知消息类型：{result.kind}")
-            if command in {"load", "metadata"} and isinstance(result.payload, dict):
-                self._last_metadata = dict(result.payload)
-                self._loaded = bool(self._last_metadata.get("loaded", command == "load"))
-            return result.payload
+            timeout = deadline - time.monotonic()
+            if cancel_check is None:
+                result = self._wait_for(request_id, timeout=timeout)
+            else:
+                result = self._wait_for(request_id, timeout=timeout, cancel_check=cancel_check)
+            return self._accept_response(command, result)
+
+    def _accept_response(self, command: str, result: WorkerResult) -> object:
+        if result.kind == "error":
+            legacy_code = "engine_load_failed" if command == "load" else "engine_runtime_failed"
+            raise _engine_error_from_payload(
+                result.payload,
+                engine_id=self.engine_id,
+                legacy_code=legacy_code,
+            )
+        if result.kind != "result":
+            raise _protocol_error(self.engine_id, f"未知消息类型：{result.kind}")
+        if command in {"load", "metadata"} and isinstance(result.payload, dict):
+            self._last_metadata = dict(result.payload)
+            self._loaded = bool(self._last_metadata.get("loaded", command == "load"))
+            if self._loaded:
+                self._unhealthy = False
+                self._last_exit_reason = ""
+        return self._render_reply(result).payload
 
     def stream(
         self,
@@ -316,84 +367,124 @@ class EngineProcessClient:
         *,
         timeout: float,
         cancel_check: Callable[[], bool] | None = None,
+        terminate_on_cancel: bool = False,
     ) -> Iterator[dict]:
-        with self._request_lock:
+        with admitted(self._request_lock):
+            if current_scope() is not None and self._stream_cancelled(cancel_check):
+                return
             self._stream_generation = int(getattr(self, "_stream_generation", 0) or 0) + 1
             stream_generation = int(self._stream_generation)
             stream_payload = dict(payload or {})
             stream_payload["_cancel_generation"] = stream_generation
-            request_id = self._send("synthesize_stream", stream_payload)
-            configured_idle = float(getattr(self.config, "engine_process_stream_idle_timeout_seconds", 120.0) or 120.0)
-            idle_timeout = max(5.0, float(timeout), configured_idle)
-            drain_timeout = max(0.1, float(getattr(self.config, "engine_process_stream_drain_seconds", 30.0) or 30.0))
-            queue_done_grace = min(5.0, max(0.5, drain_timeout))
-            queue_done_hard_limit = idle_timeout
-            deadline = time.monotonic() + idle_timeout
-            drain_deadline: float | None = None
-            completed = False
+            if not terminate_on_cancel:
+                request_id = self._send("synthesize_stream", stream_payload)
+                yield from self._receive_stream(request_id, stream_generation, timeout, cancel_check, False)
+                return
+
+            # An exclusive native attempt may be retried before its first PCM.
+            # Retire the failed process before handing the request lock to the next caller.
+            with self._lifecycle_lock:
+                request_id = self._send("synthesize_stream", stream_payload)
+                owner = self._process
+            audio_seen = finished = False
             try:
-                while True:
-                    if cancel_check is not None:
-                        try:
-                            if cancel_check():
-                                self._soft_cancel_worker(stream_generation)
-                                if drain_deadline is None:
-                                    drain_deadline = time.monotonic() + drain_timeout
-                        except Exception:
-                            if self.logger:
-                                self.logger.debug("%s worker cancel_check 失败", self.engine_id, exc_info=True)
-                    remaining = deadline - time.monotonic()
-                    if drain_deadline is not None:
-                        drain_remaining = drain_deadline - time.monotonic()
-                        if drain_remaining <= 0:
-                            # 取消后的排空只用于清理当前请求，超时后返回，
-                            # 不杀 worker，避免停止操作导致模型重载。
-                            return
-                        remaining = min(remaining, drain_remaining)
-                    if remaining <= 0:
-                        self.close(kill=True)
-                        raise EngineProcessTimeoutError(f"{self.engine_id} worker 流式输出空闲超时：{idle_timeout}s")
-                    self._raise_if_worker_exited()
-                    try:
-                        raw = self._require_result_queue().get(timeout=min(0.2, remaining))
-                    except queue.Empty:
-                        continue
-                    result = _worker_result_from_raw(raw, engine_id=self.engine_id)
-                    if result.request_id != request_id:
-                        deadline = time.monotonic() + idle_timeout
-                        if self.logger:
-                            self.logger.debug(
-                                "%s worker: 丢弃过期流式消息 %s",
-                                self.engine_id, result.request_id,
-                            )
-                        continue
-                    deadline = time.monotonic() + idle_timeout
-                    if result.kind == "done":
-                        completed = True
-                        if drain_deadline is not None:
-                            return
-                        yield from self._drain_stream_tail(
-                            request_id,
-                            queue_done_grace=queue_done_grace,
-                            queue_done_hard_limit=queue_done_hard_limit,
-                        )
+                for event in self._receive_stream(request_id, stream_generation, timeout, cancel_check, True):
+                    if event.get("type") == "cancelled":
+                        yield event
                         return
-                    if result.kind == "event":
-                        if drain_deadline is None:
-                            yield result.payload
-                        continue
-                    if result.kind == "error":
-                        completed = True
-                        raise _engine_error_from_payload(
-                            result.payload,
-                            engine_id=self.engine_id,
-                            legacy_code="engine_runtime_failed",
-                        )
-                    completed = True
-                    raise _protocol_error(self.engine_id, f"未知流式消息类型：{result.kind}")
+                    if event.get("type") == "audio":
+                        audio_seen = True
+                    yield event
+                finished = True
             finally:
-                if not completed:
+                if self._stream_cancelled(cancel_check):
                     self._soft_cancel_worker(stream_generation)
+                elif not finished or not audio_seen:
+                    with self._lifecycle_lock:
+                        if self._process is owner and self._stream_generation == stream_generation:
+                            self._close_locked(kill=True)
+
+    def _stream_cancelled(self, cancel_check):
+        try:
+            return cancel_check is not None and cancel_check()
+        except Exception:
+            if self.logger:
+                self.logger.debug("%s worker cancel_check 失败", self.engine_id, exc_info=True)
+            return False
+
+    def _poll_stream(self, request_id, remaining):
+        self._raise_if_worker_exited()
+        try:
+            raw = self._require_result_queue().get(timeout=min(0.2, remaining))
+        except queue.Empty:
+            return None
+        result = _worker_result_from_raw(raw, engine_id=self.engine_id)
+        if result.request_id == request_id:
+            return self._render_reply(result)
+        if self.logger:
+            self.logger.debug("%s worker: 丢弃过期流式消息 %s", self.engine_id, result.request_id)
+        return None
+
+    def _check_stream_end(self, result):
+        if result.kind == "done":
+            return
+        if result.kind == "error":
+            raise _engine_error_from_payload(
+                result.payload, engine_id=self.engine_id, legacy_code="engine_runtime_failed",
+            )
+        raise _protocol_error(self.engine_id, f"未知流式消息类型：{result.kind}")
+
+    def _stream_timeouts(self, timeout):
+        configured_idle = float(getattr(self.config, "engine_process_stream_idle_timeout_seconds", 120.0) or 120.0)
+        idle_timeout = max(5.0, float(timeout), configured_idle)
+        drain_timeout = max(0.1, float(getattr(self.config, "engine_process_stream_drain_seconds", 30.0) or 30.0))
+        return idle_timeout, drain_timeout
+
+    def _receive_stream(self, request_id, stream_generation, timeout, cancel_check, terminate_on_cancel):
+        idle_timeout, drain_timeout = self._stream_timeouts(timeout)
+        queue_done_grace = min(5.0, max(0.5, drain_timeout))
+        queue_done_hard_limit = idle_timeout
+        deadline = time.monotonic() + idle_timeout
+        drain_deadline: float | None = None
+        completed = False
+        try:
+            while True:
+                if self._stream_cancelled(cancel_check):
+                    if terminate_on_cancel:
+                        self._soft_cancel_worker(stream_generation)
+                        yield {"type": "cancelled"}
+                        return
+                    self._soft_cancel_worker(stream_generation)
+                    if drain_deadline is None:
+                        drain_deadline = time.monotonic() + drain_timeout
+                remaining = deadline - time.monotonic()
+                if drain_deadline is not None:
+                    # Draining a cancelled request must not unload the model.
+                    remaining = min(remaining, drain_deadline - time.monotonic())
+                if remaining <= 0:
+                    if drain_deadline is not None:
+                        return
+                    if not terminate_on_cancel:
+                        self.close(kill=True)
+                    raise EngineProcessTimeoutError(f"{self.engine_id} worker 流式输出空闲超时：{idle_timeout}s")
+                result = self._poll_stream(request_id, remaining)
+                if result is None:
+                    continue
+                deadline = time.monotonic() + idle_timeout
+                if result.kind == "event":
+                    if drain_deadline is None:
+                        yield result.payload
+                    continue
+                completed = True
+                self._check_stream_end(result)
+                if drain_deadline is None:
+                    yield from self._drain_stream_tail(
+                        request_id, queue_done_grace=queue_done_grace, queue_done_hard_limit=queue_done_hard_limit,
+                    )
+                return
+        finally:
+            if not completed and not terminate_on_cancel:
+                self._soft_cancel_worker(stream_generation)
 
     def _drain_stream_tail(
         self,
@@ -419,7 +510,7 @@ class EngineProcessClient:
                     )
                 continue
             if tail.kind == "event":
-                yield tail.payload
+                yield self._render_reply(tail).payload
                 if isinstance(tail.payload, dict) and str(tail.payload.get("type") or "") in {
                     "done",
                     "cancelled",
@@ -444,12 +535,27 @@ class EngineProcessClient:
         request_id = uuid.uuid4().hex
         if self._command_queue is None:
             raise RuntimeError(f"{self.engine_id} worker 命令队列不可用")
+        if command.startswith("synthesize") and getattr(self, "_process", None) is not None:
+            scope = current_scope()
+            payload = {**payload, "_report_runtime": True}
+            if scope is not None:
+                scope.check()
+                payload["_dispatch_deadline"] = scope.deadline
         self._command_queue.put((request_id, command, payload))
         return request_id
 
-    def _wait_for(self, request_id: str, *, timeout: float) -> WorkerResult:
-        deadline = time.monotonic() + max(0.01, float(timeout))
+    def _wait_for(
+        self, request_id: str, *, timeout: float, cancel_check: Callable[[], bool] | None = None,
+    ) -> WorkerResult:
+        deadline = time.monotonic() + float(timeout)
+        cancelled = False
         while True:
+            # Non-interruptible calls must drain under the original lock. Only a hard
+            # deadline retires the process; ordinary cancellation just drops the result.
+            if not cancelled and cancel_check is not None and cancel_check():
+                cancelled = True
+                if current_scope() is not None:
+                    self._soft_cancel_worker(self._stream_generation)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self.close(kill=True)
@@ -461,6 +567,8 @@ class EngineProcessClient:
                 continue
             result = _worker_result_from_raw(raw, engine_id=self.engine_id)
             if result.request_id == request_id:
+                if cancelled:
+                    raise OfflineCommandCancelled()
                 return result
 
     def _raise_if_worker_exited(self) -> None:
@@ -534,6 +642,23 @@ def _run_child_stream_phase(current, payload, request_id, result_queue, cancel_f
         except Exception:
             return False
 
+    def send_event(frame):
+        if not worker_cancelled():
+            result_queue.put((request_id, "event", frame))
+
+    push = getattr(current, "synthesize_stream_push", None)
+    try:
+        if callable(push):
+            push(emit=send_event, cancel_check=worker_cancelled, **payload)
+        else:
+            _forward_child_stream(current, payload, request_id, result_queue, worker_cancelled)
+        result_queue.put((request_id, "done", None))
+    finally:
+        if worker_cancelled():
+            cancel_flag.value = 0
+
+
+def _forward_child_stream(current, payload, request_id, result_queue, worker_cancelled):
     if _stream_accepts_cancel_check(current.synthesize_stream):
         payload["cancel_check"] = worker_cancelled
     saw_terminal_event = False
@@ -564,26 +689,33 @@ def _run_child_stream_phase(current, payload, request_id, result_queue, cancel_f
         if total_segments is not None:
             done_payload["total_segments"] = total_segments
         result_queue.put((request_id, "event", done_payload))
-    # 始终发送终止消息，以便消费者释放请求锁。
-    result_queue.put((request_id, "done", None))
-    try:
-        if cancel_generation and int(cancel_flag.value) == cancel_generation:
-            cancel_flag.value = 0
-    except Exception:
-        pass  # 子进程内无法用 logger
+
+
+def _admit_child_command(command, payload, cancel_flag) -> None:
+    """Discard expired or cancelled work that waited behind a previous command."""
+    deadline = payload.pop("_dispatch_deadline", None)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("合成请求已过期")
+    if command in {"synthesize", "synthesize_array"}:
+        generation = payload.pop("_cancel_generation", None)
+        if generation and generation == cancel_flag.value:
+            raise OfflineCommandCancelled()
 
 
 def _worker_main(config, spec: EngineWorkerSpec,
                  command_queue, result_queue, cancel_flag) -> None:
+    configure_child_pools(config)
     engine_id = spec.engine_id
     engine = None
 
-    def ensure_engine():
+    def ensure_engine(*, reference: bool):
         nonlocal engine
         if engine is None:
             candidate = create_worker_engine(config, spec)
             try:
-                candidate.load()
+                # A reference-aware engine can avoid opening a throwaway preset session.
+                load = getattr(candidate, "load_reference", candidate.load) if reference else candidate.load
+                load()
             except BaseException:
                 try:
                     candidate.unload()
@@ -625,18 +757,18 @@ def _worker_main(config, spec: EngineWorkerSpec,
             continue
         failure_code = _initial_worker_failure_code(engine)
         try:
-            current = ensure_engine()
+            current = ensure_engine(reference=command == "load" and payload.get("reference") is True)
             failure_code = "engine_runtime_failed"
-            if command == "load":
-                result_queue.put((request_id, "result", current.metadata()))
-            elif command == "metadata":
+            _admit_child_command(command, payload, cancel_flag)
+            queue_for_command = ReportingQueue(result_queue, current) if payload.pop("_report_runtime", False) else result_queue
+            if command in {"load", "metadata"}:
                 result_queue.put((request_id, "result", current.metadata()))
             elif command == "synthesize":
-                result_queue.put((request_id, "result", current.synthesize(**payload)))
+                queue_for_command.put((request_id, "result", current.synthesize(**payload)))
             elif command == "synthesize_array":
-                result_queue.put((request_id, "result", current.synthesize_array(**payload)))
+                queue_for_command.put((request_id, "result", current.synthesize_array(**payload)))
             elif command == "synthesize_stream":
-                _run_child_stream_phase(current, payload, request_id, result_queue, cancel_flag)
+                _run_child_stream_phase(current, payload, request_id, queue_for_command, cancel_flag)
             elif command == "get_voices":
                 result_queue.put((request_id, "result", current.get_voices()))
 

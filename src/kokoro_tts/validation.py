@@ -6,7 +6,7 @@ import re
 
 from fastapi import HTTPException
 
-from .contracts.errors import EngineError
+from .contracts.errors import ZIPVOICE_ASSETS_OFFLINE, EngineError, OfflineAssetError
 from .kokoro_assets import KokoroAssetIntegrityError
 from .text.protection import PINYIN_TAG_RE
 
@@ -16,12 +16,22 @@ NO_SYNTHESIZABLE_TEXT_MESSAGE = "未检测到可合成的中文或英文文本"
 NO_SYNTHESIZABLE_TEXT_HINT = "当前内容包含代码、数字或符号，暂不适合直接语音合成"
 
 
+def offline_asset_detail(exc: BaseException) -> dict[str, str] | None:
+    if isinstance(exc, (OfflineAssetError, EngineError)) and exc.code == ZIPVOICE_ASSETS_OFFLINE:
+        return {
+            "code": ZIPVOICE_ASSETS_OFFLINE,
+            "message": "ZipVoice 离线文件不完整或无法验证。请从可信安装复制完整的已验证模型目录"
+            "（含原始 assets_status.json），或联网重新下载并校验。",
+        }
+    return None
+
+
 def model_load_failure_detail(exc: BaseException) -> dict[str, str] | None:
     if isinstance(exc, KokoroAssetIntegrityError) or (
         isinstance(exc, EngineError) and exc.code == "engine_load_failed"
     ):
         return {"code": "engine_load_failed", "message": "无法启动模型，请检查模型文件和运行状态"}
-    return None
+    return offline_asset_detail(exc)
 
 
 def no_synthesizable_text_detail(*, request_id: str = "", reason: str = "") -> dict[str, str]:

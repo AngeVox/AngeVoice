@@ -12,6 +12,7 @@ from threading import Lock
 import numpy as np
 
 from ..audio import normalize_audio_array
+from ..resources.cpu_budget import inference_threads
 from ..model_sources import ensure_moss_audio_tokenizer_dir, ensure_moss_model_dir
 
 
@@ -25,9 +26,17 @@ def ensure_import_path(repo_path) -> None:
         sys.path.insert(0, resolved)
 
 
-def create_runtime(*, config, provider: str, provider_patch_lock: Lock, logger):
-    """创建官方 ONNX runtime，并在需要时注入 CUDA 显存上限。"""
+def _check_cuda_visibility() -> None:
+    # Bundled GPU images have CUDA-enabled Torch. Avoid entering native ORT
+    # initialization without a visible device. CPU-only Torch is not an
+    # availability probe for independently installed ORT on source builds.
+    import torch
 
+    if torch.version.cuda and not torch.cuda.is_available():
+        raise RuntimeError("MOSS CUDA requested but no NVIDIA device is visible")
+
+
+def _runtime_class():
     try:
         from onnx_tts_runtime import OnnxTtsRuntime
     except ModuleNotFoundError as exc:
@@ -41,7 +50,16 @@ def create_runtime(*, config, provider: str, provider_patch_lock: Lock, logger):
             "MOSS-TTS-Nano runtime is not installed. Install the official OpenMOSS package "
             "or set MOSS_TTS_NANO_PATH to a local clone."
         ) from exc
+    return OnnxTtsRuntime
 
+
+def create_runtime(*, config, provider: str, provider_patch_lock: Lock, logger):
+    """创建官方 ONNX runtime，并在需要时注入 CUDA 显存上限。"""
+
+    if provider == "cuda":
+        _check_cuda_visibility()
+
+    OnnxTtsRuntime = _runtime_class()
     model_dir = ensure_moss_model_dir(config, logger=logger)
     tokenizer_dir = ensure_moss_audio_tokenizer_dir(config, logger=logger)
     if tokenizer_dir:
@@ -51,7 +69,7 @@ def create_runtime(*, config, provider: str, provider_patch_lock: Lock, logger):
 
     runtime_kwargs = {
         "model_dir": str(model_dir) if model_dir else None,
-        "thread_count": config.moss_cpu_threads,
+        "thread_count": inference_threads(config, config.moss_cpu_threads),
         "max_new_frames": config.moss_max_new_frames,
         "do_sample": config.moss_sample_mode != "greedy",
         "sample_mode": config.moss_sample_mode,
@@ -61,6 +79,10 @@ def create_runtime(*, config, provider: str, provider_patch_lock: Lock, logger):
         parameters = inspect.signature(OnnxTtsRuntime).parameters
     except (TypeError, ValueError):
         parameters = {}
+    if "output_dir" in parameters:
+        # OpenMOSS creates this directory even for in-memory inference.
+        # Its default lives under the potentially read-only runtime installation.
+        runtime_kwargs["output_dir"] = str(_temp_output_dir())
     if tokenizer_dir:
         # 不同 OpenMOSS runtime 版本对 codec/tokenizer 目录参数命名可能不同；
         # 只在签名明确支持或接收 **kwargs 时传入，避免旧版本 TypeError。
@@ -137,9 +159,12 @@ def analyze_waveform(waveform, sample_rate: int, *, max_clip_ratio: float) -> di
     }
 
 
-def temp_output_path() -> str:
-    """返回 MOSS runtime 自检使用的临时输出路径。"""
-
+def _temp_output_dir() -> Path:
     temp_dir = Path(tempfile.gettempdir()) / "angevoice_moss"
     temp_dir.mkdir(parents=True, exist_ok=True)
-    return str(temp_dir / "last_output.wav")
+    return temp_dir
+
+
+def temp_output_path() -> str:
+    """返回 MOSS runtime 自检使用的临时输出路径。"""
+    return str(_temp_output_dir() / "last_output.wav")

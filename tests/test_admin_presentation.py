@@ -209,6 +209,7 @@ def test_health_metrics_and_models_matrix_is_frozen_and_safe() -> None:
     assert result["empty"] == '<p class="empty-state">NO MODELS</p>'
     assert result["unsafeTags"] is False
     assert result["escapedModes"] is True
+    assert "ACTIVE: 2" in result["html"]
 
 
 def test_config_profiles_security_quality_and_requests_are_pure_and_safe() -> None:
@@ -409,3 +410,90 @@ def test_model_numeric_fields_copy_values_and_metric_tone_are_escaped() -> None:
     assert "onclick=" not in result["toneHtml"]
     assert "CURRENT" in result["normal"]
     assert "CACHE OCCUPIED" in result["normal"]
+
+
+def test_bad_weight_recovery_uses_each_models_distribution_format() -> None:
+    copy = ADMIN.read_text(encoding="utf-8").split("function currentAdminPresentationCopy()", 1)[1].split("\n}", 1)[0]
+    for lang in ("zh-cn", "en"):
+        catalog = ADMIN.parent / "locale" / "admin" / f"messages.{lang}.js"
+        cards = _node(
+            f"""
+            import {{ modelCardHtml }} from {json.dumps(MODULE.as_uri())};
+            import {{ messages }} from {json.dumps(catalog.as_uri())};
+            const t = (key, params = {{}}) => Object.entries(params).reduce(
+              (s, [k,v]) => s.replaceAll('{{' + k + '}}', v), messages[key]);
+            function currentAdminPresentationCopy(){copy}
+            }}
+            const render = (id, format) => modelCardHtml(
+              {{ id, available: false, availability_reason: 'wrong_weight_size' }},
+              currentAdminPresentationCopy(), {{weights_env: id + '_WEIGHTS'}}, {{weight_format: format}},
+            );
+            console.log(JSON.stringify([render('MING_OMNI', 'orig'), render('COSYVOICE3', 'Q8_0'), render('other')]));
+            """
+        )
+        assert "orig" in cards[0] and "MING_OMNI_WEIGHTS" in cards[0] and "Q8_0" not in cards[0]
+        assert "Q8_0" in cards[1] and "COSYVOICE3_WEIGHTS" in cards[1]
+        assert "other_WEIGHTS" in cards[2] and "Q8_0" not in cards[2] and "{format}" not in cards[2]
+
+
+def test_resource_controls_use_one_draft_and_only_report_observed_limits():
+    limits = MODULE.with_name("resource-limits.js")
+    result = _node(
+        f"""
+        import {{configPresentation}} from {json.dumps(MODULE.as_uri())};
+        import {{cpuLimitSummary}} from {json.dumps(limits.as_uri())};
+        const fields = ["cpu_limit_percent", "max_concurrent_requests", "model_idle_timeout_seconds",
+          "restart_after_idle_unload_enabled", "cache_max_items"].map(key => ({{
+            key, group: "service", label: key, type: "int", min: 0, max: 100, step: 1, default: 80,
+          }}));
+        const ui = configPresentation({{schema: {{fields}}, values: {{cpu_limit_percent: 0}}}}, null, {{}});
+        const t = (key, args) => args ? String(Object.values(args)[0]) : key;
+        const active = {{ mode: "soft", percent: 80, base_cpus: 4, effective_cpus: 3.2, quota_cpus: 3.2,
+                          target_cpus: 3.2, threads: 3, pending_restart: true }};
+        const summary = change => cpuLimitSummary({{...active, ...change}}, t);
+        console.log(JSON.stringify({{
+            cpu: ui.cpuHtml, idle: ui.sections.idle.standardHtml, service: ui.sections.service.standardHtml,
+            current: summary({{}}), hard: summary({{mode:"hard"}}),
+            uncapped: summary({{quota_cpus:null, effective_cpus:4}}),
+            disabled: summary({{mode:"disabled", percent:0, target_cpus:null, threads:null, pending_restart:false}}),
+            unknown: summary({{mode:"hard", quota_cpus:null}}), absent: cpuLimitSummary(null, t),
+        }}));
+        """
+    )
+    assert 'value="0" min="0" max="100" step="1"' in result["cpu"]
+    assert "max_concurrent_requests" in result["cpu"] and "model_idle_timeout_seconds" in result["idle"]
+    assert "restart_after_idle_unload_enabled" in result["idle"]
+    assert "cache_max_items" in result["service"]
+    assert "cpu_limit_percent" not in result["service"] and "idle" not in result["service"]
+    assert dict(result["uncapped"]["rows"])["resources.suggested_cap"] == "3.2"
+    assert "resources.suggested_cap" not in dict(result["hard"]["rows"])
+    assert result["current"]["pending"] and result["current"]["message"] == "resources.soft"
+    assert dict(result["current"]["rows"])["resources.active"] == "80"
+    assert dict(result["current"]["rows"])["resources.base"] == "4"
+    assert result["hard"]["message"] == "resources.hard"
+    assert result["disabled"]["message"] == "resources.disabled" and not result["disabled"]["pending"]
+    assert dict(result["disabled"]["rows"])["resources.quota"] == "3.2"
+    assert result["unknown"] == result["absent"] == {"rows": [], "message": "resources.unavailable", "pending": False}
+
+
+def test_admin_undo_after_failed_readback_uses_the_acknowledged_value():
+    draft = MODULE.with_name("config-draft.js")
+    result = _node(
+        f"""
+        import {{numericError, recordDraft, savedConfigBaseline}} from {json.dumps(draft.as_uri())};
+        const previous = {{values: {{cpu_limit_percent:80}}}};
+        const ack = savedConfigBaseline(previous, {{cpu_limit_percent:49}});
+        const changes = new Map();
+        const input = {{type:"number", dataset:{{configField:"cpu_limit_percent"}},
+                       defaultValue:String(ack.values.cpu_limit_percent), value:"80"}};
+        recordDraft(changes, input);
+        const check = value => numericError(
+          {{key:"max_concurrent_requests", type:"int", min:1, max:64}}, {{value}}, Number(value), k => k);
+        console.log(JSON.stringify({{
+          undo: changes.get("cpu_limit_percent").value, before: previous.values.cpu_limit_percent,
+          errors: ["", "2.5", "65", "2"].map(check),
+        }}));
+        """
+    )
+    assert result["undo"] == "80" and result["before"] == 80
+    assert result["errors"] == ["error.config_integer_range"] * 3 + [""]

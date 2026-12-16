@@ -1,10 +1,11 @@
 #!/bin/bash
 # 升级后处理：持久化数据保留；新版 compose 在启动前直接使用升级向导透传的 COMPOSE_PROFILES。
 set -eu
-PROFILE="${COMPOSE_PROFILES:-cpu}"
-FFMPEG_ENABLED="${wizard_ffmpeg_enabled:-false}"
-case "$PROFILE" in cpu|gpu|legacy-gpu) ;; *) exit 1 ;; esac
-case "$FFMPEG_ENABLED" in true|false) ;; *) exit 1 ;; esac
+hook_dir="${BASH_SOURCE[0]%/*}"
+[[ "$hook_dir" != "${BASH_SOURCE[0]}" ]] || hook_dir=.
+source "$hook_dir/validate_setup"
+validate_setup "${COMPOSE_PROFILES:-}"
+require_data_root
 mkdir -p "${TRIM_PKGVAR}/models" "${TRIM_PKGVAR}/outputs" "${TRIM_PKGVAR}/prompts" \
   "${TRIM_PKGVAR}/credentials" "${TRIM_PKGVAR}/config" "${TRIM_PKGVAR}/logs"
 for item in \

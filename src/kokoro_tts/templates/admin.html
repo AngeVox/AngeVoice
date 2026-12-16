@@ -56,7 +56,7 @@
             <p class="eyebrow" data-i18n="section.overview.eyebrow">Dashboard</p>
             <h2 data-i18n="section.overview.title">概览</h2>
           </div>
-          <span class="status-pill" id="admin-health-pill"><span></span><b>检查中</b></span>
+          <span class="status-pill" id="admin-health-pill"><span></span><b data-i18n="update.checking">检查中…</b></span>
         </div>
         <p class="admin-model-readiness" id="admin-model-readiness" role="status"></p>
         <div class="metrics-grid admin-metrics" id="admin-metrics"></div>
@@ -64,7 +64,7 @@
           <div>
             <p class="eyebrow" data-i18n="section.update.eyebrow">Updates</p>
             <h3 data-i18n="section.update.title">版本更新</h3>
-            <p class="update-message" id="update-message">当前版本检查中...</p>
+            <p class="update-message" id="update-message"><span data-i18n="update.checking">检查中…</span></p>
           </div>
           <div class="button-row">
             <a class="ghost-button small hidden-panel" id="update-release-link" data-i18n="action.view_release_notes" target="_blank" rel="noreferrer noopener">查看发布说明</a>
@@ -85,6 +85,7 @@
             <button class="danger-button small-action" id="force-unload-btn" data-i18n="action.force_stop" type="button">终止进程</button>
           </div>
         </div>
+        <p class="hint" data-i18n="models.guide">加载可提前准备模型，释放可腾出内存或显存。只想换个声音？请去语音工作台选音色。</p>
         <div class="model-list" id="models-body"></div>
       </article>
 
@@ -137,6 +138,29 @@
         </details>
       </article>
 
+      <article class="panel admin-panel tuning-panel resource-panel" data-admin-panel="config" data-admin-subpanel="config.resources">
+        <div class="section-head compact">
+          <h2 data-i18n="subnav.config.resources">资源限制</h2>
+          <button class="primary-button" data-config-save data-i18n="action.save_config" type="button">保存全部更改</button>
+        </div>
+        <div class="config-form" id="cpu-config-form"></div>
+        <section class="diagnostic-card" id="cpu-runtime" aria-live="polite" aria-atomic="true">
+          <h3 data-i18n="resources.current">当前运行状态</h3>
+          <dl class="quality-grid"></dl>
+          <p class="hint" data-cpu-mode></p>
+          <p class="hint" data-cpu-restart hidden data-i18n="resources.restart">待重启：请等任务结束后再重启服务，更新推理线程设置。</p>
+          <p class="hint" data-cpu-quota hidden data-i18n="resources.quota_notice">已有外层配额，填 0 也不会解除。</p>
+          <p class="hint" data-i18n="resources.recreate">要调整硬上限，请修改部署设置并重建容器，仅重启服务无效。</p>
+        </section>
+        <h3 data-i18n="resources.idle">空闲回收</h3>
+        <p class="hint" data-i18n="resources.idle_help">空闲后卸载模型，释放内存或显存。时间设为 0 可关闭自动卸载，不影响合成时的 CPU 设置。</p>
+        <div class="config-form" id="idle-config-form"></div>
+        <details class="admin-details" id="idle-config-details">
+          <summary data-i18n="resources.idle_details">空闲检查与进程清理</summary>
+          <div class="config-form advanced-form" id="idle-advanced-config-form"></div>
+        </details>
+      </article>
+
       <article class="panel admin-panel tuning-panel" data-admin-panel="config" data-admin-subpanel="config.service">
         <div class="section-head compact">
           <h2 data-i18n="config.group.service.label">服务与文件</h2>
@@ -178,7 +202,7 @@
           </div>
           <section class="credential-card">
             <h3 data-i18n="section.security.api_key">API 密钥</h3>
-            <div class="secret-box" id="api-key-status">加载中...</div>
+            <div class="secret-box" id="api-key-status"><span data-i18n="presentation.request_loading">加载中</span></div>
             <div class="button-row">
               <button class="secondary-button" id="reveal-key-btn" data-i18n="action.reveal_api_key" type="button">显示密钥</button>
               <button class="danger-button" id="rotate-key-btn" data-i18n="action.rotate_api_key" type="button">更换密钥</button>

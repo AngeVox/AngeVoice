@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Reproducible source preparation; downloads small build inputs, never checkpoints.
+set -euo pipefail
+root=${1:?usage: prepare_native_sources.sh NEW_DIR}
+mkdir -- "$root"
+root=$(realpath -e "$root")
+url=https://github.com/0xShug0/audio.cpp.git
+model=https://huggingface.co/AngeVox/Ming-Omni-TTS-0.5B-GGUF/resolve/be586c09a7d2612a1242f53304ffd649a3a48014
+fetch() {
+  local path="$root/$1" pin="$2"
+  git init --quiet "$path"
+  git -C "$path" fetch --no-tags --depth 1 "$url" "$pin"
+  git -C "$path" checkout -q --detach FETCH_HEAD
+  [[ $(git -C "$path" rev-parse HEAD) == "$pin" ]]
+}
+fetch cosyvoice3 12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36
+fetch ming-omni 2b19fdec9a1507610fa423ecc88bb49a52a1a07d
+mkdir "$root/model_specs"
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' "$model/audio.cpp.patch" -o "$root/audio.cpp.patch"
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' "$model/model_specs/ming_omni_tts.json" -o "$root/model_specs/ming_omni_tts.json"
+(
+  cd "$root"
+  echo '1a952fc2b36d364b11c4ec654c7f11f149fd75d73f90628163c18384b1e72ff9  audio.cpp.patch' | sha256sum -c -
+  echo 'f80da8e47772faa90e503958f7e83eb1a1454b68c524fc12535d7e2bb3fe0265  model_specs/ming_omni_tts.json' | sha256sum -c -
+)
+git -C "$root/ming-omni" apply --check "$root/audio.cpp.patch"
+git -C "$root/ming-omni" apply "$root/audio.cpp.patch"
+cp -- "$root/model_specs/ming_omni_tts.json" "$root/ming-omni/model_specs/"

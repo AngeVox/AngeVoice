@@ -44,10 +44,22 @@ def role_hints_for_gender(gender: str) -> list[str]:
     return ["narrator", "unknown"]
 
 
+def _stream_support(snapshot: dict, cfg, stream_mode: str) -> tuple[bool, bool]:
+    supports_stream = (
+        stream_mode != "non_streaming"
+        and bool(getattr(cfg, "stream_enabled", False))
+        and bool(snapshot.get("streaming", True))
+    )
+    return supports_stream, supports_stream and bool(getattr(cfg, "stream_binary_enabled", False))
+
+
 def model_capabilities(snapshot: dict, cfg) -> dict:
     model_id = snapshot.get("id") or ""
     formats = supported_response_formats(cfg)
+    stream_mode = snapshot.get("stream_mode") or "segmented"
+    supports_stream, supports_binary_stream = _stream_support(snapshot, cfg, stream_mode)
     supports_clone = bool(snapshot.get("voice_clone_supported") or snapshot.get("voice_clone_enabled"))
+    modes = snapshot.get("modes") or (["preset_voice", "voice_clone"] if supports_clone else ["preset_voice"])
     return {
         "id": model_id,
         "name": snapshot.get("name") or model_id,
@@ -59,25 +71,28 @@ def model_capabilities(snapshot: dict, cfg) -> dict:
         "loaded": bool(snapshot.get("loaded", False)),
         "healthy": bool(snapshot.get("healthy", True)),
         "current": bool(snapshot.get("current", False)),
-        "default_voice": snapshot.get("default_voice") or getattr(cfg, "default_voice", ""),
+        "default_voice": snapshot.get("default_voice", getattr(cfg, "default_voice", "")),
         "sample_rate": snapshot.get("sample_rate") or getattr(cfg, "sample_rate", 24000),
         "channels": snapshot.get("channels") or 1,
         "formats": formats,
-        "supports_stream": bool(snapshot.get("streaming", getattr(cfg, "stream_enabled", False))),
-        "supports_binary_stream": bool(getattr(cfg, "stream_binary_enabled", False)),
+        "supports_stream": supports_stream,
+        "supports_binary_stream": supports_binary_stream,
         "supports_batch": bool(getattr(cfg, "batch_enabled", False)),
         "supports_speed": bool(snapshot.get("speed_supported", False)),
         "supports_pitch": False,
         "supports_clone": supports_clone,
         "supports_saved_voice_profiles": bool(snapshot.get("supports_saved_voice_profiles", False)),
-        "stream_mode": snapshot.get("stream_mode") or "segmented",
+        "stream_mode": stream_mode,
         "parameter_schema": snapshot.get("parameter_schema") or [],
         "provider_policy": snapshot.get("provider_policy") or {},
         "supports_emotion": False,
         "supports_style_prompt": False,
+        "reference_max_seconds": snapshot.get("reference_max_seconds"),
+        "requires_prompt_audio": bool(snapshot.get("requires_prompt_audio")),
+        "requires_prompt_text": bool(snapshot.get("requires_prompt_text")),
         "supports_ssml": False,
         "text_rules_enabled": bool(snapshot.get("text_rules_enabled", False)),
-        "modes": snapshot.get("modes") or (["preset_voice", "voice_clone"] if supports_clone else ["preset_voice"]),
+        "modes": modes,
     }
 
 
@@ -136,7 +151,7 @@ def attach_model_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
             "model": target_model,
             "voices": voices,
             "count": len(voices),
-            "default_voice": snapshot.get("default_voice") or cfg.default_voice,
+            "default_voice": snapshot.get("default_voice", ""),
             "capabilities": model_capabilities(snapshot, cfg),
         }
         if detail:
@@ -165,7 +180,7 @@ def attach_model_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
             "formats": formats,
             "defaults": {
                 "model": state.model_manager.current_model_id,
-                "voice": cfg.default_voice,
+                "voice": state.model_manager.default_voice_for(state.model_manager.current_model_id),
                 "speed": cfg.default_speed,
                 "response_format": "wav",
             },

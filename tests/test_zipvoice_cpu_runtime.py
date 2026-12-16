@@ -967,5 +967,5 @@ def test_zipvoice_ui_explains_reference_text_is_not_target_text():
     """界面必须明确区分参考文本和合成正文，降低误操作风险。"""
     html = (Path(__file__).resolve().parents[1] / "src" / "kokoro_tts" / "templates" / "index.html").read_text(encoding="utf-8")
     assert "录音里念的文字（必填）" in html
-    assert "要生成的内容请写在上方" in html
+    assert "只填录音原文，合成正文请单独填写" in html
     assert html.index('id="prompt-text"') < html.index('id="zipvoice-details"')

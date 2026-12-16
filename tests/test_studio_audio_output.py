@@ -421,3 +421,35 @@ def test_module_is_pure_esm_and_app_is_only_the_composition_root() -> None:
 def test_copy_debt_reflects_the_p1_2b_ratchet() -> None:
     registered = json.loads(DEBT.read_text(encoding="utf-8"))
     assert registered == []
+
+
+def test_live_stream_owns_playback_but_only_complete_audio_owns_download():
+    result = _node(
+        f"""
+        import {{ createAudioOutputController }} from {json.dumps(MODULE.as_uri())};
+        {NODE_FIXTURE}
+        const h = harness(), preview = new FakeAudio();
+        let streaming = false;
+        h.dependencies.callbacks.onMediaPlay = () => !streaming;
+        const output = createAudioOutputController({{ ...h.dependencies, previews: [preview] }});
+        output.setBlob({{name: 'complete'}}, {{autoplay: true}});
+        await preview.play();
+        const before = [h.audio.paused, preview.paused];
+        streaming = true;
+        output.beginResult();
+        await h.audio.play();
+        await preview.play();
+        const during = [h.audio.paused, preview.paused, output.playing, output.previousResult];
+        output.download();
+        streaming = false;
+        await h.audio.play();
+        const recovered = output.playing;
+        output.setBlob({{name: 'new'}});
+        console.log(JSON.stringify({{before, during, recovered, saved: h.downloads[0].url,
+          after: [output.previousResult, output.downloadableBlob.name]}}));
+        """
+    )
+    assert result == {
+        "before": [True, False], "during": [True, True, False, True],
+        "recovered": True, "saved": "blob:2:complete", "after": [False, "new"],
+    }

@@ -29,6 +29,17 @@ AngeVoice integrates upstream models, runtime source and dependencies. Matching 
 - Vendored component: upstream Python inference source under `vendor/ZipVoice/` with its upstream `LICENSE` preserved
 - Runtime assets: ZipVoice model assets are downloaded into the operator's persistent model directory when selected or first used
 
+## Optional speech models and runtime
+
+The following components are installed separately. AngeVoice does not bundle their shared libraries, GGUF weights or sample recordings.
+
+| Component | License | Source |
+| --- | --- | --- |
+| audio.cpp (Copyright 2026 ShugoAI LLC) | Apache-2.0 | [Runtime license](https://github.com/0xShug0/audio.cpp/blob/12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36/LICENSE) |
+| Fun-CosyVoice3-0.5B-2512 | Apache-2.0 | [Original model](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512) · [CosyVoice3 GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/blob/e6b3a235765c7ded60d53f3bd40429cec9157c31/README.md) |
+
+GGUF conversions retain the original model license. If you redistribute these components, include the applicable license texts and notices, identify modifications where required, and check the terms of any additional libraries. Use reference recordings only with permission.
+
 ## Other third-party runtime assets
 
 ### Vocos mel-24khz vocoder

@@ -89,6 +89,115 @@ def test_voice_profile_metadata_and_integrity_verification(tmp_path):
     assert "reference_audio_sha256 mismatch" in result["profiles"][0]["issues"]
 
 
+def test_cpu_profile_rejects_unavailable_cuda_provider(monkeypatch):
+    from kokoro_tts.engines.registry import EngineRegistry
+
+    monkeypatch.setenv("COSYVOICE3_EXECUTION_PROVIDER", "cuda")
+    registry = EngineRegistry(enable_cosyvoice3=True, profile="cpu")
+    assert registry.native_asset_status("cosyvoice3")["reason"] == "cpu_only_profile"
+
+
+def test_legacy_native_cuda_proceeds_to_asset_checks(monkeypatch, tmp_path):
+    from kokoro_tts.engines.registry import EngineRegistry
+
+    monkeypatch.setenv("ANGEVOICE_NATIVE_ROOT", str(tmp_path))
+    monkeypatch.setenv("ANGEVOICE_NATIVE_PROVIDER", "cuda")
+    registry = EngineRegistry(enable_cosyvoice3=True, profile="legacy-gpu")
+    assert registry.native_asset_status("cosyvoice3")["reason"] == "missing_library"
+
+
+def test_optional_native_asset_status_explains_weight_problems(monkeypatch, tmp_path):
+    from kokoro_tts.engines import cosyvoice3_assets
+
+    monkeypatch.setenv("ANGEVOICE_ADMIN_PASSWORD", "Fixture-Pass-2026")
+    monkeypatch.setenv("COSYVOICE3_EXECUTION_PROVIDER", "cpu")
+    monkeypatch.delenv("COSYVOICE3_LIBRARY_PATH", raising=False)
+    library = tmp_path / "libaudiocpp.so"
+    library.touch()
+    weights = tmp_path / "cosy-q8.gguf"
+    weights.write_bytes(b"x")
+    monkeypatch.setenv("AUDIOCPP_LIBRARY_PATH", str(library))
+    monkeypatch.setenv("COSYVOICE3_WEIGHTS_PATH", str(weights))
+    monkeypatch.setattr(cosyvoice3_assets, "WEIGHTS_BYTES", 2)
+    cfg = TTSConfig(
+        admin_enabled=True, enabled_models=["kokoro", "ming3", "cosyvoice3"],
+        default_model="kokoro", deployment_profile="legacy-gpu", model_idle_timeout_seconds=0,
+        admin_credentials_file=tmp_path / "credentials" / "admin-credentials.json",
+        runtime_config_file=tmp_path / "config" / "runtime-config.json",
+    )
+    app = create_app(config=cfg, engine=fake_engine())
+    headers = basic("admin", "Fixture-Pass-2026")
+    with TestClient(app) as client:
+        data = client.get("/admin/api/assets", headers=headers).json()
+        assert data["models"]["cosyvoice3"]["reason"] == "wrong_weight_size"
+        assert data["models"]["cosyvoice3"]["repair_supported"] is False
+        assert "cosyvoice3" in data["enabled_required"]
+
+        models = {model["id"]: model for model in client.get("/v1/models").json()["models"]}
+        assert "ming3" not in models and "ming3" not in data["models"]
+        assert "ming3" not in data["enabled_required"]
+        assert not models["cosyvoice3"]["available"]
+        assert models["cosyvoice3"]["availability_reason"] == "wrong_weight_size"
+        assert "weights_env" not in models["cosyvoice3"]
+        assert client.get("/admin/api/status").status_code == 401
+
+        def guides():
+            return client.get("/admin/api/status", headers=headers).json()["asset_setup"]
+
+        setup = guides()
+        assert "ming3" not in setup
+        assert setup["cosyvoice3"]["provider_env"] == "COSYVOICE3_EXECUTION_PROVIDER"
+        assert setup["cosyvoice3"]["weights_env"] == "COSYVOICE3_WEIGHTS_PATH"
+        assert "prepare_command" not in setup["cosyvoice3"]
+        distribution = client.get("/admin/api/status", headers=headers).json()["asset_distribution"]["cosyvoice3"]
+        assert distribution["weight_sha256"] == "d13bd731ead92d6d514d5749d9b59ea1b3ae735569fa46978250caaf5c983133"
+        assert set(distribution["weight_sources"]) == {"huggingface", "modelscope"}
+        assert all(url.endswith("/CosyVoice3-GGUF/cosyvoice3-q8_0.gguf")
+                   for url in distribution["weight_sources"].values())
+
+        weights.unlink()
+        weights.mkdir()
+        assert "prepare_command" not in guides()["cosyvoice3"]
+        weights.rmdir()
+        assert guides()["cosyvoice3"]["prepare_command"] == "angevoice prepare-weights cosyvoice3"
+        cfg.model_source = "offline"
+        offline = guides()["cosyvoice3"]
+        assert offline["offline"] is True
+        assert "prepare_command" not in offline
+
+        state = app.state.angevoice
+        unload = MagicMock()
+        clear = MagicMock()
+        monkeypatch.setattr(state.model_manager, "unload_model", unload)
+        monkeypatch.setattr(state, "cache_clear", clear)
+        response = client.post("/admin/api/assets/cosyvoice3/repair", headers=headers, json={"force_unload": True})
+        assert response.status_code == 400
+        unload.assert_not_called()
+        clear.assert_not_called()
+
+        weights.write_bytes(b"q8")
+        assert "cosyvoice3" not in guides()
+        assert client.get("/admin/api/status", headers=headers).json()["asset_distribution"]["cosyvoice3"] == distribution
+        updated = client.get("/admin/api/assets", headers=headers).json()
+        assert updated["models"]["cosyvoice3"]["ready"]
+
+
+def test_legacy_model_setting_cannot_enable_an_internal_engine(monkeypatch):
+    monkeypatch.setenv("MING3_EXECUTION_PROVIDER", "cuda")
+    cfg = TTSConfig(
+        enabled_models=["MING3", "kokoro"], default_model="ming3",
+        startup_preload_model="ming3", model_idle_timeout_seconds=0,
+    )
+    app = create_app(config=cfg, engine=fake_engine())
+    with TestClient(app) as client:
+        assert cfg.enabled_models == ["kokoro"]
+        assert cfg.default_model == cfg.startup_preload_model == "kokoro"
+        assert "ming3" not in client.get("/v1/models").text.lower()
+        for path, field in (("/v1/audio/speech", "input"), ("/api/tts", "text")):
+            response = client.post(path, json={"model": "ming3", field: "你好。"})
+            assert response.status_code in {400, 404}
+
+
 def test_admin_can_persist_new_credentials_and_download_redacted_diagnostics(monkeypatch, tmp_path):
     monkeypatch.setenv("ANGEVOICE_ADMIN_PASSWORD", "Bootstrap-Pass-2026")
     cfg = TTSConfig(
@@ -118,14 +227,27 @@ def test_admin_can_persist_new_credentials_and_download_redacted_diagnostics(mon
             status = client.get("/admin/api/security", headers=basic("operator", "New-Strong-Pass-2026"))
             assert status.status_code == 200
             assert status.json()["admin_auth_source"] == "persisted_hash"
+            voice_profiles = app.state.angevoice.voice_profiles
+            monkeypatch.setattr(voice_profiles, "supported_engines", lambda: ["shared"])
+            monkeypatch.setattr(voice_profiles, "list", lambda engine: [{
+                "id": "sample", "name": "fictional voice profile",
+                "prompt_text": "private transcript fixture",
+                "audio_path": str(tmp_path / "reference.wav"),
+            }])
             bundle = client.get("/admin/api/diagnostics/bundle", headers=basic("operator", "New-Strong-Pass-2026"))
             assert bundle.status_code == 200
             with zipfile.ZipFile(BytesIO(bundle.content)) as archive:
                 names = set(archive.namelist())
                 all_bytes = b"".join(archive.read(name) for name in names)
+                assert json.loads(archive.read("runtime/models.json"))
+                assert json.loads(archive.read("profiles/voice-profiles.json")) == {"shared": {"count": 1}}
             assert "security/security-redacted.json" in names
             assert b"New-Strong-Pass-2026" not in all_bytes
             assert b"Bootstrap-Pass-2026" not in all_bytes
+            assert b"operator" not in all_bytes
+            assert b"fictional voice profile" not in all_bytes
+            assert b"private transcript fixture" not in all_bytes
+            assert str(tmp_path).encode() not in all_bytes
     finally:
         app.state.angevoice.model_manager.stop_idle_timer()
 
@@ -165,3 +287,85 @@ def test_fnos_package_uses_verified_compose_profile_template_for_v26601():
         wizard_text = (root / f"packaging/fnos/AngeVoice/wizard/{wizard_name}").read_text(encoding="utf-8")
         assert "wizard_ffmpeg_enabled" in wizard_text
     assert 'ANGEVOICE_FFMPEG_ENABLED: "${wizard_ffmpeg_enabled:-false}"' in compose
+
+
+def test_ming_omni_guidance_offers_weight_download_without_installing_runtime(monkeypatch, tmp_path):
+    from kokoro_tts.engines.ming_omni_assets import MingOmniSettings
+
+    monkeypatch.setenv("ANGEVOICE_ADMIN_PASSWORD", "Fixture-Pass-2026")
+    monkeypatch.setenv("MING_OMNI_PROVIDER", "cpu")
+    files = {"library": "MING_OMNI_LIBRARY", "weights": "MING_OMNI_WEIGHTS", "model_spec": "MING_OMNI_MODEL_SPEC"}
+    for name, variable in files.items():
+        monkeypatch.setenv(variable, str(tmp_path / name))
+    cfg = TTSConfig(
+        admin_enabled=True, enabled_models=["kokoro", "ming-omni"], default_model="kokoro",
+        admin_credentials_file=tmp_path / "credentials.json", runtime_config_file=tmp_path / "config.json",
+        model_idle_timeout_seconds=0,
+    )
+    headers = basic("admin", "Fixture-Pass-2026")
+    with TestClient(create_app(config=cfg, engine=fake_engine())) as client:
+        for name, variable in files.items():
+            (tmp_path / name).touch()
+            models = client.get("/v1/models").json()["models"]
+            model = next(m for m in models if m["id"] == "ming-omni")
+            assert model["availability_reason"] == "missing_" + name
+            assert not model["available"] and variable not in str(model)
+            guide = client.get("/admin/api/status", headers=headers).json()["asset_setup"]["ming-omni"]
+            assert variable in guide.values()
+            if name != "weights":
+                assert "prepare_command" not in guide
+            else:
+                (tmp_path / name).unlink()
+                model_guides = lambda: client.get("/admin/api/status", headers=headers).json()["asset_setup"]["ming-omni"]
+                assert model_guides()["prepare_command"] == "angevoice prepare-weights ming-omni"
+                cfg.model_source = "offline"
+                assert model_guides()["offline"] and "prepare_command" not in model_guides()
+                cfg.model_source = "auto"
+            distribution = client.get("/admin/api/status", headers=headers).json()["asset_distribution"]["ming-omni"]
+            assert distribution["weights_manual_only"] is True
+            assert distribution["weight_format"] == "orig"
+            assert distribution["weight_sources"]["modelscope"].endswith("/resolve/master/Ming-Omni-TTS-0.5B-orig.gguf")
+            assert distribution["weight_sha256"] == "2c601a019e77b291c97760563e50f7b96e7eb2b7071e889fff6353c95c90144d"
+            assert distribution["weight_sources"]["huggingface"].endswith(
+                "/resolve/be586c09a7d2612a1242f53304ffd649a3a48014/Ming-Omni-TTS-0.5B-orig.gguf"
+            )
+            if name == "weights":
+                # Status proves metadata readiness; no model is loaded by this test.
+                with (tmp_path / name).open("wb") as fixture:
+                    fixture.truncate(MingOmniSettings.weights_checkpoint.size)
+            else:
+                (tmp_path / name).write_bytes(b"x")
+        assert "ming-omni" not in client.get("/admin/api/status", headers=headers).json()["asset_setup"]
+
+
+def test_admin_storage_failure_does_not_enable_bootstrap(tmp_path, monkeypatch):
+    monkeypatch.setenv("KOKORO_ADMIN_USERNAME", "operator")
+    monkeypatch.setenv("KOKORO_ADMIN_PASSWORD", "QA-Bootstrap-123")
+    cfg = TTSConfig(
+        admin_enabled=True, model_dir=tmp_path / "models",
+        admin_credentials_file=tmp_path / "admin-credentials.json",
+        model_idle_timeout_seconds=0, update_check_enabled=False,
+    )
+    headers = basic("operator", "QA-Bootstrap-123")
+    app = create_app(cfg, engine=fake_engine())
+    with TestClient(app) as client:
+        assert client.get("/admin/api/security", headers=headers).status_code == 200
+        store = AdminCredentialStore(cfg)
+        store.set_credentials("saved-operator", "QA-Persisted-123")
+        backup = store.path.read_bytes()
+        store.path.write_text("{unreadable-json", encoding="utf-8")
+        response = client.get("/admin/api/security", headers=headers)
+        assert response.status_code == 503 and "存储不可用" in response.json()["detail"]
+        store.path.write_bytes(backup)
+        read_text = Path.read_text
+        def denied(path, *args, **kwargs):
+            if path == store.path:
+                raise PermissionError("fixture")
+            return read_text(path, *args, **kwargs)
+        with monkeypatch.context() as local:
+            local.setattr(Path, "read_text", denied)
+            assert client.get("/admin/api/security", headers=headers).status_code == 503
+        assert client.get("/admin/api/security", headers=headers).status_code == 401
+        recovered = client.get("/admin/api/security", headers=basic("saved-operator", "QA-Persisted-123"))
+        assert recovered.status_code == 200
+        assert recovered.json()["admin_auth_source"] == "persisted_hash"

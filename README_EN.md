@@ -1,6 +1,6 @@
 # AngeVoice
 
-> Self-hosted Chinese TTS for NAS, home servers and application integration. AngeVoice integrates Kokoro v1.1 Chinese, MOSS-TTS-Nano and ZipVoice with HTTP APIs, WebSocket streaming, Studio and reference voice management.
+> Self-hosted Chinese TTS for NAS, home servers and application integration. AngeVoice integrates Kokoro v1.1 Chinese, MOSS-TTS-Nano, ZipVoice, CosyVoice 3 and Ming-Omni with HTTP APIs, WebSocket streaming, Studio and reference voice management.
 
 English | [中文](README.md) | [Documentation index](docs/README.md)
 
@@ -10,7 +10,7 @@ English | [中文](README.md) | [Documentation index](docs/README.md)
 
 **Get started** · [Install with Docker](#install-and-start) · [Install on fnOS](docs/FNOS_FPK.md) · [Connect Xiaozhi](xiaozhi/QUICKSTART.md) · [Call the API](#api-quick-start)
 
-See the [2.7.2 release notes](docs/RELEASE_NOTES_2.7.2.md) for upgrade requirements and behavior changes. The [dependency security baseline](docs/DEPENDENCY_SECURITY.md) records legacy GPU warnings and hardware validation limits.
+See the [2.7.3 release notes](docs/RELEASE_NOTES_2.7.3.md) for upgrade requirements and behavior changes. The [dependency security baseline](docs/DEPENDENCY_SECURITY.md) records legacy GPU warnings and hardware validation limits.
 
 ## Install and start
 
@@ -20,7 +20,7 @@ Run the installer on your NAS or server with Docker and Docker Compose V2. The i
 bash <(curl -fsSL https://raw.githubusercontent.com/AngeVox/AngeVoice/main/scripts/install.sh)
 ```
 
-For an existing source checkout:
+To install from source, use the following commands. If you already have a checkout, run only the last line from its root:
 
 ```bash
 git clone https://github.com/AngeVox/AngeVoice.git
@@ -28,22 +28,24 @@ cd AngeVoice
 bash scripts/install.sh
 ```
 
-The installer provides the `AngeVoice` menu and `scripts/install.sh --status/--restart/--stop/--uninstall`. Remote installs default to `/opt/angevoice`; source installs work in place. Uninstalling containers preserves persistent data.
+The installer provides the `AngeVoice` menu and `scripts/install.sh --status/--restart/--stop/--uninstall`. Updates with a running instance need Python 3 and flock. Remote installs default to `/opt/angevoice`; source installs work in place. Uninstalling containers preserves persistent data.
 
 Checking status, stopping or restarting leaves your files intact. Upgrades preserve your settings and data. If a mode change fails, the installer attempts to bring the previous containers back. [Update and recovery details](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
 
 | Mode | Compose directory | Default port | Use |
 | --- | --- | --- | --- |
-| CPU | `docker/cpu` | `8100` | No NVIDIA GPU |
-| GPU | `docker/gpu` | `8101` | Start here if you have an NVIDIA GPU |
-| Legacy GPU | `docker/legacy-gpu` | `8102` | Use when standard GPU mode fails |
+| CPU | `docker/cpu` | `8100` | ARM64 or x86-64 without an NVIDIA GPU |
+| GPU | `docker/gpu` | `8101` | x86-64 with an NVIDIA GPU |
+| Legacy GPU | `docker/legacy-gpu` | `8102` | x86-64 when standard GPU mode fails. All five models request CUDA by default. MOSS and ZipVoice can fall back to CPU. |
+
+On ARM64, select `cpu` even if the installer detects NVIDIA hardware. Example for CPU mode:
 
 ```bash
-cd docker/gpu
+cd docker/cpu
 docker compose up -d
 ```
 
-Templates use `maxblack777/angevoice-*:v2.7.2`. Try the standard GPU profile first on NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
+Templates use `maxblack777/angevoice-*:v2.7.3`. The release ZIP also pins the image digest. The installer will not build a developer image if download fails. Try the standard GPU profile first on x86-64 NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
 
 ## First access and security
 
@@ -64,18 +66,32 @@ Preserve **models, prompts, outputs, credentials, config and logs** during upgra
 | `kokoro` | Preset Chinese voices, default for interaction | Kokoro `.pt` voices; no reference recording clone |
 | `moss` | Preset voices and reference-audio cloning | Clear single-speaker recording; mixed-language quality remains limited |
 | `zipvoice` | Reference cloning and long text | Recording plus its transcript, or a saved Voice Profile |
+| `cosyvoice3` (weights on demand) | Clone a voice with sentence-by-sentence playback | Recording plus its transcript, or a saved Voice Profile |
+| `ming-omni` (weights on demand) | Read aloud, clone a voice, create music or sound effects, or add background audio | [Runtime included in release images; weights are downloaded as needed](docs/MODEL_RUNTIME.md#使用-ming-omni). For cloning, supply up to 8 seconds of speech and its transcript. |
 
-Kokoro/MOSS default to `ANGEVOICE_MODEL_SOURCE=auto`: probe Hugging Face and ModelScope reachability first, then use country detection when reachability does not determine a preferred provider. Setting `huggingface` or `modelscope` selects a preferred source; configured fallback repositories may still be tried if it fails.
+Docker and fnOS enable all five models by default, starting with Kokoro. Release images include the two native runtimes and the Ming model specification. Download weights only for the models you use. Both GPU profiles request CUDA for all five models. MOSS and ZipVoice can fall back to CPU. Hardware and driver support varies. Check the actual device in Admin after generating audio. [Model setup](docs/MODEL_RUNTIME.md)
 
-ZipVoice uses a separate Hugging Face asset manifest and download switch, independent of this automatic selection. For offline preparation, set both `ANGEVOICE_MODEL_SOURCE=offline` and `ZIPVOICE_DOWNLOAD_ENABLED=false`, and preinstall complete, verifiable assets. These switches do not provide process-wide network isolation. See [troubleshooting](docs/TROUBLESHOOTING.md) for paths and source diagnostics.
+To cap container memory, set `ANGEVOICE_MEMORY_LIMIT` in your Compose `.env` file (for example `8g`) and recreate the container. On fnOS, enter the limit in GiB in the setup wizard. The default `0` leaves memory uncapped. Allow room for peak usage when loading models.
 
-In Studio, you can record or upload reference audio, save a voice for later, and listen as audio is generated. Browser recording requires HTTPS or localhost. The API supports OpenAI-style synthesis, batch downloads, and request status. [Choose a model and use saved voices](docs/MODEL_RUNTIME.md)
+**On CPU-only machines, turn off live playback for CosyVoice 3 and Ming-Omni.** Generate the whole clip before playing or downloading it. Use Kokoro for interactive speech. [Measured synthesis speed](docs/NATIVE_TTS_BENCHMARK.md)
 
-Docker and fnOS load the model when you first generate speech. After you click Stop, the model stays loaded for the next request. Use one server worker on a GPU host or NAS to avoid loading a separate copy of the model for each worker. [Docker settings](docs/DEPLOYMENT_PROFILES.md)
+CosyVoice 3 and Ming-Omni read and verify the entire weight file on each model load, even with GPU acceleration. For faster cold starts, store weights on a local SSD and mount the directory into the container. For frequent use, enable startup preload and increase the idle timeout to keep the model in memory longer.
+
+The fnOS wizard prefers ModelScope by default. In a standard Docker installation, Kokoro and MOSS default to `ANGEVOICE_MODEL_SOURCE=auto`: probe Hugging Face and ModelScope reachability first, then use country detection when reachability does not determine a preferred provider. Setting `huggingface` or `modelscope` selects a preferred source; configured fallback repositories may still be tried if it fails. CosyVoice 3 and Ming-Omni also support both sources. See [weight downloads](docs/MODEL_RUNTIME.md#按需下载权重).
+
+ZipVoice downloads separately from Hugging Face. Before going offline, prepare the models you need and set both `ANGEVOICE_MODEL_SOURCE=offline` and `ZIPVOICE_DOWNLOAD_ENABLED=false`. These switches do not block all network access. Copy the **entire** `models/zipvoice/` folder from your verified installation, including its original `assets_status.json`. Use the same version and provider. If you see `zipvoice_assets_offline`, restore the folder from a trusted backup or download and verify it again on a trusted online installation. Check that `HF_HUB_OFFLINE=1` is not blocking the repair. Never create a record by hand or accept one from an untrusted source. [Offline migration](docs/TROUBLESHOOTING.md#zipvoice-离线迁移)
+
+To reuse a voice in MOSS, ZipVoice, CosyVoice 3 and Ming-Omni, upload or record a 3–7 second WAV of one speaker, enter the transcript and choose **Save to shared library**. Get permission first: other users of this service can access the recording and transcript. Browser recording requires HTTPS or localhost. [Use saved voices](docs/MODEL_RUNTIME.md#保存和复用音色)
+
+Docker and fnOS load the model when you first generate speech. The next request may reload an isolated model after you click Stop. Use one server worker on a GPU host or NAS to avoid loading a separate copy of the model for each worker. [Docker settings](docs/DEPLOYMENT_PROFILES.md)
 
 ![Selecting Kokoro and a preset voice in Studio](docs/assets/studio-model-switch.png)
 
 ![Uploading a reference recording and entering its transcript for ZipVoice](docs/assets/studio-voice-clone.png)
+
+**Sharing a NAS with other services?** In **Admin → Settings → Resource Limits**, lower the CPU target, save, then restart the service after active jobs finish. Docker and fnOS default to 80%. The target controls inference threads, not total CPU time. Setting 0 only removes the app’s own limit.
+
+The installer can set a hard cap if the host has Python 3 and Docker supports CPU quotas. With manual Compose or fnOS, set the hard cap in CPU cores. For example, enter `3.2` for 80% of four logical CPUs. The fnOS wizard defaults to `0` (no additional cap). For manual Compose, if `cpus: "3.2"` already represents 80% of four logical CPUs, set `ANGEVOICE_CPU_BASE_CORES: "4"` in that service’s environment to avoid applying the percentage twice. Changing a hard cap requires recreating the container, not just restarting it.
 
 ## API quick start
 
@@ -91,7 +107,7 @@ curl --fail --silent --show-error "$BASE_URL/v1/audio/speech" \
 JSON
 ```
 
-`/health` reports model state. Both `ok` and `idle` can serve requests, and `idle` includes lazy startup and idle unloading. Images tagged `v2.7.2` check HTTP process liveness through `/livez` every 30 seconds, with a 300-second startup grace period. Images tagged `v2.7.1` use `/health`.
+`/health` reports model state. Both `ok` and `idle` can serve requests, and `idle` includes lazy startup and idle unloading. Since `v2.7.2`, images check HTTP process liveness through `/livez` every 30 seconds, with a 300-second startup grace period. Images tagged `v2.7.1` use `/health`.
 
 | Endpoint | Use |
 | --- | --- |
@@ -101,7 +117,7 @@ JSON
 | `/ws/v1/tts` | Initial JSON uses `text`; JSON/base64 or binary audio |
 | `/v1/voice-profiles` | Generic saved voice management |
 
-Temporary ZipVoice cloning requires `prompt_text` matching the recording. MP3, OGG Opus and M4A require enabled FFmpeg conversion; WebSockets use PCM/WAV chunks. See [API reference](docs/API_REFERENCE.md) and [reader integration](docs/ANGE_READER_BACKEND_ADAPTER.md).
+Temporary cloning with ZipVoice, CosyVoice 3 or Ming-Omni requires `prompt_text` matching the recording. MP3, OGG Opus and M4A require enabled FFmpeg conversion; WebSockets use PCM/WAV chunks. See [API reference](docs/API_REFERENCE.md) and [reader integration](docs/ANGE_READER_BACKEND_ADAPTER.md).
 
 To correct a Mandarin reading in Kokoro or ZipVoice, replace the character with a lowercase pinyin syllable and its tone number, such as `<chang2>` for cháng or `<zhang3>` for zhǎng. Put each syllable in its own pair of angle brackets. [Examples](docs/MODEL_RUNTIME.md#手动指定读音)
 

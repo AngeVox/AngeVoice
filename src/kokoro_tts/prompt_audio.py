@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 from pathlib import Path
+from typing import BinaryIO
 
 from fastapi import HTTPException
 
@@ -166,11 +167,11 @@ def save_prompt_audio_bytes(
     return str(target), f"sha256:{digest}"
 
 
-def validate_reference_audio_duration(path: str | Path, *, max_seconds: float) -> float:
+def validate_reference_audio_duration(source: str | Path | BinaryIO, *, max_seconds: float) -> float:
     """Validate a reference recording without silently cropping user audio."""
     try:
         import soundfile as sf
-        info = sf.info(str(path))
+        info = sf.info(source)
         duration = float(info.frames / info.samplerate) if info.samplerate else 0.0
     except Exception as exc:
         raise HTTPException(status_code=400, detail="无法读取参考音频，请上传有效音频文件") from exc
@@ -179,6 +180,22 @@ def validate_reference_audio_duration(path: str | Path, *, max_seconds: float) -
             status_code=400,
             detail=f"参考录音最长支持 {float(max_seconds):g} 秒，当前 {duration:.2f} 秒。请裁剪后重试。",
         )
+    return duration
+
+
+def validate_clone_reference(source: str | Path | BinaryIO, *, max_seconds: float) -> float:
+    """Inspect an accepted recording before decoding it into a PCM buffer."""
+    import soundfile as sf
+
+    try:
+        info = sf.info(source)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="无法读取参考录音") from exc
+    if not 8000 <= info.samplerate <= 192000 or not 1 <= info.channels <= 2 or info.frames <= 0:
+        raise HTTPException(status_code=400, detail="参考录音需为有效的单声道或双声道音频，采样率 8–192 kHz")
+    duration = info.frames / info.samplerate
+    if duration > max_seconds:
+        raise HTTPException(status_code=400, detail=f"参考录音最长支持 {max_seconds:g} 秒")
     return duration
 
 

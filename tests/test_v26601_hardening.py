@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
-import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from scripts.validate_fnos_package_images import extract_image_references
+
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,7 @@ from kokoro_tts.config import TTSConfig
 from kokoro_tts.engines.parameters import EngineParameter, EngineParameterSchema
 from kokoro_tts.moss.process_worker import MossProcessClient
 from kokoro_tts.workers import EngineProcessClient, EngineWorkerSpec
+from kokoro_tts.workers.ownership import CommandScope, command_scope
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,15 +59,56 @@ def test_generic_worker_distinguishes_idle_from_unexpected_loaded_exit():
     assert "退出码：9" in client.last_exit_reason
 
 
+class _ProbeWorker:
+    def __init__(self, config, provider):
+        self.calls = 0
+
+    def load(self):
+        pass
+
+    def unload(self):
+        pass
+
+    def metadata(self):
+        return {"loaded": True, "calls": self.calls}
+
+    def synthesize(self):
+        self.calls += 1
+        return self.calls
+
+    def synthesize_stream(self):
+        yield {"type": "audio", "index": 0}
+        yield {"type": "done"}
+
+
+@pytest.mark.integration
 def test_moss_worker_uses_single_flight_lock_and_fresh_queue_generation():
-    client = MossProcessClient(config=TTSConfig(), provider="cpu", engine_id="moss")
-    assert isinstance(client._request_lock, type(threading.RLock()))
-    assert client._command_queue is None and client._result_queue is None
-    source = (ROOT / "src/kokoro_tts/workers/process_worker.py").read_text(encoding="utf-8")
-    assert "with self._request_lock:" in source
-    assert "self._command_queue = self._ctx.Queue()" in source
-    assert "self._result_queue = self._ctx.Queue()" in source
-    assert "finally:" in source and 'result_queue.put((request_id, "result", {"ok": True}))' in source
+    with pytest.warns(DeprecationWarning):
+        client = MossProcessClient(config=TTSConfig(), spec=EngineWorkerSpec("moss", _ProbeWorker, "cpu"))
+
+    def expired_waiter():
+        with command_scope(CommandScope(time.monotonic() + 0.1, lambda: False)):
+            client.request("synthesize", timeout=5)
+
+    try:
+        assert client._command_queue is None and client._result_queue is None
+        with command_scope(CommandScope(time.monotonic() + 30, lambda: False)):
+            assert client.load(timeout=15)["calls"] == 0
+            first = client._command_queue, client._result_queue, client._cancel_flag
+            owner = client.stream({}, timeout=5)
+            assert next(owner)["type"] == "audio"
+            with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(TimeoutError, match="已过期"):
+                pool.submit(expired_waiter).result(timeout=3)
+            assert list(owner) == [{"type": "done"}]
+            assert client.request("synthesize", timeout=5) == 1
+            client.close()
+            assert not client.alive and not client.last_exit_reason
+            assert client.load(timeout=15)["calls"] == 0
+            second = client._command_queue, client._result_queue, client._cancel_flag
+            assert all(a is not b for a, b in zip(first, second, strict=True))
+            assert client.request("synthesize", timeout=5) == 1
+    finally:
+        client.close()
 
 
 def test_runtime_config_preserves_valid_fields_and_sanitizes_corrupt_field(tmp_path):
@@ -99,7 +144,7 @@ def test_fnos_keeps_verified_profiles_and_versioned_image_contract():
     assert compose.count("profiles:") == 3
     for name in ("cpu", "gpu", "legacy-gpu"):
         assert f'profiles: ["{name}"]' in compose
-        assert f"angevoice-{name}:v{__version__}" in compose
+        assert f"maxblack777/angevoice-{name}:v{__version__}" in extract_image_references(compose)
     assert "COMPOSE_PROFILES" in wizard
     assert "wizard_run_mode" not in wizard
 
@@ -172,7 +217,7 @@ def test_zipvoice_native_runtime_can_be_imported_before_engine_registry():
     module = importlib.import_module("kokoro_tts.zipvoice.engine")
     registry = importlib.import_module("kokoro_tts.engines.registry")
     assert module.ZipVoiceEngine.__name__ == "ZipVoiceEngine"
-    assert registry.EngineRegistry.public_model_ids == ("kokoro", "moss", "zipvoice")
+    assert registry.EngineRegistry.public_model_ids == ("kokoro", "moss", "zipvoice", "cosyvoice3")
 
 
 def test_zipvoice_legacy_adapter_export_remains_lazy_and_compatible():

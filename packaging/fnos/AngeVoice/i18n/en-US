@@ -1,17 +1,26 @@
 [app]
-desc="Generate speech and clone voices on your NAS with Kokoro, MOSS-TTS-Nano, or ZipVoice. Includes a web studio and an OpenAI-compatible API."
-changelog="v2.7.2: Improves reverse proxy access, upgrades, and synthesis. Adds inline pinyin and English and Simplified Chinese setup."
+desc="Generate speech and clone voices on your NAS with Kokoro, MOSS-TTS-Nano, ZipVoice, CosyVoice 3 and Ming-Omni. Includes a web studio and an OpenAI-compatible API."
+changelog="v2.7.3: Five models enabled by default, including the new CosyVoice 3 and Ming-Omni. Shared voice profiles and dual-source weight downloads."
 
 [setup]
+cpuQuota="Container CPU ceiling in cores (0: off; 3.2 for 80% of 4 logical CPUs)"
+memoryLimit="Container memory limit in GiB (0 disables the limit). A low limit can prevent models from loading."
+memoryLimitFormat="Enter 0 or a whole number of GiB. Leave memory for the system and other apps."
+cpuQuotaFormat="Use 0 or at least 0.01 cores, up to two decimals. Do not exceed the logical CPU count."
 port="Service port"
 portRequired="Enter a port number"
-portFormat="Enter a port number with 2 to 5 digits"
+portFormat="Enter a port from 1024 to 65535"
 mode="Run mode"
 cpu="CPU (for ARM64 or systems without an NVIDIA GPU)"
 gpu="NVIDIA GPU (recommended if available)"
 legacyGpu="Legacy NVIDIA GPU (if standard mode cannot run)"
 modeRequired="Choose a run mode"
 modelSource="Model download source"
+nativeModels="Enabled models (download weights as needed)"
+nativeBase="Core only: Kokoro, MOSS and ZipVoice"
+nativeCosyVoice="Core plus CosyVoice 3"
+nativeMing="Core plus Ming-Omni"
+nativeBoth="All five: core plus CosyVoice 3 and Ming-Omni (default)"
 modelscope="ModelScope (for networks in mainland China)"
 auto="Choose automatically"
 huggingface="Hugging Face (for networks outside mainland China)"
@@ -29,13 +38,13 @@ passwordLength="The password must have 8 to 128 characters"
 
 [install]
 title="Installation settings"
-description="Models download on first use. We recommend a 4-core CPU and 8 GB of memory. On a lower-spec NAS, start with Kokoro."
+description="Kokoro is selected by default. No models are preloaded. Follow the instructions in Admin to prepare CosyVoice 3 or Ming-Omni weights before use. We recommend a 4-core CPU and 8 GB of memory."
 adminTitle="Administrator sign-in"
 adminDescription="The default username is admin and the password is admin123. Change the password after signing in and before allowing public access."
 
 [config]
 title="AngeVoice settings"
-description="Change the service port, run mode, model source, and audio conversion. Saved runtime settings and sign-in credentials remain in effect."
+description="Change the service port, run mode, enabled models, download source and audio conversion. Saved runtime settings and sign-in credentials remain in effect."
 adminTitle="Initial sign-in credentials"
 adminDescription="These values are used for initial setup. If you already changed the password in Admin, continue using the saved credentials."
 

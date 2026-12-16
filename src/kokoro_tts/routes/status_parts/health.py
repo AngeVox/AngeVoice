@@ -8,7 +8,8 @@ from starlette.concurrency import run_in_threadpool
 
 from ...audio_formats import ffmpeg_effective_enabled
 from ...config_api_key import effective_api_key
-from ..admin_runtime import security_snapshot
+from ...admin_bootstrap import admin_password, admin_username
+from ...admin_credentials import AdminCredentialStore
 from . import StatusRouteContext
 
 
@@ -23,9 +24,13 @@ def public_catalog_allowed_for_config(cfg) -> bool:
 
 def bootstrap_base(cfg, current_model: dict | None = None) -> dict:
     current_model = current_model or {}
-    security = security_snapshot(cfg)
+    default_admin = (
+        bool(getattr(cfg, "admin_enabled", False))
+        and admin_username() == "admin" and admin_password() == "admin123"
+        and AdminCredentialStore(cfg).status()["state"] == "missing"
+    )
     return {
-        "defaultVoice": current_model.get("default_voice") or cfg.default_voice,
+        "defaultVoice": current_model.get("default_voice", ""),
         "defaultSpeed": cfg.default_speed,
         "maxTextLength": cfg.max_text_length,
         "sampleRate": current_model.get("sample_rate") or cfg.sample_rate,
@@ -36,9 +41,11 @@ def bootstrap_base(cfg, current_model: dict | None = None) -> dict:
         "ffmpegEnabled": ffmpeg_effective_enabled(cfg),
         "modelSwitchEnabled": getattr(cfg, "model_switch_enabled", True),
         "adminEnabled": bool(getattr(cfg, "admin_enabled", False)),
-        "apiKeyFile": str(getattr(cfg, "api_key_file", "") or ""),
-        "adminDefaultCredentialsActive": bool(security.get("admin_default_credentials_active")),
-        "adminSecurityWarning": str(security.get("admin_security_warning") or ""),
+        "adminDefaultCredentialsActive": default_admin,
+        "adminSecurityWarning": (
+            "当前仍在使用首次默认管理员凭据。请先修改密码，再开放外部访问。"
+            if default_admin else ""
+        ),
     }
 
 

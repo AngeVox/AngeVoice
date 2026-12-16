@@ -42,7 +42,7 @@ from .moss_runtime.audio import (
 from .moss_runtime.prompt import prompt_audio_cache_key
 # MOSS 现在统一使用通用 EngineProcessClient，与 Kokoro/ZipVoice 一致。
 from .workers import EngineProcessClient, EngineWorkerSpec
-from .workers.process_worker import EngineProcessTimeoutError
+from .workers.process_worker import EngineProcessTimeoutError, OfflineCommandCancelled
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,19 @@ def _create_moss_worker_engine(config: object, requested_provider: str | None) -
         engine_id="moss",
         process_isolation=False,
     )
+
+
+def _session_provider(runtime) -> str | None:
+    """Report the active ORT execution provider, not the requested options."""
+    try:
+        first = {session.get_providers()[0] for session in runtime.sessions.values()}
+    except (AttributeError, TypeError, IndexError, RuntimeError):
+        return None
+    if first == {"CUDAExecutionProvider"}:
+        return "cuda"
+    if first == {"CPUExecutionProvider"}:
+        return "cpu"
+    return None
 
 
 class MossNanoEngine(MossStreamingMixin):
@@ -83,7 +96,7 @@ class MossNanoEngine(MossStreamingMixin):
         self._cached_voices: list[str] = moss_voice_catalog(self.config.moss_default_voice)
         self._runtime = None
         self._loaded = False
-        self._actual_provider = self.execution_provider
+        self._actual_provider = None
         self._load_error = ""
         self._self_test = None
         self._last_output_quality = None
@@ -117,7 +130,7 @@ class MossNanoEngine(MossStreamingMixin):
 
     @property
     def is_loaded(self) -> bool:
-        return self._loaded
+        return self._loaded and bool(getattr(self._process_client, "is_loaded", True))
 
     @property
     def is_healthy(self) -> bool:
@@ -146,16 +159,9 @@ class MossNanoEngine(MossStreamingMixin):
         return self.config.moss_default_voice
 
     def get_voices(self) -> list[str]:
-        if self._process_isolated and self._process_client is not None and self._process_client.alive:
-            try:
-                # 修复说明：统一使用 "get_voices" 命令（与 _worker_main 中的处理分支对应）。
-                # 原代码误用 "voices" 命令，会导致 worker 返回
-                # “未知 moss worker 命令：voices” 错误。
-                voices = self._process_client.request("get_voices", {}, timeout=10.0)
-                self._cached_voices = [str(item) for item in voices] or [self.default_voice]
-            except Exception:
-                logger.debug("读取 MOSS 隔离进程音色列表失败", exc_info=True)
-            return list(self._cached_voices)
+        if self._process_isolated:
+            # A status/clone query must never queue behind inference on the worker lock.
+            return list(self._cached_voices or [self.default_voice])
         if self._runtime is None:
             return list(self._cached_voices or [self.default_voice])
         try:
@@ -173,7 +179,8 @@ class MossNanoEngine(MossStreamingMixin):
             "loaded": self.is_loaded,
             "device": self.device,
             "requested_provider": self.execution_provider,
-            "actual_provider": self._actual_provider,
+            "actual_provider": self._actual_provider if self.is_loaded else None,
+            "fallback": bool(self.is_loaded and self._actual_provider and self.execution_provider != self._actual_provider),
             "sample_rate": self.sample_rate,
             "channels": self.channels,
             "voices": self.get_voices(),
@@ -213,7 +220,7 @@ class MossNanoEngine(MossStreamingMixin):
         }
 
     def load(self) -> "MossNanoEngine":
-        if self._loaded:
+        if self.is_loaded:
             return self
 
         if self._process_isolated:
@@ -222,7 +229,12 @@ class MossNanoEngine(MossStreamingMixin):
         self._ensure_import_path()
         try:
             self._runtime = self._create_runtime(self.execution_provider)
-            self._actual_provider = self.execution_provider
+            self._actual_provider = _session_provider(self._runtime)
+            # ORT may return CPU sessions without raising during CUDA initialization.
+            if (self.execution_provider == "cuda" and not self.config.moss_auto_fallback_cpu
+                    and self._actual_provider != "cuda"):
+                self._runtime = None
+                raise RuntimeError("MOSS CUDA sessions unavailable and CPU fallback is disabled")
             self._run_self_test_if_needed()
         except Exception as exc:
             if self.execution_provider != "cuda" or not self.config.moss_auto_fallback_cpu:
@@ -232,7 +244,7 @@ class MossNanoEngine(MossStreamingMixin):
             fallback_reason = str(exc)
             self.unload()
             self._runtime = self._create_runtime("cpu")
-            self._actual_provider = "cpu"
+            self._actual_provider = _session_provider(self._runtime)
             if self.config.moss_quality_gate_enabled:
                 self._run_cpu_fallback_quality_gate(fallback_reason)
             else:
@@ -273,11 +285,7 @@ class MossNanoEngine(MossStreamingMixin):
         self._loaded = True
         self._load_error = ""
         self._unhealthy = False
-        self._actual_provider = (
-            str(metadata.get("actual_provider") or self.execution_provider)
-            if isinstance(metadata, dict)
-            else self.execution_provider
-        )
+        self._actual_provider = metadata.get("actual_provider") if isinstance(metadata, dict) else None
         self._cached_sample_rate = int(metadata.get("sample_rate") or 48000) if isinstance(metadata, dict) else 48000
         self._cached_channels = int(metadata.get("channels") or 2) if isinstance(metadata, dict) else 2
         voices = metadata.get("voices") if isinstance(metadata, dict) else None
@@ -335,10 +343,14 @@ class MossNanoEngine(MossStreamingMixin):
             self._runtime_lock.release()
         self._rebuild_executor()
         gc.collect()
+        # The isolated worker owns its CUDA context. IPC cleanup in the parent
+        # would create a new context just as the worker releases its own.
+        if self._process_isolated:
+            return
         try:
             import torch
 
-            if torch.cuda.is_available():
+            if torch.cuda.is_initialized():
                 torch.cuda.empty_cache()
                 try:
                     torch.cuda.ipc_collect()
@@ -353,25 +365,26 @@ class MossNanoEngine(MossStreamingMixin):
 
     def synthesize(
         self, text: str, voice: str = "", speed: float = 1.0, prompt_audio_path: str | None = None, *,
-        text_prepared: bool = False,
+        text_prepared: bool = False, cancel_check=None,
     ) -> bytes:
         waveform = self.synthesize_array(
             text=text, voice=voice, speed=speed, prompt_audio_path=prompt_audio_path, text_prepared=text_prepared,
+            cancel_check=cancel_check,
         )
         return write_wav_bytes(waveform, self.sample_rate)
 
     def synthesize_array(
         self, text: str, voice: str = "", speed: float = 1.0, prompt_audio_path: str | None = None, *,
-        text_prepared: bool = False,
+        text_prepared: bool = False, cancel_check=None,
     ):
         """非流式合成。
 
         进程隔离模式下超时可终止子进程；非隔离模式下 cancel 仅在推理
         帧间隙生效，无法中断正在进行的 ONNX/CUDA 单帧推理。
         """
+        if cancel_check is not None and cancel_check():
+            raise OfflineCommandCancelled()
         self._validate_request(text=text, voice=voice, speed=speed)
-        prepared_text = self._clean_text(text, text_prepared=text_prepared)
-        segments = self._segment_text(prepared_text, text_prepared=text_prepared)
         prompt_audio = prompt_audio_path or (
             str(self.config.moss_prompt_audio_path) if self.config.moss_prompt_audio_path else None
         )
@@ -387,6 +400,9 @@ class MossNanoEngine(MossStreamingMixin):
                 text_prepared=text_prepared,
             )
 
+        # Segmentation probes VRAM and belongs to the process running inference.
+        prepared_text = self._clean_text(text, text_prepared=text_prepared)
+        segments = self._segment_text(prepared_text, text_prepared=text_prepared)
         logger.info("MOSS synthesize: segments=%d, voice=%s", len(segments), voice or self.default_voice)
 
         def _run():
@@ -436,13 +452,18 @@ class MossNanoEngine(MossStreamingMixin):
                 },
                 timeout=float(timeout),
             )
+        except OfflineCommandCancelled:
+            raise
         except EngineProcessTimeoutError as exc:
+            if isinstance(self._process_client, EngineProcessClient):
+                raise
             self._mark_process_failure(timeout=timeout, reason="timeout")
             raise RuntimeError(
                 f"MOSS 隔离 worker 推理超时（{timeout}s）。worker 进程已被终止，下次请求会重新创建。"
             ) from exc
         except Exception:
-            self._mark_process_failure(timeout=timeout, reason="worker_error")
+            if not isinstance(self._process_client, EngineProcessClient):
+                self._mark_process_failure(timeout=timeout, reason="worker_error")
             raise
 
     def _mark_process_failure(self, *, timeout: float, reason: str) -> None:

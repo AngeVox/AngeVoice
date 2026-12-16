@@ -1,8 +1,11 @@
+import { bindAccessDialog } from './studio/access-dialog.js';
+import { readPreference, savePreference } from './common/preferences.js';
+import { createSharedVoices } from './studio/shared-voices.js';
 import { translate as t } from './common/i18n.js';
+import { selectCatalogModel } from './studio/model-catalog.js';
 import { modelLabel, runtimeProviderLabel } from './studio/model-presentation.js';
 import {
   modelNeedsWake,
-  modelParameterSchema,
   modelRequiresPromptAudio,
   modelRequiresPromptText,
   modelSupportsVoiceClone
@@ -19,6 +22,8 @@ import {
 } from './studio/reference-audio-preview.js';
 import { createVoiceProfileController } from './studio/voice-profiles.js';
 import { createHttpSynthesisController } from './studio/http-synthesis.js';
+import { createEngineParameters } from './studio/engine-parameters.js';
+import { createOmniControls } from './studio/ming-omni.js';
 import { createAudioOutputController } from './studio/audio-output.js';
 import { createErrorPresentationPolicy } from './studio/error-presentation.js';
 import { createStreamPlayer } from './studio/stream-player.js';
@@ -27,44 +32,35 @@ import { createStreamSynthesisController } from './studio/stream-synthesis.js';
 const bootstrapEl = document.getElementById('angevoice-bootstrap');
 const bootstrap = bootstrapEl ? JSON.parse(bootstrapEl.textContent || '{}') : {};
 const draftKey = 'angevoice.composeDraft.v1';
-const defaultModels = Array.isArray(bootstrap.models) && bootstrap.models.length ? bootstrap.models : [{
-  id: 'kokoro',
-  name: 'Kokoro v1.1 Chinese',
-  backend: 'kokoro',
-  provider: 'auto',
-  current: true,
-  loaded: true,
-  available: true,
-  speed_supported: true
-}];
+const initialModels = Array.isArray(bootstrap.models) ? bootstrap.models : [];
 
 const state = {
-  models: defaultModels,
-  selectedModel: bootstrap.currentModel || bootstrap.defaultModel || defaultModels[0]?.id || 'kokoro',
-  catalogLoaded: Boolean(bootstrap.models?.length),
+  models: initialModels,
+  selectedModel: selectCatalogModel(initialModels, '', bootstrap.currentModel || bootstrap.defaultModel),
+  catalogLoaded: initialModels.length > 0,
   voices: Array.isArray(bootstrap.voices) ? bootstrap.voices : [],
   selectedVoice: bootstrap.defaultVoice || '',
   activeFilter: 'all',
   token: '',
   theme: document.documentElement.dataset.theme || 'light',
-  metricsCollapsed: localStorage.getItem('angevoice.metricsCollapsed.v1') !== 'false',
+  metricsCollapsed: readPreference('angevoice.metricsCollapsed.v1') !== 'false',
   favorites: readList('angevoice.favoriteVoices.v2'),
   recent: readList('angevoice.recentVoices.v2'),
   busy: false,
   promptAudioFile: null,
   lastAppliedModelId: '',
+  lastProfileEngine: '',
   authRejected: false,
   hasCookieSession: false,
-  engineParams: {},
   toastTimer: null,
   progressTranslation: null,
   recordingTranslation: null,
   promptAudioStatusTranslation: null,
   composeTextEdited: false,
   zipvoiceExpanded: false,
-  textNormalization: localStorage.getItem('angevoice.textNormalization.v1') || 'default'
+  textNormalization: readPreference('angevoice.textNormalization.v1') || 'default'
 };
-localStorage.removeItem('angevoice.apiToken.v1');
+clearLegacyToken();
 // Restore cookie session awareness from server-injected bootstrap (survives page refresh)
 state.hasCookieSession = Boolean(bootstrap.hasCookieSession);
 
@@ -75,7 +71,25 @@ const els = {
   maxCount: document.getElementById('max-count'),
   model: document.getElementById('model-select'),
   modelStatus: document.getElementById('model-status'),
+  modelGuide: document.getElementById('model-guide'),
+  mingOptions: document.getElementById('ming-options'),
+  mingBalance: document.getElementById('ming-balance'),
+  mingBalanceField: document.getElementById('ming-balance-field'),
+  composeTitle: document.getElementById('compose-title'),
+  mingControls: document.getElementById('ming-omni-controls'),
+  mingStyle: document.getElementById('ming-style'),
+  mingStyleField: document.getElementById('ming-style-field'),
+  mingScene: document.getElementById('ming-scene'),
+  mingBackgroundType: document.getElementById('ming-background-type'),
+  mingBackground: document.getElementById('ming-background'),
+  mingBackgroundField: document.getElementById('ming-background-field'),
+  mingOfflineHint: document.getElementById('ming-offline-hint'),
   voice: document.getElementById('voice'),
+  voiceField: document.getElementById('voice-field'),
+  voicePanel: document.getElementById('voice-panel'),
+  synthesisOptions: document.getElementById('synthesis-options'),
+  speedField: document.getElementById('speed-field'),
+  streamField: document.getElementById('stream-field'),
   voiceSearch: document.getElementById('voice-search'),
   voiceTabs: document.getElementById('voice-tabs'),
   voiceList: document.getElementById('voice-list'),
@@ -84,8 +98,7 @@ const els = {
   speedValue: document.getElementById('speed-value'),
   streamToggle: document.getElementById('stream-toggle'),
   textNormalization: document.getElementById('text-normalization'),
-  engineParameters: document.getElementById('engine-parameters'),
-  engineParameterFields: document.getElementById('engine-parameter-fields'),
+  textTools: document.getElementById('text-tools'),
   clonePanel: document.getElementById('clone-panel'),
   referenceInputs: document.getElementById('reference-inputs'),
   referenceTranscript: document.getElementById('reference-transcript'),
@@ -98,6 +111,9 @@ const els = {
   stopRecordReference: document.getElementById('stop-record-reference-btn'),
   recordingStatus: document.getElementById('recording-status'),
   zipvoiceCard: document.getElementById('zipvoice-card'),
+  zipvoiceDurationTip: document.getElementById('zipvoice-duration-tip'),
+  profileSegmentedTip: document.getElementById('profile-segmented-tip'),
+  profileOfflineTip: document.getElementById('profile-offline-tip'),
   zipvoiceToggle: document.getElementById('zipvoice-toggle'),
   zipvoiceDetails: document.getElementById('zipvoice-details'),
   zipvoiceReferencePreview: document.getElementById('zipvoice-reference-preview'),
@@ -117,6 +133,8 @@ const els = {
   progress: document.getElementById('progress-track'),
   toastStack: document.getElementById('toast-stack'),
   audio: document.getElementById('audio-player'),
+  sharedPreview: document.getElementById('shared-preview'),
+  playbackLink: document.getElementById('playback-link'),
   downloadBtn: document.getElementById('download-btn'),
   healthPill: document.getElementById('health-pill'),
   requestLog: document.getElementById('request-log'),
@@ -127,6 +145,9 @@ const els = {
   settingsBtn: document.getElementById('settings-btn'),
   accessBtn: document.getElementById('access-btn'),
   settingsDialog: document.getElementById('settings-dialog'),
+  settingsForm: document.getElementById('settings-form'),
+  settingsClose: document.getElementById('settings-close'),
+  settingsFeedback: document.getElementById('settings-feedback'),
   tokenInput: document.getElementById('api-token'),
   saveTokenBtn: document.getElementById('save-token-btn'),
   clearTokenBtn: document.getElementById('clear-token-btn'),
@@ -136,11 +157,18 @@ const els = {
   metricActive: document.getElementById('metric-active')
 };
 
+const engineParameters = createEngineParameters({
+  basicPanel: document.getElementById('engine-parameters'),
+  basicFields: document.getElementById('engine-parameter-fields'),
+  advancedPanel: document.getElementById('engine-advanced'),
+  advancedFields: document.getElementById('engine-advanced-fields'),
+});
+
 const groups = [
   { id: 'all', labelKey: 'voices.all', match: () => true },
-  { id: 'female-zh', labelKey: 'voices.female_zh', match: voice => voice.startsWith('zf_') },
-  { id: 'male-zh', labelKey: 'voices.male_zh', match: voice => voice.startsWith('zm_') },
-  { id: 'en', labelKey: 'voices.en', match: voice => /^[ab][fm]_/.test(voice) },
+  { id: 'female-zh', requiresMatch: true, labelKey: 'voices.female_zh', match: voice => voice.startsWith('zf_') },
+  { id: 'male-zh', requiresMatch: true, labelKey: 'voices.male_zh', match: voice => voice.startsWith('zm_') },
+  { id: 'en', requiresMatch: true, labelKey: 'voices.en', match: voice => /^[ab][fm]_/.test(voice) },
   { id: 'favorites', labelKey: 'voices.favorite', match: voice => state.favorites.includes(voice) },
   { id: 'recent', labelKey: 'voices.recent', match: voice => state.recent.includes(voice) }
 ];
@@ -162,9 +190,14 @@ function refreshForSynthesisOwner(owner) {
   return refreshServiceState();
 }
 
+function clearLegacyToken() {
+  // Some privacy modes block all access, even removal. Never read this key.
+  try { localStorage.removeItem('angevoice.apiToken.v1'); } catch { /* retry on next visit */ }
+}
+
 function readList(key) {
   try {
-    const value = JSON.parse(localStorage.getItem(key) || '[]');
+    const value = JSON.parse(readPreference(key) || '[]');
     return Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
   } catch (_) {
     return [];
@@ -172,7 +205,7 @@ function readList(key) {
 }
 
 function writeList(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  savePreference(key, JSON.stringify(value));
 }
 
 function authHeaders(extra = {}) {
@@ -212,22 +245,24 @@ async function clearApiSession() {
 }
 
 function setHealth(kind, label) {
+  state.healthLabel = label;
   els.healthPill.className = `status-pill ${kind}`;
-  els.healthPill.querySelector('b').textContent = label;
+  els.healthPill.querySelector('b').textContent = label();
 }
 
 function applyTheme(theme) {
   state.theme = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = state.theme;
-  localStorage.setItem('angevoice.theme.v1', state.theme);
-  els.themeBtn.textContent = state.theme === 'dark' ? '☀' : '☾';
+  savePreference('angevoice.theme.v1', state.theme);
+  els.themeBtn.setAttribute('aria-pressed', String(state.theme === 'dark'));
 }
 
 function setMetricsCollapsed(collapsed) {
   state.metricsCollapsed = collapsed;
   els.statsDrawer.classList.toggle('collapsed', collapsed);
+  els.metricsToggle.setAttribute('aria-expanded', String(!collapsed));
   els.metricsToggle.textContent = collapsed ? t('stats.expand') : t('stats.collapse');
-  localStorage.setItem('angevoice.metricsCollapsed.v1', String(collapsed));
+  savePreference('angevoice.metricsCollapsed.v1', String(collapsed));
 }
 
 function finishBoot() {
@@ -288,8 +323,10 @@ function presentationError(presentation) {
 
 function localizeTransientCopy() {
   localizeToastAccessibility();
+  if (state.healthLabel) els.healthPill.querySelector('b').textContent = state.healthLabel();
   if (state.progressTranslation && els.progress) {
     els.progress.textContent = translateDescriptor(state.progressTranslation);
+    if (!els.settingsFeedback.hidden) els.settingsFeedback.textContent = els.progress.textContent;
   }
   const toast = els.toastStack?.querySelector('.toast');
   if (toast?.angevoiceTranslation) {
@@ -309,6 +346,7 @@ const USER_ERROR_MESSAGES = {
   invalid_api_key: descriptor('studio.error.api_key_invalid'),
   NO_SYNTHESIZABLE_TEXT: descriptor('studio.error.no_synthesizable_text'),
   INVALID_PINYIN_TAG: descriptor('studio.error.invalid_pinyin_tag'),
+  zipvoice_assets_offline: descriptor('error.zipvoice_assets_offline'),
   engine_load_failed: descriptor('studio.error.model_load_failed'),
   FFMPEG_DISABLED: descriptor('studio.error.ffmpeg_disabled'),
   FFMPEG_UNAVAILABLE: descriptor('studio.error.ffmpeg_unavailable'),
@@ -381,7 +419,22 @@ function setProgress(text, isError = false, options = {}) {
     dismissToast();
     return;
   }
-  const loading = /正在|连接|读取|加载|唤醒|切换|处理中|合成开始|已接收音频块/.test(text);
+  const key = state.progressTranslation?.key || '';
+  const loading = options.kind === 'loading';
+  const inline = key.startsWith('studio.stream.') || key.startsWith('studio.synthesis.')
+    || key === 'ming.fallback' || key === 'playback.manual' || key === 'studio.session.saved';
+  els.progress.classList.toggle('inline-status', inline);
+  if (els.settingsDialog.open && (key.startsWith('studio.session.') || key.startsWith('studio.error.'))) {
+    els.settingsFeedback.hidden = false;
+    els.settingsFeedback.textContent = text;
+    els.settingsFeedback.classList.toggle('error', isError);
+    dismissToast();
+    return;
+  }
+  if (inline) {
+    dismissToast();
+    return;
+  }
   const kind = options.kind || (isError ? 'error' : (loading ? 'loading' : 'success'));
   showToast(text, kind, {
     sticky: options.sticky ?? (loading || isError),
@@ -424,7 +477,7 @@ function setZipVoiceExpanded(expanded) {
 }
 
 function warnReferenceDuration(seconds) {
-  if (!modelSupportsProfiles() || !Number.isFinite(seconds) || seconds <= 3) return;
+  if (currentModel()?.id !== 'zipvoice' || !Number.isFinite(seconds) || seconds <= 3) return;
   setTranslatedProgress(
     'studio.reference_audio.duration_warning',
     { seconds: seconds.toFixed(1) },
@@ -458,8 +511,8 @@ function updateAccessButton() {
 function updateDraft(text) {
   state.composeTextEdited = true;
   try {
-    if (text) sessionStorage.setItem(draftKey, text);
-    else sessionStorage.removeItem(draftKey);
+    if (text) sessionStorage.setItem(activeDraft, text);
+    else sessionStorage.removeItem(activeDraft);
   } catch (_) {
     // Restricted storage must not prevent editing or synthesis.
   }
@@ -484,9 +537,14 @@ function cancelRequestById(requestId) {
 
 function updateButtons() {
   const replaceableHttpOperation = Boolean(httpSynthesisController?.active);
-  const controlsBusy = state.busy && !replaceableHttpOperation;
+  const blocked = currentModel()?.available === false;
+  els.mingControls.disabled = state.busy || blocked;
+  els.mingBackgroundType.disabled = state.busy || blocked;
+  const controlsBusy = (state.busy && !replaceableHttpOperation) || blocked;
   els.generateBtn.disabled = controlsBusy;
-  els.generateBtn.textContent = state.busy ? t('action.processing') : t('action.generate');
+  const task = mingSelection()?.task;
+  els.generateBtn.textContent = state.busy ? t('action.processing') : task === 'music' ? t('ming.generate_music')
+    : task === 'sound' ? t('ming.generate_sound') : t('action.generate');
   els.previewBtn.disabled = controlsBusy;
   updateAccessButton();
   if (els.model) {
@@ -499,10 +557,14 @@ function updateButtons() {
     || streamSynthesisController?.active
     || replaceableHttpOperation
   );
-  els.downloadBtn.disabled = !(
-    audioOutputController?.downloadableBlob
-    || streamSynthesisController?.player?.hasAudio
-  );
+  const previous = audioOutputController?.previousResult;
+  els.downloadBtn.disabled = !audioOutputController?.downloadableBlob;
+  els.downloadBtn.textContent = previous ? t('playback.download_previous') : t('playback.download');
+  els.playbackLink.hidden = els.downloadBtn.disabled;
+  els.playbackLink.textContent = previous ? t('playback.previous') : t('playback.open');
+  for (const audio of [els.audio, els.zipvoiceReferencePreview, els.sharedPreview]) {
+    audio.inert = Boolean(streamSynthesisController?.active);
+  }
 }
 
 function currentModel() {
@@ -510,7 +572,7 @@ function currentModel() {
 }
 
 function currentModelSpeedValue(model = currentModel()) {
-  if (model?.speed_supported === false) {
+  if ((model?.speed_supported ?? model?.supports_speed) === false) {
     return 1.0;
   }
   return Number(els.speed.value) || 1.0;
@@ -524,61 +586,8 @@ function profileEngineId(model = currentModel()) {
   return String(model?.id || state.selectedModel || '').toLowerCase();
 }
 
-function renderEngineParameters(model = currentModel()) {
-  if (!els.engineParameters || !els.engineParameterFields) return;
-  const schema = modelParameterSchema(model);
-  els.engineParameterFields.innerHTML = '';
-  els.engineParameters.hidden = schema.length === 0;
-  if (!schema.length || !model) return;
-  const values = state.engineParams[model.id] || {};
-  schema.forEach(spec => {
-    const field = document.createElement('label');
-    field.className = 'field engine-parameter-field';
-    const title = document.createElement('span');
-    title.textContent = spec.label || spec.key;
-    let input;
-    if (spec.type === 'boolean') {
-      field.classList.add('toggle-row');
-      input = document.createElement('input');
-      input.type = 'checkbox';
-      input.checked = Object.prototype.hasOwnProperty.call(values, spec.key) ? Boolean(values[spec.key]) : Boolean(spec.default);
-      field.innerHTML = '';
-      field.append(input, title);
-    } else {
-      input = document.createElement('input');
-      input.type = 'number';
-      if (spec.minimum !== undefined) input.min = String(spec.minimum);
-      if (spec.maximum !== undefined) input.max = String(spec.maximum);
-      input.step = '1';
-      input.value = String(Object.prototype.hasOwnProperty.call(values, spec.key) ? values[spec.key] : (spec.default ?? ''));
-      field.append(title, input);
-    }
-    input.dataset.engineParameter = spec.key;
-    input.dataset.parameterType = spec.type || 'string';
-    input.title = spec.description || '';
-    input.addEventListener('change', () => {
-      state.engineParams[model.id] = collectEngineParams(model);
-    });
-    els.engineParameterFields.appendChild(field);
-  });
-}
-
-function collectEngineParams(model = currentModel()) {
-  if (!model || !els.engineParameterFields) return {};
-  const params = {};
-  els.engineParameterFields.querySelectorAll('[data-engine-parameter]').forEach(input => {
-    const key = input.dataset.engineParameter;
-    if (!key) return;
-    if (input.dataset.parameterType === 'boolean') {
-      params[key] = Boolean(input.checked);
-    } else if (input.value !== '') {
-      params[key] = Number(input.value);
-    }
-  });
-  return params;
-}
-
 function currentTextNormalization() {
+  if (els.textTools.hidden) return 'default';
   const value = String(els.textNormalization?.value || state.textNormalization || 'default').trim().toLowerCase();
   return ['default', 'wetext', 'legacy', 'off'].includes(value) ? value : 'default';
 }
@@ -611,6 +620,16 @@ function zipVoiceProfileKey(voiceId) {
 
 function clearZipVoicePreview() {
   referenceAudioPreviewController?.clear();
+}
+
+function refreshModelReference() {
+  if (sharedVoices.value || !modelSupportsProfiles()) {
+    clearZipVoicePreview();
+  } else if (state.selectedVoice) {
+    void loadSavedZipVoicePreview(state.selectedVoice, { force: true });
+  } else if (state.promptAudioFile) {
+    void normalizeUploadedZipVoicePreview(state.promptAudioFile, { force: true });
+  }
 }
 
 async function normalizeUploadedZipVoicePreview(file, { force = false } = {}) {
@@ -671,6 +690,7 @@ function initializeReferenceAudioFileChooser() {
 function initializeAudioOutput() {
   audioOutputController = createAudioOutputController({
     element: els.audio,
+    previews: [els.zipvoiceReferencePreview, els.sharedPreview],
     createObjectURL: globalThis.URL['createObjectURL'].bind(globalThis.URL),
     revokeObjectURL: globalThis.URL['revokeObjectURL'].bind(globalThis.URL),
     triggerDownload: ({ url, filename }) => {
@@ -681,7 +701,15 @@ function initializeAudioOutput() {
     },
     schedule: globalThis.setTimeout.bind(globalThis),
     cancelSchedule: globalThis.clearTimeout.bind(globalThis),
-    callbacks: { onStateChange: updateButtons },
+    callbacks: {
+      onStateChange: updateButtons,
+      onMediaPlay: () => {
+        if (streamSynthesisController?.active) return false;
+        if (streamSynthesisController?.player?.playing) streamSynthesisController.retirePlayer();
+        return true;
+      },
+      onAutoplayRejected: () => setTranslatedProgress('playback.manual', null, false, { kind: 'warning' }),
+    },
   });
 }
 
@@ -711,7 +739,47 @@ function createStudioStreamPlayer(callbacks = {}) {
   });
 }
 
+const voiceProfileRequests = {
+  list: ({ engineId }) => apiFetch(`/v1/voice-profiles?engine=${encodeURIComponent(engineId)}`),
+  save: ({ file, promptText, voiceId, name, engineId }) => {
+    const form = new FormData();
+    form.append('reference_audio', file, file.name);
+    form.append('prompt_text', promptText);
+    form.append('voice_id', voiceId);
+    form.append('name', name);
+    return apiFetch(`/v1/voice-profiles/${encodeURIComponent(engineId)}`, { method: 'POST', body: form });
+  },
+  update: ({ engineId, voiceId, name }) => apiFetch(
+    `/v1/voice-profiles/${encodeURIComponent(engineId)}/${encodeURIComponent(voiceId)}`,
+    { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) },
+  ),
+  delete: ({ engineId, voiceId }) => apiFetch(
+    `/v1/voice-profiles/${encodeURIComponent(engineId)}/${encodeURIComponent(voiceId)}`,
+    { method: 'DELETE' },
+  ),
+  reference: ({ engineId, voiceId, signal }) => apiFetch(
+    `/v1/voice-profiles/${encodeURIComponent(engineId)}/${encodeURIComponent(voiceId)}/reference.wav`, { signal },
+  ),
+  recommended: ({ engineId }) => apiFetch(`/v1/reference-audio/${encodeURIComponent(engineId)}/recommended-prompts`),
+  readError: readErrorText,
+};
+
+const sharedVoices = createSharedVoices({
+  root: document, requests: voiceProfileRequests, translate: t,
+  authorize: ensureAuthToken, onProgress: setTranslatedProgress,
+  getRecording: () => state.promptAudioFile,
+  recordingActive: () => referenceRecorderController?.active,
+  onChange: () => {
+    void referenceRecorderController?.discard();
+    refreshModelReference();
+    applyModelUi();
+    updateButtons();
+  },
+});
+
 function initializeVoiceProfileController() {
+  voiceProfileController?.dispose();
+  els.zipvoiceProfileName.value = els.zipvoiceProfileId.value = '';
   voiceProfileController = createVoiceProfileController({
     elements: {
       profileSelect: els.zipvoiceProfileSelect,
@@ -724,27 +792,7 @@ function initializeVoiceProfileController() {
       updateButton: els.zipvoiceUpdateProfile,
       deleteButton: els.zipvoiceDeleteProfile,
     },
-    requests: {
-      list: ({ engineId }) => apiFetch(`/v1/voice-profiles?engine=${encodeURIComponent(engineId)}`),
-      save: ({ file, promptText, voiceId, name, engineId }) => {
-        const form = new FormData();
-        form.append('reference_audio', file, file.name);
-        form.append('prompt_text', promptText);
-        form.append('voice_id', voiceId);
-        form.append('name', name);
-        return apiFetch(`/v1/voice-profiles/${encodeURIComponent(engineId)}`, { method: 'POST', body: form });
-      },
-      update: ({ engineId, voiceId, name }) => apiFetch(
-        `/v1/voice-profiles/${encodeURIComponent(engineId)}/${encodeURIComponent(voiceId)}`,
-        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) },
-      ),
-      delete: ({ engineId, voiceId }) => apiFetch(
-        `/v1/voice-profiles/${encodeURIComponent(engineId)}/${encodeURIComponent(voiceId)}`,
-        { method: 'DELETE' },
-      ),
-      recommended: ({ engineId }) => apiFetch(`/v1/reference-audio/${encodeURIComponent(engineId)}/recommended-prompts`),
-      readError: readErrorText,
-    },
+    requests: voiceProfileRequests,
     callbacks: {
       supportsProfiles: modelSupportsProfiles,
       currentEngineId: profileEngineId,
@@ -759,7 +807,7 @@ function initializeVoiceProfileController() {
         renderVoiceSelect();
         renderVoices();
         renderReferenceInputs();
-        if (selectedVoice && (
+        if (!sharedVoices.value && selectedVoice && (
           forcePreview
           || referenceAudioPreviewController?.sourceKey !== zipVoiceProfileKey(selectedVoice)
         )) {
@@ -767,7 +815,7 @@ function initializeVoiceProfileController() {
         }
       },
       onSelection: (voiceId, { deleted = false } = {}) => {
-        if (voiceId && referenceRecorderController?.active) void referenceRecorderController.discard();
+        if (voiceId) void referenceRecorderController?.discard();
         if (els.voice) els.voice.value = voiceId;
         renderVoices();
         renderFavorite();
@@ -808,6 +856,7 @@ function setPromptAudioFile(file, { loadPreview = true } = {}) {
   }
   if (changed) clearZipVoicePreview();
   if (els.cloneStatus) {
+    els.cloneStatus.hidden = !state.promptAudioFile;
     if (state.promptAudioFile) {
       state.promptAudioStatusTranslation = null;
       els.cloneStatus.textContent = state.promptAudioFile.name;
@@ -851,23 +900,61 @@ function initializeReferenceRecorder() {
       onFile: file => setPromptAudioFile(file),
       onTemporaryReference: selectZipVoiceTemporaryReference,
       onLongRecording: warnReferenceDuration,
-      supportsVoiceClone: () => modelSupportsVoiceClone(currentModel()),
+      maxSeconds: () => currentModel()?.reference_max_seconds,
+      supportsVoiceClone: () => currentModel()?.available !== false && modelSupportsVoiceClone(currentModel())
+        && !els.clonePanel.hidden && !els.referenceInputs.hidden,
       supportsProfiles: modelSupportsProfiles,
     },
   });
 }
 
+const omniControls = createOmniControls(els, engineParameters, t);
+const mingSelection = omniControls.selection;
+let activeDraft = draftKey;
+let streamPreference;
+
+function switchDraft(task) {
+  const key = !task || task === 'read' ? draftKey : draftKey + '.' + task;
+  if (key === activeDraft) return;
+  mingDrafts.set(activeDraft, { text: els.text.value, edited: state.composeTextEdited });
+  activeDraft = key;
+  let draft = mingDrafts.get(key);
+  if (!draft) {
+    let text = '';
+    try { text = sessionStorage.getItem(key) || ''; } catch (_) { /* memory only */ }
+    draft = { text, edited: true };
+  }
+  els.text.value = draft.text;
+  state.composeTextEdited = draft.edited;
+}
+const mingDrafts = new Map();
+
+function applyMingUi(model) {
+  const selection = omniControls.render(model);
+  switchDraft(selection?.task);
+  if (els.clonePanel && Boolean(selection?.clone) !== (els.clonePanel.nextElementSibling === els.text)) {
+    if (selection?.clone) els.text.before(els.clonePanel);
+    else document.getElementById('engine-parameters').after(els.clonePanel);
+  }
+  updateCounter();
+  return selection;
+}
+
 function applyStreamToggleState() {
   if (!els.streamToggle) return;
   const model = currentModel();
-  const streamAvailable = Boolean(bootstrap.streamEnabled) && String(model?.stream_mode || '').toLowerCase() !== 'non_streaming';
+  const streamAvailable = Boolean(model && bootstrap.streamEnabled)
+    && model.available !== false && model.streaming !== false && model.supports_stream !== false
+    && mingSelection()?.transport !== 'offline' && String(model.stream_mode || '').toLowerCase() !== 'non_streaming';
   if (!streamAvailable) {
+    if (!els.streamToggle.disabled) streamPreference = els.streamToggle.checked;
     els.streamToggle.checked = false;
     els.streamToggle.disabled = true;
     els.streamToggle.title = t('studio.stream.runtime_unsupported');
     return;
   }
   const cloneUploadActive = modelSupportsVoiceClone(currentModel()) && Boolean(state.promptAudioFile);
+  if (els.streamToggle.disabled && streamPreference !== undefined) els.streamToggle.checked = streamPreference;
   els.streamToggle.disabled = false;
   if (String(model?.stream_mode || '') === 'segmented') {
     els.streamToggle.title = t('studio.stream.segmented');
@@ -876,13 +963,33 @@ function applyStreamToggleState() {
   }
 }
 
+function modelGuide(model, task, zipvoiceRecommendations) {
+  if (model.available === false) {
+    if (model.availability_reason === 'missing_weights') return t('guide.missing_weights');
+    if (model.availability_reason === 'missing_library') return t('guide.missing_library');
+    return t('guide.unavailable');
+  }
+  if (task === 'music') return t('guide.music');
+  if (task === 'sound') return t('guide.sound');
+  if (task === 'clone') return t('guide.clone', { limit: model.reference_max_seconds });
+  if (task === 'read') return t('guide.read');
+  if (modelSupportsProfiles(model)) {
+    const params = { limit: model.reference_max_seconds };
+    return zipvoiceRecommendations ? t('guide.long_form', params) : t('guide.profile', params);
+  }
+  if (modelSupportsVoiceClone(model)) return t('guide.reference');
+  if (model.modes?.includes('preset_voice')) return model.voices?.length ? t('guide.preset') : t('guide.preset_empty');
+  return '';
+}
+
 function applyModelUi() {
   const model = currentModel();
   if (!model) return;
+  els.modelStatus.hidden = false;
   els.modelStatus.textContent = model.loaded ? runtimeProviderLabel(model, t) : t('studio.model.unloaded');
   els.modelStatus.className = model.available === false ? 'warn-text' : '';
   if (els.speed) {
-    const speedSupported = model.speed_supported !== false;
+    const speedSupported = model.available !== false && (model.speed_supported ?? model.supports_speed) !== false;
     els.speed.disabled = !speedSupported;
     els.speed.title = speedSupported ? '' : t('studio.speed.unsupported');
     if (!speedSupported) {
@@ -896,16 +1003,41 @@ function applyModelUi() {
     els.modelStatus.className = 'warn-text';
   }
   if (model.available === false) {
-    els.modelStatus.textContent = t('studio.model.unavailable');
+    els.modelStatus.textContent = t('studio.model.blocked');
   }
+  const ming = applyMingUi(model);
+  const badge = document.querySelector('.zipvoice-badge');
+  if (badge) {
+    badge.hidden = !model.reference_max_seconds;
+    badge.textContent = badge.hidden ? '' : t('profile.duration_badge', { limit: model.reference_max_seconds });
+  }
+  sharedVoices.sync(model, state.models, ming ? ming.clone : modelSupportsVoiceClone(model));
+  const zipvoiceRecommendations = model.id === 'zipvoice';
+  const hint = model.available !== false && sharedVoices.value
+    ? t('profile.shared_using') : modelGuide(model, ming?.task, zipvoiceRecommendations);
+  els.textTools.hidden = model.text_rules_enabled === false || Boolean(ming && !ming.narration);
+  if (model.available === false || !modelSupportsVoiceClone(model) || (ming && !ming.clone)) {
+    void referenceRecorderController?.discard();
+  }
+  els.modelGuide.hidden = !hint;
+  if (els.modelGuide.textContent !== hint) els.modelGuide.textContent = hint;
   const cloneSupported = modelSupportsVoiceClone(model);
+  if (!referenceRecorderController?.active) els.recordReference.disabled = model.available === false;
+  const hasVoices = modelSupportsProfiles(model) || model.voices?.length;
+  els.voiceField.hidden = Boolean(sharedVoices.value) || Boolean(ming) || !hasVoices;
+  els.voicePanel.hidden = els.voiceField.hidden;
   if (els.clonePanel) {
-    els.clonePanel.hidden = !cloneSupported;
+    els.clonePanel.hidden = Boolean(sharedVoices.value) || (ming ? !ming.clone : !cloneSupported);
   }
   if (els.promptAudio) {
     els.promptAudio.accept = modelSupportsProfiles(model) ? '.wav,audio/wav' : 'audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac';
     els.promptAudio.title = modelSupportsProfiles(model) ? t('studio.reference_audio.wav_only_title') : '';
   }
+  if (els.zipvoiceDurationTip) els.zipvoiceDurationTip.hidden = !zipvoiceRecommendations;
+  if (els.zipvoiceRecommendBtn) els.zipvoiceRecommendBtn.hidden = !zipvoiceRecommendations;
+  if (!zipvoiceRecommendations && els.zipvoiceRecommendedPrompts) els.zipvoiceRecommendedPrompts.hidden = true;
+  if (els.profileSegmentedTip) els.profileSegmentedTip.hidden = model.stream_mode !== 'segmented';
+  if (els.profileOfflineTip) els.profileOfflineTip.hidden = model.stream_mode !== 'non_streaming';
   if (els.zipvoiceCard) {
     els.zipvoiceCard.hidden = !modelSupportsProfiles(model);
     if (modelSupportsProfiles(model) && state.lastAppliedModelId !== model.id) setZipVoiceExpanded(false);
@@ -913,6 +1045,12 @@ function applyModelUi() {
   const modelChanged = state.lastAppliedModelId !== model.id;
   state.lastAppliedModelId = model.id;
   if (modelChanged && modelSupportsProfiles(model)) {
+    // A failed list request must not leave the previous engine's IDs editable.
+    if (state.lastProfileEngine !== model.id) {
+      initializeVoiceProfileController();
+      voiceProfileController.renderCopy();
+      state.lastProfileEngine = model.id;
+    }
     const profiles = voiceProfileController?.profiles || [];
     state.voices = profiles.map(profile => profile.voice_id);
     const selectedProfileExists = profiles.some(profile => profile.voice_id === state.selectedVoice);
@@ -933,29 +1071,36 @@ function applyModelUi() {
     if (els.promptAudio) {
       els.promptAudio.value = '';
     }
-  } else if (modelChanged && modelSupportsProfiles(model)) {
-    if (state.selectedVoice) {
-      loadSavedZipVoicePreview(state.selectedVoice, { force: true });
-    } else if (state.promptAudioFile) {
-      normalizeUploadedZipVoicePreview(state.promptAudioFile, { force: true });
-    }
+  } else if (modelChanged) {
+    refreshModelReference();
   }
   if (els.previewBtn) {
     els.previewBtn.textContent = modelSupportsProfiles(model) ? t('studio.preview.generate') : t('action.preview');
     els.previewBtn.title = modelSupportsProfiles(model) ? t('studio.preview.generate_title') : '';
   }
   renderReferenceInputs();
-  renderEngineParameters(model);
   applyStreamToggleState();
+  els.speedField.hidden = els.speed.disabled;
+  els.streamField.hidden = els.streamToggle.disabled;
+  els.synthesisOptions.hidden = els.speedField.hidden && els.streamField.hidden;
 }
 
 function renderReferenceInputs() {
   els.referenceInputs.hidden = modelSupportsProfiles() && Boolean(state.selectedVoice);
-  els.referenceTranscript.hidden = !modelRequiresPromptText(currentModel());
+  const saved = profileForVoiceId(state.selectedVoice);
+  sharedVoices.showModelVoice(saved?.name || saved?.voice_id || '');
+  els.referenceTranscript.hidden = !(mingSelection()?.clone || modelRequiresPromptText(currentModel()));
 }
 
 function renderModelSelect() {
   if (!els.model) return;
+  if (!state.models.length) {
+    const needsKey = bootstrap.authRequired && !(state.token || state.hasCookieSession);
+    const label = needsKey ? t('studio.model.unlock_list') : t('studio.model.loading_list');
+    els.model.replaceChildren(new Option(label, ''));
+    els.synthesisOptions.hidden = els.previewBtn.hidden = els.textTools.hidden = true;
+    return;
+  }
   const unchanged = els.model.options.length === state.models.length && state.models.every((model, index) => {
     const option = els.model.options[index];
     return option.value === model.id && option.textContent === modelLabel(model, t)
@@ -970,9 +1115,6 @@ function renderModelSelect() {
       return option;
     }));
   }
-  if (!state.models.some(model => model.id === state.selectedModel)) {
-    state.selectedModel = state.models.find(model => model.current)?.id || state.models[0]?.id || 'kokoro';
-  }
   if (els.model.value !== state.selectedModel) els.model.value = state.selectedModel;
   applyModelUi();
 }
@@ -980,10 +1122,11 @@ function renderModelSelect() {
 function updateModelData(models = [], current = '') {
   if (!Array.isArray(models) || !models.length) return;
   const previous = state.selectedModel;
-  if (!state.catalogLoaded || !models.some(model => model.id === previous)) {
-    state.selectedModel = models.find(model => model.id === current)?.id || models[0].id;
+  state.selectedModel = selectCatalogModel(models, previous, current);
+  if (previous !== state.selectedModel) {
+    void referenceRecorderController?.discard();
+    state.selectedVoice = '';
   }
-  if (previous !== state.selectedModel) state.selectedVoice = '';
   state.catalogLoaded = true;
   state.models = models;
   renderModelSelect();
@@ -993,13 +1136,14 @@ function updateModelData(models = [], current = '') {
 }
 
 function selectModel(modelId) {
-  if (!modelId || modelId === state.selectedModel) return;
-  if (referenceRecorderController?.active) void referenceRecorderController.discard();
+  if (!modelId || modelId === state.selectedModel || !state.models.some(item => item.id === modelId && item.available !== false)) return;
+  void referenceRecorderController?.discard();
   state.selectedModel = modelId;
   state.selectedVoice = '';
   const model = currentModel();
   applyModelUi();
   updatePresetVoices(model?.voices, model?.default_voice);
+  updateButtons();
 }
 
 function ensureSynthesisReady() {
@@ -1012,6 +1156,15 @@ function ensureSynthesisReady() {
   if (model?.available === false) {
     setTranslatedProgress('studio.model.unavailable', null, true);
     els.model.focus();
+    return false;
+  }
+  if (!engineParameters.validate(name => setTranslatedProgress('engine.parameter.required', { name }, true))) {
+    return false;
+  }
+  if (sharedVoices.value) return sharedVoices.validate();
+  if (mingSelection()?.clone && (!state.promptAudioFile || !els.promptText.value.trim())) {
+    setTranslatedProgress('ming.reference_required', null, true);
+    (state.promptAudioFile ? els.promptText : els.promptAudioPicker).focus();
     return false;
   }
   if (!modelRequiresPromptAudio(model) || els.voice.value) return true;
@@ -1030,7 +1183,7 @@ function ensureSynthesisReady() {
 
 function voiceKind(voice) {
   if (modelSupportsProfiles()) return zipVoiceDescriptor(voice);
-  if (state.selectedModel.startsWith('moss')) return t('studio.voices.moss_preset');
+  if (currentModel()?.backend === 'moss-tts-nano-onnx') return t('studio.voices.moss_preset');
   return builtinVoiceKind(voice, t);
 }
 
@@ -1047,26 +1200,6 @@ function matchingVoices() {
 
 async function loadZipVoiceProfiles({ forcePreview = false } = {}) {
   return voiceProfileController?.load({ forcePreview });
-}
-
-async function loadRecommendedPrompts() {
-  return voiceProfileController?.loadRecommendedPrompts();
-}
-
-async function saveZipVoiceProfile() {
-  if (ensureAuthToken()) return voiceProfileController?.save();
-}
-
-function resetDeleteProfileConfirmation() {
-  voiceProfileController?.resetDeleteConfirmation();
-}
-
-async function updateSelectedVoiceProfileMetadata() {
-  return voiceProfileController?.updateName();
-}
-
-async function deleteSelectedVoiceProfile() {
-  if (ensureAuthToken()) return voiceProfileController?.remove();
 }
 
 function renderVoiceSelect() {
@@ -1094,7 +1227,9 @@ function renderVoiceSelect() {
 
 function renderVoiceTabs() {
   els.voiceTabs.innerHTML = '';
-  groups.forEach(group => {
+  const visible = groups.filter(group => !group.requiresMatch || state.voices.some(group.match));
+  if (!visible.some(group => group.id === state.activeFilter)) state.activeFilter = 'all';
+  visible.forEach(group => {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = group.id === state.activeFilter ? 'active' : '';
@@ -1171,9 +1306,14 @@ function toggleFavorite() {
   renderVoices();
 }
 
+function composeLimit(selection) {
+  const limit = Number(bootstrap.maxTextLength) || 10000;
+  return Math.min(limit, selection?.textLimit ?? Infinity);
+}
+
 function updateCounter() {
-  const max = Number(bootstrap.maxTextLength) || 10000;
-  const count = els.text.value.length;
+  const max = composeLimit(mingSelection());
+  const count = Array.from(els.text.value.trim()).length;
   els.charCount.textContent = String(count);
   els.maxCount.textContent = String(max);
   document.querySelector('.counter').className = `counter ${count > max * 0.95 ? 'danger' : count > max * 0.8 ? 'warning' : ''}`;
@@ -1191,7 +1331,7 @@ function animateNumber(el, value) {
   const prev = Number(el.dataset.value || '0');
   if (prev === next) return;
   el.dataset.value = String(next);
-  el.animate([{ transform: 'translateY(4px)', opacity: 0.5 }, { transform: 'translateY(0)', opacity: 1 }], {
+  el.animate?.([{ transform: 'translateY(4px)', opacity: 0.5 }, { transform: 'translateY(0)', opacity: 1 }], {
     duration: 180,
     easing: 'ease-out'
   });
@@ -1217,7 +1357,8 @@ function renderRequests(items = []) {
 }
 
 function updatePresetVoices(voices, defaultVoice) {
-  if (modelSupportsProfiles() || !Array.isArray(voices)) return;
+  if (modelSupportsProfiles()) return;
+  if (!Array.isArray(voices)) voices = [];
   const previousVoice = state.selectedVoice;
   const changed = voices.join('|') !== state.voices.join('|');
   state.voices = voices;
@@ -1232,16 +1373,18 @@ async function refreshServiceState() {
   try {
     const health = await fetch('/health').then(resp => resp.json());
     catalogProtected = health.catalog_protected;
-    updateModelData(health.models || [], health.current_model || health.model?.id || '');
-    const hasAuth = state.token || state.hasCookieSession;
-    const connected = ['ok', 'idle'].includes(health.status);
-    const healthLabel = health.auth_required && !hasAuth ? t('studio.health.key_required')
+    // A protected health response can be a summary, not the Studio's catalog.
+    if (!catalogProtected) updateModelData(health.models || [], health.current_model || health.model?.id || '');
+    const needsKey = health.auth_required && !(state.token || state.hasCookieSession);
+    const status = health.status;
+    const connected = ['ok', 'idle'].includes(status);
+    const healthLabel = () => needsKey ? t('studio.health.key_required')
       : connected ? t('studio.health.ready')
-        : health.status === 'degraded' ? t('studio.health.degraded') : t('studio.health.loading');
-    setHealth(connected && (!health.auth_required || hasAuth) ? 'ok' : '', healthLabel);
+        : status === 'degraded' ? t('studio.health.degraded') : t('studio.health.loading');
+    setHealth(connected && !needsKey ? 'ok' : '', healthLabel);
     updateMetrics({ cache_items: health.cache_items || 0 });
   } catch (_) {
-    setHealth('error', t('studio.health.offline'));
+    setHealth('error', () => t('studio.health.offline'));
     return;
   }
 
@@ -1266,6 +1409,8 @@ async function refreshServiceState() {
   try {
     const statsResp = await apiFetch('/stats');
     if (statsResp.status === 401) {
+      void referenceRecorderController?.discard();
+      sharedVoices.reset();
       state.authRejected = true;
       state.hasCookieSession = false;
       updateAccessButton();
@@ -1291,21 +1436,42 @@ async function refreshServiceState() {
   }
 }
 
-function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
-  const model = currentModel();
-  return Object.freeze({
-    model: state.selectedModel,
-    text,
-    voice,
-    speed,
-    textNormalization: currentTextNormalization(),
-    engineParams: Object.freeze({ ...collectEngineParams(model) }),
+function referenceSnapshot(model, ming) {
+  if (sharedVoices.value) return {
+    promptAudioFile: null, promptText: '', supportsVoiceClone: true, supportsProfiles: true,
+    requiresPromptText: false, requiresPromptAudio: false,
+  };
+  const reference = {
     promptAudioFile: state.promptAudioFile,
     promptText: els.promptText.value.trim(),
     supportsVoiceClone: modelSupportsVoiceClone(model),
     supportsProfiles: modelSupportsProfiles(model),
     requiresPromptText: modelRequiresPromptText(model),
     requiresPromptAudio: modelRequiresPromptAudio(model),
+  };
+  if (!ming) return reference;
+  return {
+    ...reference,
+    promptAudioFile: ming.clone ? reference.promptAudioFile : null,
+    promptText: ming.clone ? reference.promptText : '',
+    supportsVoiceClone: ming.clone,
+    requiresPromptText: ming.clone,
+    requiresPromptAudio: ming.clone,
+  };
+}
+
+function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
+  const model = currentModel();
+  const ming = mingSelection();
+  return Object.freeze({
+    model: state.selectedModel,
+    text,
+    voice: sharedVoices.value || (ming ? '' : voice),
+    speed,
+    textNormalization: currentTextNormalization(),
+    engineParams: Object.freeze({ ...(ming?.params || engineParameters.collect()) }),
+    ...referenceSnapshot(model, ming),
+    waking: modelNeedsWake(model),
     autoplay,
   });
 }
@@ -1326,6 +1492,8 @@ function synthesizeHttp(text, voice, speed, autoplay = true) {
         },
         onProgress: setTranslatedDescriptor,
         onAuthRequired: () => {
+          void referenceRecorderController?.discard();
+          sharedVoices.reset();
           state.hasCookieSession = false;
           state.authRejected = true;
           showErrorPresentation(localErrorPresentation(descriptor('studio.error.session_expired')));
@@ -1360,22 +1528,19 @@ function readPromptAudioFile(file) {
 
 function streamSynthesisSnapshot(text, voice, speed) {
   const model = currentModel();
+  const ming = mingSelection();
   // Snapshot captures temporary-clone inputs before asynchronous preparation.
   return Object.freeze({
     text,
     model: state.selectedModel,
-    voice,
+    voice: sharedVoices.value || (ming ? '' : voice),
     speed: Number(speed),
     textNormalization: currentTextNormalization(),
     token: state.token,
-    engineParams: Object.freeze({ ...collectEngineParams(model) }),
-    promptAudioFile: state.promptAudioFile,
-    promptText: els.promptText.value.trim(),
-    supportsVoiceClone: modelSupportsVoiceClone(model),
-    supportsProfiles: modelSupportsProfiles(model),
-    requiresPromptText: modelRequiresPromptText(model),
-    modelId: model?.id || state.selectedModel,
-    prebufferSeconds: String(model?.id || state.selectedModel).startsWith('moss') ? 3.0 : 0.25,
+    engineParams: Object.freeze({ ...(ming?.params || engineParameters.collect()) }),
+    ...referenceSnapshot(model, ming),
+    waking: modelNeedsWake(model),
+    prebufferSeconds: model?.recommended_prebuffer_seconds,
   });
 }
 
@@ -1418,6 +1583,8 @@ function initializeStreamSynthesis() {
         localErrorPresentation(descriptor('studio.error.reference_audio_read_failed')),
       ),
       onSessionInvalid: () => {
+        void referenceRecorderController?.discard();
+        sharedVoices.reset();
         state.hasCookieSession = false;
         state.authRejected = true;
         showErrorPresentation(localErrorPresentation(descriptor('studio.error.session_expired')));
@@ -1454,19 +1621,15 @@ async function stopCurrent() {
   if (httpStop?.completion) void httpStop.completion;
   const streamStop = streamSynthesisController.stop();
   if (streamStop.completion) void streamStop.completion;
-  setTranslatedProgress('studio.synthesis.stopped', null, true);
+  setTranslatedProgress('studio.synthesis.stopped', null, false, { kind: 'warning' });
   updateButtons();
 }
 
 function downloadAudio() {
-  const stream = streamSynthesisController;
   const lastResult = audioOutputController.downloadableBlob;
-  const blob = stream.active
-    ? (stream.player?.buildWavBlob() || lastResult)
-    : (lastResult || stream.player?.buildWavBlob());
-  if (!blob) return;
+  if (!lastResult) return;
   audioOutputController.download({
-    blob,
+    blob: lastResult,
     filename: `angevoice_${new Date().toISOString().replace(/[:.]/g, '-')}.wav`,
   });
 }
@@ -1481,8 +1644,61 @@ function bindSpotlights() {
   });
 }
 
+async function saveAccessToken(token) {
+  if (!token) {
+    setTranslatedProgress('studio.session.token_required', null, true);
+    return;
+  }
+  try {
+    await createApiSession(token);
+    void referenceRecorderController?.discard();
+    sharedVoices.reset();
+    state.token = '';
+    state.authRejected = false;
+    state.hasCookieSession = true;
+    updateAccessButton();
+    if (!state.catalogLoaded) renderModelSelect();
+    els.tokenInput.value = '';
+    clearLegacyToken();
+    els.settingsDialog.close();
+    setTranslatedProgress('studio.session.saved');
+    refreshServiceState();
+  } catch (err) {
+    showPresentationError(err, descriptor('studio.error.session_save_failed'));
+  }
+}
+
+async function removeAccessToken() {
+  void referenceRecorderController?.discard();
+  try {
+    await clearApiSession();
+    void referenceRecorderController?.discard();
+    sharedVoices.reset();
+  } catch (error) {
+    showErrorPresentation(error?.presentation || localErrorPresentation(descriptor('studio.error.session_remove_failed')));
+    return;
+  }
+  state.token = '';
+  state.authRejected = false;
+  state.hasCookieSession = false;
+  updateAccessButton();
+  els.tokenInput.value = '';
+  clearLegacyToken();
+  setTranslatedProgress('studio.session.removed');
+  refreshServiceState();
+}
+
 function bindEvents() {
+  els.form.addEventListener('change', event => {
+    if (event.target.name === 'ming-task' || event.target === els.mingBackgroundType) {
+      void referenceRecorderController?.discard();
+      applyModelUi();
+      updateButtons();
+    }
+  });
   window.addEventListener('pagehide', event => {
+    void referenceRecorderController?.discard();
+    if (!event.persisted) sharedVoices.dispose();
     if (!event.persisted) referenceAudioPreviewController?.dispose();
     if (!event.persisted) httpSynthesisController?.dispose();
     if (!event.persisted) audioOutputController?.dispose();
@@ -1493,6 +1709,18 @@ function bindEvents() {
     // WebSocket remains single-owner; an active HTTP operation may be replaced.
     if (state.busy && !httpSynthesisController?.active) return;
     const text = els.text.value.trim();
+    const ming = mingSelection();
+    if (ming?.transport === 'offline' && Array.from(text).length > composeLimit(ming)) {
+      setTranslatedProgress('ming.too_long', { limit: composeLimit(ming) }, true);
+      els.text.focus();
+      return;
+    }
+    if (ming?.mixed && !ming.params.omni_background) {
+      els.mingScene.open = true;
+      setTranslatedProgress('ming.background_required', null, true);
+      els.mingBackground.focus();
+      return;
+    }
     if (!text) {
       setTranslatedProgress('studio.compose.text_required', null, true);
       return;
@@ -1501,13 +1729,13 @@ function bindEvents() {
       return;
     }
     state.selectedVoice = els.voice.value;
-    addRecent(state.selectedVoice);
+    if (!sharedVoices.value) addRecent(state.selectedVoice);
     renderVoices();
     if (streamSynthesisController.active || (httpSynthesisController?.active && els.streamToggle.checked)) {
       await stopCurrent();
     }
     const speed = currentModelSpeedValue();
-    if (els.streamToggle.checked) {
+    if (els.streamToggle.checked && !els.streamToggle.disabled && ming?.transport !== 'offline') {
       await synthesizeStream(text, state.selectedVoice, speed);
     } else {
       synthesizeHttp(text, state.selectedVoice, speed, true);
@@ -1520,7 +1748,7 @@ function bindEvents() {
       return;
     }
     state.selectedVoice = els.voice.value;
-    addRecent(state.selectedVoice);
+    if (!sharedVoices.value) addRecent(state.selectedVoice);
     synthesizeHttp(t('studio.preview.default_text'), state.selectedVoice, currentModelSpeedValue(), true);
   });
   els.stopBtn.addEventListener('click', stopCurrent);
@@ -1542,9 +1770,15 @@ function bindEvents() {
     state.selectedVoice = els.voice.value;
     renderVoices();
   });
+  document.getElementById('profile-manage').addEventListener('click', () => {
+    setZipVoiceExpanded(true);
+    els.zipvoiceDetails.scrollIntoView({ block: 'center' });
+    (state.selectedVoice ? els.zipvoiceProfileName : els.zipvoiceProfileId).focus({ preventScroll: true });
+  });
   els.zipvoiceToggle?.addEventListener('click', () => setZipVoiceExpanded(!state.zipvoiceExpanded));
   els.voiceSearch.addEventListener('input', renderVoices);
   els.promptAudio?.addEventListener('change', () => {
+    void referenceRecorderController?.discard();
     const file = els.promptAudio.files?.[0] || null;
     if (file && modelSupportsProfiles()) {
       selectZipVoiceTemporaryReference();
@@ -1554,8 +1788,8 @@ function bindEvents() {
   els.promptAudioPicker?.addEventListener('click', () => els.promptAudio?.click());
   els.recordReference?.addEventListener('click', () => referenceRecorderController?.start());
   els.stopRecordReference?.addEventListener('click', () => referenceRecorderController?.stop());
-  els.clearPromptAudio?.addEventListener('click', async () => {
-    if (referenceRecorderController?.active) await referenceRecorderController.discard();
+  els.clearPromptAudio?.addEventListener('click', () => {
+    void referenceRecorderController?.discard();
     setPromptAudioFile(null);
     if (els.promptAudio) {
       els.promptAudio.value = '';
@@ -1566,7 +1800,7 @@ function bindEvents() {
   });
   els.textNormalization?.addEventListener('change', () => {
     state.textNormalization = currentTextNormalization();
-    localStorage.setItem('angevoice.textNormalization.v1', state.textNormalization);
+    savePreference('angevoice.textNormalization.v1', state.textNormalization);
   });
   els.text.addEventListener('input', () => {
     updateDraft(els.text.value);
@@ -1578,49 +1812,7 @@ function bindEvents() {
   els.metricsToggle.addEventListener('click', () => {
     setMetricsCollapsed(!state.metricsCollapsed);
   });
-  const openAccessDialog = () => {
-    els.tokenInput.value = state.token;
-    els.settingsDialog.showModal();
-  };
-  els.settingsBtn.addEventListener('click', openAccessDialog);
-  els.accessBtn.addEventListener('click', openAccessDialog);
-  els.saveTokenBtn.addEventListener('click', async () => {
-    const token = els.tokenInput.value.trim();
-    if (!token) {
-      setTranslatedProgress('studio.session.token_required', null, true);
-      return;
-    }
-    try {
-      await createApiSession(token);
-      state.token = '';
-      state.authRejected = false;
-      state.hasCookieSession = true;
-      updateAccessButton();
-      els.tokenInput.value = '';
-      localStorage.removeItem('angevoice.apiToken.v1');
-      els.settingsDialog.close();
-      setTranslatedProgress('studio.session.saved');
-      refreshServiceState();
-    } catch (err) {
-      showPresentationError(err, descriptor('studio.error.session_save_failed'));
-    }
-  });
-  els.clearTokenBtn.addEventListener('click', async () => {
-    try {
-      await clearApiSession();
-    } catch (error) {
-      showErrorPresentation(error?.presentation || localErrorPresentation(descriptor('studio.error.session_remove_failed')));
-      return;
-    }
-    state.token = '';
-    state.authRejected = false;
-    state.hasCookieSession = false;
-    updateAccessButton();
-    els.tokenInput.value = '';
-    localStorage.removeItem('angevoice.apiToken.v1');
-    setTranslatedProgress('studio.session.removed');
-    refreshServiceState();
-  });
+  bindAccessDialog(els, { save: saveAccessToken, remove: removeAccessToken });
   document.addEventListener('angevoice:locale-changed', () => {
     localizeTransientCopy();
     if (!state.composeTextEdited) {
@@ -1630,7 +1822,7 @@ function bindEvents() {
     setMetricsCollapsed(state.metricsCollapsed);
     setZipVoiceExpanded(state.zipvoiceExpanded);
     voiceProfileController?.renderCopy();
-    applyModelUi();
+    renderModelSelect();
     renderVoiceTabs();
     renderVoices();
     renderFavorite();
@@ -1665,7 +1857,6 @@ function init() {
   initializeStreamSynthesis();
   initializeReferenceAudioPreview();
   initializeReferenceAudioFileChooser();
-  initializeVoiceProfileController();
   initializeReferenceRecorder();
   applyStreamToggleState();
   applyTheme(state.theme);

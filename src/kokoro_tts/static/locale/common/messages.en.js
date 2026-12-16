@@ -1,4 +1,5 @@
 export const messages = Object.freeze({
+    'error.zipvoice_assets_offline': 'ZipVoice files are missing or cannot be verified offline. Copy the entire verified model folder, including the original assets_status.json, from a trusted installation, or download and verify the files online.',
     'language.current': 'English',
     'language.zh': '简体中文',
     'language.en': 'English',

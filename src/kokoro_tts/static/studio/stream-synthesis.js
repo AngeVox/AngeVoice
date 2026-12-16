@@ -25,7 +25,7 @@ function immutableSnapshot(source) {
     supportsVoiceClone: Boolean(source.supportsVoiceClone),
     supportsProfiles: Boolean(source.supportsProfiles),
     requiresPromptText: Boolean(source.requiresPromptText),
-    modelId: String(source.modelId || source.model || ''),
+    waking: Boolean(source.waking),
     prebufferSeconds: Number(source.prebufferSeconds) || 0.25,
   });
 }
@@ -161,12 +161,18 @@ export function createStreamSynthesisController({
     return completion;
   };
 
-  const cleanup = (operation, hadError) => {
+  const cleanup = (operation, hadError, completed = false) => {
     if (!isCurrent(operation)) return false;
     operation.cleaned = true;
     isolateSocket(operation.socket);
     closeSocket(operation.socket);
     current = null;
+    // A successful stream may still be playing its queued tail. All other
+    // terminal paths must stop immediately and discard their partial PCM.
+    if (!completed) {
+      player = null;
+      operation.player.dispose();
+    }
     setBusy(false);
     onStateChange();
     if (!hadError) onRefresh();
@@ -175,6 +181,11 @@ export function createStreamSynthesisController({
 
   const bindSocket = operation => {
     const { socket, snapshot, promptAudio } = operation;
+    const incomplete = () => {
+      emit(operation.player.hasAudio ? 'studio.stream.closed_partial' : 'studio.stream.closed_empty',
+        null, { isError: true, kind: 'warning' });
+      cleanup(operation, true);
+    };
 
     socket.onopen = () => {
       if (!isCurrent(operation)) return;
@@ -214,29 +225,38 @@ export function createStreamSynthesisController({
       try {
         if (message.request_id) operation.requestId = message.request_id;
         if (message.type === 'started') {
+          if (totalAudioChunks) return incomplete();
           totalSegments = message.segments || 0;
           totalAudioChunks = 0;
-          const prebuffer = message.recommended_prebuffer_seconds || snapshot.prebufferSeconds;
+          const prebuffer = message.recommended_prebuffer_seconds ?? snapshot.prebufferSeconds;
           operation.player.setPrebuffer(prebuffer);
+          if (message.fallback_from === 'native') {
+            operation.fallback = true;
+            emit('ming.fallback', null, { kind: 'loading', sticky: true });
+            return;
+          }
           emit('studio.stream.started', {
             segments: totalSegments,
             prebuffer: operation.player.prebufferSeconds.toFixed(2),
           }, { kind: 'loading', sticky: true });
         } else if (message.type === 'audio') {
-          totalAudioChunks = Number(message.index) + 1;
+          if (message.index !== totalAudioChunks || !message.data) return incomplete();
           operation.player.enqueuePCM(message.data, message.sample_rate, message.channels);
+          totalAudioChunks += 1;
           const params = {
             chunks: totalAudioChunks,
             segments: totalSegments || '-',
             buffered: operation.player.bufferedSeconds().toFixed(2),
           };
-          if (operation.player.underrunCount) {
+          if (operation.player.underrunCount > operation.lastUnderruns) {
+            operation.lastUnderruns = operation.player.underrunCount;
             emit('studio.stream.audio_received_underrun', {
               ...params,
               underruns: operation.player.underrunCount,
             }, { kind: 'loading', sticky: true });
           } else {
-            emit('studio.stream.audio_received', params, { kind: 'loading', sticky: true });
+            emit(operation.fallback ? 'studio.stream.fallback_buffered' : 'studio.stream.audio_received',
+              params, { kind: 'loading', sticky: true });
           }
         } else if (message.type === 'progress' && message.stage === 'waiting_audio') {
           const elapsed = Number(message.elapsed_seconds || 0);
@@ -247,22 +267,25 @@ export function createStreamSynthesisController({
           }
         } else if (message.type === 'done') {
           terminalReceived = true;
-          operation.terminalReceived = true;
+          if (!totalAudioChunks
+            || (message.total_audio_chunks != null && message.total_audio_chunks !== totalAudioChunks)
+            || (totalSegments && message.total_segments != null && message.total_segments !== totalSegments)) {
+            return incomplete();
+          }
           const finalBlob = operation.player.buildWavBlob();
-          if (finalBlob) onBlob(finalBlob, { autoplay: false });
-          emit('studio.stream.completed', {
+          if (!finalBlob) return incomplete();
+          onBlob(finalBlob, { autoplay: false });
+          emit(operation.fallback ? 'studio.stream.fallback_completed' : 'studio.stream.completed', {
             segments: message.total_segments || totalSegments,
             chunks: message.total_audio_chunks || totalAudioChunks,
           });
-          cleanup(operation, false);
+          cleanup(operation, false, true);
         } else if (message.type === 'cancelled') {
           terminalReceived = true;
-          operation.terminalReceived = true;
-          emit('studio.synthesis.stopped', null, { isError: true });
+          emit('studio.synthesis.stopped', null, { kind: 'warning' });
           cleanup(operation, false);
         } else if (message.type === 'error' || message.type === 'segment_error') {
           terminalReceived = true;
-          operation.terminalReceived = true;
           onServerError(message);
           cleanup(operation, true);
         }
@@ -274,6 +297,7 @@ export function createStreamSynthesisController({
 
     socket.onerror = event => {
       if (!isCurrent(operation)) return;
+      if (operation.player.hasAudio) return incomplete();
       onSocketError(event);
       cleanup(operation, true);
     };
@@ -285,14 +309,7 @@ export function createStreamSynthesisController({
         cleanup(operation, true);
         return;
       }
-      if (!operation.terminalReceived && operation.player.hasAudio) {
-        const partialBlob = operation.player.buildWavBlob();
-        if (partialBlob) onBlob(partialBlob, { autoplay: false });
-        emit('studio.stream.closed_partial', null, { isError: true, kind: 'warning' });
-      } else if (!operation.terminalReceived) {
-        emit('studio.stream.closed_empty', null, { isError: true });
-      }
-      cleanup(operation, !operation.terminalReceived);
+      incomplete();
     };
   };
 
@@ -303,8 +320,8 @@ export function createStreamSynthesisController({
       const operationGeneration = ++generation;
       setBusy(true);
       emit(
-        snapshot.supportsProfiles
-          ? 'studio.stream.connecting_conditioned'
+        snapshot.waking ? 'studio.synthesis.waking'
+          : snapshot.supportsProfiles ? 'studio.stream.connecting_conditioned'
           : 'studio.stream.connecting',
         null,
         { kind: 'loading', sticky: true },
@@ -407,7 +424,8 @@ export function createStreamSynthesisController({
         snapshot,
         promptAudio,
         requestId: '',
-        terminalReceived: false,
+        fallback: false,
+        lastUnderruns: 0,
         restCancelSent: false,
         cleaned: false,
       };
@@ -422,21 +440,25 @@ export function createStreamSynthesisController({
       const stopGeneration = ++generation;
       const operation = current;
       const hadWork = Boolean(operation || player?.playing);
-      if (player) player.stop();
+      if (!operation && player) player.stop();
       const completion = operation
         ? detachOperation(operation, { refreshGeneration: stopGeneration })
         : Promise.resolve(null);
+      if (operation) {
+        player = null;
+        operation.player.dispose();
+      }
       setBusy(false);
       onStateChange();
       return Object.freeze({ stopped: hadWork, completion });
     },
 
     retirePlayer() {
+      const retired = Boolean(player);
       const stopped = current ? controller.stop() : {
         stopped: false,
         completion: Promise.resolve(null),
       };
-      const retired = Boolean(player);
       if (player) {
         const retiring = player;
         player = null;

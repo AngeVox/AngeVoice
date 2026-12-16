@@ -22,9 +22,11 @@ class AdminConfigField:
     rebuild_moss: bool = False
     advanced: bool = False
     help: str = ""
+    strict_integer: bool = False
 
     def as_schema(self) -> dict[str, Any]:
         return {
+            **({"strict_integer": True} if self.strict_integer else {}),
             "key": self.key,
             "env": self.env,
             "label": self.label,

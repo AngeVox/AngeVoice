@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import suppress
+from threading import Event
 from typing import Any, TYPE_CHECKING
 
 from fastapi import HTTPException
@@ -13,7 +15,9 @@ from starlette.concurrency import run_in_threadpool
 from ..audio import encode_audio_segment
 from ..audio_formats import transcode_wav_bytes
 from ..contracts import SynthesisRequest, SynthesisResult
+from ..engines.capabilities import capabilities_for
 from ..validation import validate_model_speed
+from ..workers.ownership import CommandScope, OfflineCommandCancelled, command_scope, current_scope
 from .request_preparation import PreparedSynthesisRequest, RequestPreparation, adapter_kwargs
 
 if TYPE_CHECKING:
@@ -46,10 +50,10 @@ class SynthesisService:
         parent_request_id: str = "",
     ) -> SynthesisRequest:
         preparation = RequestPreparation(self.state, model_id, text_normalization, request_id)
-        clean_text = preparation.text(text)
+        generation = preparation.generation(parameter_source, engine_params)
+        clean_text = preparation.task_text(text, generation)
         clean_speed = validate_model_speed(preparation.model_id, speed)
         fmt = self.state.normalize_response_format(response_format)
-        generation = preparation.generation(parameter_source, engine_params)
         condition = preparation.resolve_condition(
             voice,
             prompt_audio_path=prompt_audio_path,
@@ -71,7 +75,14 @@ class SynthesisService:
             parent_request_id=parent_request_id,
         )
 
-    def response_result(self, request: SynthesisRequest) -> SynthesisResult:
+    def response_result(self, request: SynthesisRequest, *, cancel_check=None, deadline=None) -> SynthesisResult:
+        def check():
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("合成请求已过期")
+            if cancel_check is not None and cancel_check():
+                raise HTTPException(status_code=499, detail="请求已取消")
+
+        check()
         runtime_model_id = getattr(request, "runtime_model_id", "") or request.model_id
         prompt_key = self.state.prompt_audio_cache_id(request.model_id, request.condition.cache_audio_id)
         key = self.state.cache_key(
@@ -90,31 +101,67 @@ class SynthesisService:
             return SynthesisResult(cached[0], cached[1], request.model_id, request.request_id, {"cache_hit": True})
 
         with self.state.model_manager.borrow(runtime_model_id) as engine:
-            if request.condition.is_reference_conditioned and not self.state.engine_supports_voice_clone(engine):
+            check()
+            if request.condition.is_reference_conditioned and not capabilities_for(request.model_id, self.cfg).voice_clone_supported:
                 raise HTTPException(status_code=400, detail="当前模型不支持参考音频克隆")
             if request.response_format == "pcm":
-                kwargs = adapter_kwargs(engine.synthesize_array, request)
+                kwargs = adapter_kwargs(engine.synthesize_array, request, cancel_check=cancel_check, deadline=deadline)
                 wav = engine.synthesize_array(text=request.text, voice=request.voice, speed=request.speed, **kwargs)
                 sample_rate = int(getattr(engine, "sample_rate", self.cfg.sample_rate))
                 result = (encode_audio_segment(wav, "pcm_s16le", sample_rate), "audio/pcm")
             elif request.response_format in {"mp3", "ogg_opus", "m4a"}:
-                kwargs = adapter_kwargs(engine.synthesize, request)
+                kwargs = adapter_kwargs(engine.synthesize, request, cancel_check=cancel_check, deadline=deadline)
                 wav_bytes = engine.synthesize(text=request.text, voice=request.voice, speed=request.speed, **kwargs)
                 result = transcode_wav_bytes(wav_bytes, self.cfg, request.response_format)
             else:
-                kwargs = adapter_kwargs(engine.synthesize, request)
+                kwargs = adapter_kwargs(engine.synthesize, request, cancel_check=cancel_check, deadline=deadline)
                 result = (engine.synthesize(text=request.text, voice=request.voice, speed=request.speed, **kwargs), "audio/wav")
-        self.state.cache_set(key, result, text=request.text)
+        check()
+        scope = current_scope()
+        if scope is None:
+            self.state.cache_set(key, result, text=request.text)
+        else:
+            scope.pending_cache_key = key
         return SynthesisResult(result[0], result[1], request.model_id, request.request_id, {"cache_hit": False})
 
     def response_bytes(self, request: SynthesisRequest) -> tuple[bytes, str]:
-        return self.response_result(request).as_response_tuple()
+        scope = current_scope()
+        return self.response_result(
+            request, cancel_check=scope.cancelled if scope else None, deadline=scope.deadline if scope else None,
+        ).as_response_tuple()
 
     def _is_cancelled(self, request: SynthesisRequest) -> bool:
         parent_id = getattr(request, "parent_request_id", "")
         return self.state.is_cancelled(request.request_id) or bool(parent_id and self.state.is_cancelled(parent_id))
 
+    async def _run_owned(self, request: SynthesisRequest, deadline: float) -> tuple[tuple[bytes, str], str | None]:
+        stopping = Event()
+        scope = CommandScope(deadline, lambda: stopping.is_set() or self._is_cancelled(request),
+                             getattr(request, "worker_receipt", {}))
+        if request.condition.is_reference_conditioned:
+            scope.reference_model = request.model_id
+        scope.receipt.clear()
+        with command_scope(scope):
+            task = asyncio.create_task(run_in_threadpool(self.response_bytes, request))
+        try:
+            result = await asyncio.shield(task)
+            scope.check()
+            return result, scope.pending_cache_key
+        except (asyncio.CancelledError, TimeoutError):
+            # A cancelled asyncio wrapper does not stop a native thread. Retain the
+            # upload, admission slot and reservation until this exact owner exits.
+            stopping.set()
+            with suppress(Exception):
+                await asyncio.shield(task)
+            raise
+
     async def response_threaded(self, request: SynthesisRequest) -> tuple[bytes, str]:
+        with self.state.reserve_request_id(request.request_id):
+            return await self._response_threaded(request)
+
+    async def _response_threaded(self, request: SynthesisRequest) -> tuple[bytes, str]:
+        deadline = time.monotonic() + self.cfg.request_timeout_seconds
+        published = False
         start = time.perf_counter()
         self.state.inc_stat("requests_total")
         self.state.inc_stat("characters_total", len(request.text or ""))
@@ -129,17 +176,20 @@ class SynthesisService:
             voice_condition=request.condition.as_dict(),
         )
         try:
-            async with self.state.tts_semaphore:
-                if self._is_cancelled(request):
-                    self.state.finish_request(request.request_id, "cancelled")
-                    raise HTTPException(status_code=499, detail="请求已取消")
-                self.state.mark_request(request.request_id, "running")
-                result = await asyncio.wait_for(
-                    run_in_threadpool(self.response_bytes, request),
-                    timeout=self.cfg.request_timeout_seconds,
-                )
-                if self._is_cancelled(request):
-                    raise HTTPException(status_code=499, detail="请求已取消")
+            try:
+                async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                    async with self.state.tts_semaphore:
+                        if self._is_cancelled(request):
+                            raise OfflineCommandCancelled()
+                        self.state.mark_request(request.request_id, "running")
+                        result, cache_key = await self._run_owned(request, deadline)
+            except OfflineCommandCancelled as exc:
+                raise HTTPException(status_code=499, detail="请求已取消") from exc
+            self.state.commit_synthesis(request.request_id, parent_id=getattr(request, "parent_request_id", ""),
+                                        deadline=deadline)
+            published = True
+            if cache_key is not None:
+                self.state.cache_set(cache_key, result, text=request.text)
             elapsed = time.perf_counter() - start
             done_extra = {"elapsed_seconds": round(elapsed, 3), "bytes": len(result[0])}
             if self.cfg.save_outputs:
@@ -159,14 +209,15 @@ class SynthesisService:
                     self.state.inc_stat("outputs_save_errors_total")
                     done_extra["output_save_failed"] = True
                     logger.warning("合成音频保存失败：%s", type(exc).__name__, extra={"request_id": request.request_id})
-                if self._is_cancelled(request):
-                    raise HTTPException(status_code=499, detail="请求已取消")
             self.state.inc_stat("requests_ok")
             self.state.inc_stat("audio_bytes_total", len(result[0]))
             self.state.inc_stat("synthesis_seconds_total", elapsed)
             self.state.latency_tracker.record(elapsed)
             self.state.finish_request(request.request_id, "done", **done_extra)
             return result
+        except asyncio.CancelledError:
+            self.state.finish_request(request.request_id, "done" if published else "cancelled")
+            raise
         except HTTPException as exc:
             self.state.inc_stat("requests_error")
             status = "cancelled" if exc.status_code == 499 else "error"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 
@@ -15,11 +15,13 @@ from ..admin_auth import (
     parse_basic_header as _parse_basic_header,
     safe_compare as _safe_compare,
 )
+from ..contracts.errors import EngineError, OfflineAssetError
 from ..service_state import ServiceState
+from ..validation import offline_asset_detail
 from ..model_assets import ModelAssetService
 from ..diagnostics import build_diagnostics_bundle
 from ..update_checker import UpdateChecker
-from ..admin_config import export_env_patch, schema_payload
+from ..admin_config import ADMIN_CONFIG_FIELDS, export_env_patch, schema_payload
 from .admin_models import (
     AdminApiKeyAction,
     AdminAssetRepairAction,
@@ -48,10 +50,18 @@ def create_admin_router(state: ServiceState) -> APIRouter:
     model_assets = ModelAssetService(cfg)
     update_checker = UpdateChecker(cfg)
     config_write_lock = asyncio.Lock()
+    # The live cfg is mutable. Compare restart-only settings with this
+    # worker's startup values, not the last PATCH or browser session.
+    startup = {
+        key: getattr(cfg, key, field.default)
+        for key, field in ADMIN_CONFIG_FIELDS.items() if field.restart
+    }
 
     def _apply_config_change(apply_values, values) -> dict:
         """在同一工作线程完成配置写入和必要重建；调用方串行提交。"""
         changed, restart_required, rebuild_moss = apply_values(cfg, values)
+        if {"model_idle_timeout_seconds", "model_idle_check_interval"}.intersection(changed):
+            state.model_manager.refresh_idle_timer()
         rebuilt: list[str] = []
         if rebuild_moss:
             rebuild_targets = set()
@@ -85,9 +95,12 @@ def create_admin_router(state: ServiceState) -> APIRouter:
 
     @router.get("/admin/api/status")
     def admin_status(_=Depends(verify_admin)):
+        models = state.model_manager.list_models()
         return {
             "current_model": state.model_manager.current_model_id,
-            "models": state.model_manager.list_models(),
+            "models": models,
+            "asset_setup": model_assets.setup_guides(models, state.model_manager.registry),
+            "asset_distribution": model_assets.weight_distribution(models, state.model_manager.registry),
             "cache_items": state.cache_size(),
             "cache_bytes": state.cache_bytes(),
             "active_requests": state.request_snapshot(limit=50),
@@ -133,11 +146,16 @@ def create_admin_router(state: ServiceState) -> APIRouter:
 
     @router.get("/admin/api/config")
     def admin_get_config(_=Depends(verify_admin)):
-        return admin_config_payload(cfg)
+        payload = admin_config_payload(cfg)
+        payload["pending_restart_fields"] = [
+            key for key, value in startup.items() if payload["values"][key] != value
+        ]
+        payload["config"]["cpu_limit"]["active_concurrency"] = startup["max_concurrent_requests"]
+        return payload
 
     @router.get("/admin/api/config/schema")
     async def admin_get_config_schema(_=Depends(verify_admin)):
-        return schema_payload()
+        return schema_payload(cfg)
 
     @router.get("/admin/api/config/env")
     def admin_get_config_env(_=Depends(verify_admin)):
@@ -167,9 +185,18 @@ def create_admin_router(state: ServiceState) -> APIRouter:
         result["cleared"] = result["cleared_cache_items"]
         return result
 
+    async def _run_model_action(action, *args, **kwargs):
+        try:
+            return await run_in_threadpool(action, *args, **kwargs)
+        except (EngineError, OfflineAssetError) as exc:
+            detail = offline_asset_detail(exc)
+            if not detail:
+                raise
+            raise HTTPException(status_code=503, detail=detail) from exc
+
     @router.post("/admin/api/models/switch")
     async def admin_switch_model(req: AdminSwitchModelAction, _=Depends(verify_admin)):
-        result = await run_in_threadpool(
+        result = await _run_model_action(
             state.model_manager.switch_model,
             req.model,
             unload_previous=req.unload_previous,
@@ -191,7 +218,7 @@ def create_admin_router(state: ServiceState) -> APIRouter:
 
     @router.post("/admin/api/models/{model_id}/load")
     async def admin_load_model(model_id: str, _=Depends(verify_admin)):
-        engine = await run_in_threadpool(state.model_manager.get_engine, model_id, load=True)
+        engine = await _run_model_action(state.model_manager.get_engine, model_id, load=True)
         metadata = await run_in_threadpool(engine.metadata) if hasattr(engine, "metadata") and callable(engine.metadata) else {}
         return {"ok": True, "model": metadata}
 
@@ -205,7 +232,11 @@ def create_admin_router(state: ServiceState) -> APIRouter:
 
     @router.get("/admin/api/assets")
     async def admin_asset_status(full_verify_zipvoice: bool = False, _=Depends(verify_admin)):
-        return await run_in_threadpool(model_assets.status, full_verify_zipvoice=full_verify_zipvoice)
+        return await run_in_threadpool(
+            model_assets.status,
+            full_verify_zipvoice=full_verify_zipvoice,
+            registry=state.model_manager.registry,
+        )
 
     @router.get("/admin/api/diagnostics/bundle")
     async def admin_diagnostics_bundle(_=Depends(verify_admin)):
@@ -219,13 +250,12 @@ def create_admin_router(state: ServiceState) -> APIRouter:
     @router.post("/admin/api/assets/{model_id}/repair")
     async def admin_repair_assets(model_id: str, req: AdminAssetRepairAction | None = None, _=Depends(verify_admin)):
         force = bool(req.force_unload) if req else False
-        target_id = state.model_manager.normalize_model_id(model_id)
-        await run_in_threadpool(state.model_manager.unload_model, target_id, force=force, raise_if_busy=True)
-        state.cache_clear()
         try:
-            repaired = await run_in_threadpool(model_assets.repair, model_id)
+            target_id = model_assets.repair_target(model_id)
+            await run_in_threadpool(state.model_manager.unload_model, target_id, force=force, raise_if_busy=True)
+            state.cache_clear()
+            repaired = await _run_model_action(model_assets.repair, target_id)
         except ValueError as exc:
-            from fastapi import HTTPException
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         repaired["resource_status"] = await run_in_threadpool(state.resource_snapshot)
         return repaired

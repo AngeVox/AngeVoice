@@ -239,6 +239,7 @@ def test_first_and_continuous_pcm_chunks_preserve_decode_channel_and_schedule_co
           contextCount: h.contexts.length,
           requestedSampleRate: context.options.sampleRate,
           actualSampleRate: player.sampleRate,
+          wavRate: new DataView(await player.buildWavBlob().arrayBuffer()).getUint32(24, true),
           channels: player.channels,
           resumeCount: context.resumeCount,
           firstStart: first.startTimes[0],
@@ -258,6 +259,8 @@ def test_first_and_continuous_pcm_chunks_preserve_decode_channel_and_schedule_co
     assert result["contextCount"] == 1
     assert result["requestedSampleRate"] == 16000
     assert result["actualSampleRate"] == 48000
+    assert result["wavRate"] == 16000
+    assert result["firstDuration"] == 2 / 16000
     assert result["channels"] == 2
     assert result["resumeCount"] == 1
     assert result["firstStart"] == 10.5
@@ -576,7 +579,8 @@ def test_app_composes_player_through_the_stream_lifecycle_controller() -> None:
     assert "state.streamPlaying" not in app
     assert "streamPlaying:" not in app
     assert "Boolean(streamSynthesisController?.player?.playing)" in app
-    assert "streamSynthesisController?.player?.hasAudio" in app
+    assert "streamSynthesisController?.player?.hasAudio" not in app
+    assert "els.downloadBtn.disabled = !audioOutputController?.downloadableBlob;" in app
     assert "state.currentPlayer" not in app
     assert "state.currentWs" not in app
     assert "if (!event.persisted) streamSynthesisController?.dispose();" in app

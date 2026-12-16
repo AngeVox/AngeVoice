@@ -138,3 +138,28 @@ def test_2615_service_state_parts_do_not_import_routes():
 
     for module in (cache_state, model_registry, request_registry, resource_state, stats_state):
         assert "routes" not in module.__dict__
+
+
+def test_output_retention_preserves_legacy_and_external_audio(tmp_path):
+    state = ServiceState(TTSConfig(output_dir=tmp_path, save_outputs=True, output_max_files=2))
+    def save(audio):
+        return state.save_generated_output(
+            request_id="same", audio_bytes=audio, response_format="wav",
+            media_type="audio/wav", model_id="kokoro", voice="default",
+        )
+    first = save(b"first")
+    assert first is not None
+    import os
+    os.utime(first, (1, 1))
+    unmanaged = first.parent / "user-reference.wav"
+    unmanaged.write_bytes(b"reference")
+    legacy = tmp_path / "legacy.wav"
+    legacy.write_bytes(b"legacy")
+    second = save(b"second")
+    third = save(b"third")
+    assert len({first, second, third}) == 3
+    assert not first.exists()
+    assert second.read_bytes() == b"second"
+    assert third.read_bytes() == b"third"
+    assert unmanaged.read_bytes() == b"reference"
+    assert legacy.read_bytes() == b"legacy"

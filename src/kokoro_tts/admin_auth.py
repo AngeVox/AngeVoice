@@ -7,8 +7,9 @@ import binascii
 import secrets
 
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
-from .admin_credentials import AdminCredentialStore
+from .admin_credentials import AdminCredentialStore, AdminCredentialStoreError
 from .admin_bootstrap import admin_password, admin_username
 from .security import verify_browser_request_origin
 
@@ -83,9 +84,16 @@ def make_verify_admin(cfg):
             raise HTTPException(status_code=401, detail="需要登录", headers=auth_headers())
         supplied_username, supplied_password = parsed
 
-        if credential_store.exists():
-            valid = credential_store.verify(_decode_basic_component(supplied_username), _decode_basic_component(supplied_password))
-        else:
+        try:
+            valid = await run_in_threadpool(
+                credential_store.verify_persisted,
+                _decode_basic_component(supplied_username), _decode_basic_component(supplied_password),
+            )
+        except AdminCredentialStoreError as exc:
+            raise HTTPException(
+                status_code=503, detail="管理凭据存储不可用，请在服务器上恢复权限或备份后重试"
+            ) from exc
+        if valid is None:
             expected_password = admin_password()
             if not expected_password:
                 raise HTTPException(status_code=503, detail="未配置管理后台密码")

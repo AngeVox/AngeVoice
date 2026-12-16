@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 import os
 import urllib.error
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
+from time import monotonic
 
 from .model_source_probe import open_probe
 
@@ -231,7 +234,54 @@ def _probe_reachability(config) -> tuple[bool, bool]:
     return hf_ok, ms_ok
 
 
-def resolve_model_source(config) -> str:
+def _probe_artifact_sample(url: str, size: int, timeout: float) -> float | None:
+    amount = min(size, 64 * 1024)
+    if amount < 4:
+        return None
+    started = monotonic()
+    try:
+        with open_probe(url, timeout=timeout, sample_bytes=amount) as response:
+            if (response.status != 206
+                    or response.headers.get("Content-Range") != f"bytes 0-{amount - 1}/{size}"):
+                return None  # Never read a response that ignores Range.
+            sample = response.read(amount)
+            if len(sample) != amount or not sample.startswith(b"GGUF"):
+                return None
+    except Exception as exc:
+        logger.debug("Model artifact sample failed: error_type=%s", type(exc).__name__)
+        return None
+    return monotonic() - started
+
+
+def _prefer_artifact_source(urls: Mapping[str, str], size: int, timeout: float) -> str | None:
+    # Same server and proxy environment as the download. Keep the old source
+    # policy for ties or inconclusive samples. Never race two full downloads.
+    if len(urls) < 2:
+        return None
+    pool = ThreadPoolExecutor(max_workers=min(2, len(urls)), thread_name_prefix="model-source")
+    pending = {pool.submit(_probe_artifact_sample, url, size, timeout): source
+               for source, url in urls.items()}
+    try:
+        finished, _ = wait(pending, timeout=timeout)
+        ranked = sorted((elapsed, pending[task]) for task in finished
+                        if (elapsed := task.result()) is not None)
+        if len(ranked) == 1 or (len(ranked) >= 2 and ranked[1][0] >= ranked[0][0] * 1.25):
+            return ranked[0][1]
+        return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _resolve_generic_auto_source(config) -> str:
+    hf_ok, ms_ok = _probe_reachability(config)
+    if ms_ok and not hf_ok:
+        return "modelscope"
+    if hf_ok and not ms_ok:
+        return "huggingface"
+    return "modelscope" if _detect_country(config) in _CHINA_COUNTRY_CODES else "huggingface"
+
+
+def resolve_model_source(config, *, artifact_urls: Mapping[str, str] | None = None, artifact_size: int = 0) -> str:
     """解析实际使用的模型源。
 
     显式设置 ``ANGEVOICE_MODEL_SOURCE=huggingface/modelscope/offline`` 时直接优先。
@@ -245,28 +295,19 @@ def resolve_model_source(config) -> str:
             logger.info("Model source resolved: offline; automatic model download is disabled")
         return mode
 
+    if artifact_urls:
+        timeout = float(getattr(config, "model_source_probe_timeout_seconds", 1.5) or 1.5)
+        measured = _prefer_artifact_source(artifact_urls, artifact_size, timeout)
+        if measured:
+            logger.info("Model source resolved: provider=%s (artifact sample)", measured)
+            return measured
+
     cached = str(getattr(config, "model_source_effective", "") or "").strip().lower()
     if cached in {"huggingface", "modelscope", "offline"}:
         logger.debug("Using cached model source: %s", cached)
         return cached
 
-    hf_ok, ms_ok = _probe_reachability(config)
-    if ms_ok and not hf_ok:
-        source = "modelscope"
-    elif hf_ok and not ms_ok:
-        source = "huggingface"
-    else:
-        country = _detect_country(config)
-        if country in _CHINA_COUNTRY_CODES:
-            source = "modelscope"
-        elif hf_ok:
-            source = "huggingface"
-        elif ms_ok:
-            source = "modelscope"
-        else:
-            # 最后兜底：Hugging Face 仍是上游默认源，但只在可达性
-            # 和地区判断都失败后使用。
-            source = "huggingface"
+    source = _resolve_generic_auto_source(config)
     config.model_source_effective = source
     logger.info(
         "Model source resolved: provider=%s",
@@ -344,29 +385,22 @@ def _log_provider_failure_for_fallback(
     )
 
 
-def _generic_download_plan(config, *, hf_attr: str, ms_attr: str) -> list[tuple[str, str]]:
-    source = resolve_model_source(config)
-    hf_repo = str(getattr(config, hf_attr, "") or "").strip()
-    ms_repo = str(getattr(config, ms_attr, "") or "").strip()
-    plan: list[tuple[str, str]] = []
-
-    def add(kind: str, repo: str) -> None:
-        if repo and (kind, repo) not in plan:
-            plan.append((kind, repo))
-
+def model_download_order(source: str) -> tuple[str, ...]:
+    """Return the resolved source followed by its fallback source."""
     if source == "offline":
-        return plan
-    if source == "modelscope":
-        add("modelscope", ms_repo)
-        add("huggingface", hf_repo)
-    elif source == "huggingface":
-        add("huggingface", hf_repo)
-        # 部分模型默认只有 ModelScope 仓库配置，HF 未配置或失败时仍需兜底。
-        add("modelscope", ms_repo)
-    else:
-        add("modelscope", ms_repo)
-        add("huggingface", hf_repo)
-    return plan
+        return ()
+    if source == "huggingface":
+        return ("huggingface", "modelscope")
+    return ("modelscope", "huggingface")
+
+
+def _generic_download_plan(config, *, hf_attr: str, ms_attr: str) -> list[tuple[str, str]]:
+    repositories = {
+        "huggingface": str(getattr(config, hf_attr, "") or "").strip(),
+        "modelscope": str(getattr(config, ms_attr, "") or "").strip(),
+    }
+    order = model_download_order(resolve_model_source(config))
+    return [(source, repositories[source]) for source in order if repositories[source]]
 
 
 def _kokoro_download_plan(config, *, managed: bool) -> list[tuple[str, str, str | None]]:

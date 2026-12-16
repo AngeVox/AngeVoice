@@ -26,48 +26,25 @@ curl http://localhost:8102/v1/models
 
 ## Default behavior / 默认行为
 
-The default `docker-compose.yml` is conservative:
+Kokoro uses CUDA. MOSS and ZipVoice try CUDA first and can fall back to CPU. CosyVoice 3 and Ming-Omni use CUDA 11.8 libraries. After generating audio, check the actual device in Admin. Offline users need the ZipVoice PyTorch weights for CUDA.
 
-默认 `docker-compose.yml` 是保守配置：
+Kokoro 使用 CUDA。MOSS 和 ZipVoice 优先尝试 CUDA，默认允许回退到 CPU。CosyVoice 3 和 Ming-Omni 使用 CUDA 11.8 运行库。生成后请在管理后台查看实际设备。离线使用 ZipVoice CUDA 需要提前准备 PyTorch 权重。
 
-```env
-KOKORO_DEVICE=cuda
-ANGEVOICE_ENABLED_MODELS=kokoro,moss,zipvoice
-MOSS_EXECUTION_PROVIDER=cpu
-MOSS_CUDA_ENABLED=false
-MOSS_PROCESS_ISOLATION_ENABLED=true
-MOSS_REALTIME_STREAMING_DECODE=true
-MOSS_SEGMENT_LENGTH=120
+## Keeping CPU inference / 保留 CPU 推理
+
+If GPU memory is tight or only the CPU weights are available, place these settings in `docker-compose.override.yml` in this directory and recreate the container. Leave `ANGEVOICE_RUN_MODE` unset so the entrypoint respects per-model settings.
+
+如果显存不足、音频卡顿或只有 CPU 权重，将以下设置合并到本目录的 `docker-compose.override.yml`，再重建容器。只需调整一个模型时，保留该模型的两行即可。请勿同时设置会覆盖模型选项的 `ANGEVOICE_RUN_MODE`。
+
+```yaml
+services:
+  angevoice-legacy-gpu:
+    environment:
+      MOSS_EXECUTION_PROVIDER: cpu
+      MOSS_CUDA_ENABLED: "false"
+      ZIPVOICE_EXECUTION_PROVIDER: cpu
+      ZIPVOICE_CUDA_ENABLED: "false"
 ```
-
-Meaning / 含义：
-
-- Kokoro uses GPU.
-- MOSS uses CPU by default for stability.
-- ZipVoice uses CPU by default. The model status shows the device in use.
-- MOSS CUDA is not exposed by default because older cards may hit `CUBLAS_STATUS_ALLOC_FAILED`, fallback CPU, low GPU utilization, stutter, or artifacts.
-- MOSS uses a stability-first segment length (`MOSS_SEGMENT_LENGTH=120`) to reduce mixed-language drift, stutter and artifacts.
-
-- Kokoro 默认使用 GPU。
-- MOSS 默认走 CPU，优先稳定。
-- ZipVoice 默认使用 CPU，可在模型状态查看实际设备。
-- 在部分旧显卡上启用 MOSS CUDA 时，可能遇到 `CUBLAS_STATUS_ALLOC_FAILED`、回退 CPU、音频卡顿或失真。
-- MOSS 使用稳定优先短分段（`MOSS_SEGMENT_LENGTH=120`），减少中英文混合尾部漂移、卡顿和失真。
-
-## Optional MOSS CUDA / 可选 MOSS CUDA
-
-Advanced users can try the experimental CUDA compose file:
-
-高级用户可尝试实验配置：
-
-```bash
-cd docker/legacy-gpu
-docker compose -f docker-compose.yml -f docker-compose.moss-cuda.yml up -d
-```
-
-Use it only for testing. If you see CUDA allocation errors, fallback to CPU, or audio artifacts, return to the default `docker-compose.yml`.
-
-该配置只建议测试使用。如果出现 CUDA 分配失败、fallback CPU、音频异常或卡死，请切回默认 `docker-compose.yml`。
 
 ## Choosing a mode / 选择运行模式
 
@@ -82,6 +59,6 @@ Use it only for testing. If you see CUDA allocation errors, fallback to CPU, or 
 
 ## Hardware and security / 硬件与安全
 
-The standard and legacy profiles have passed isolated Kokoro/MOSS/ZipVoice HTTP/WS inference on Tesla P4 with driver 580.142. This does not guarantee every old GPU or driver. Legacy templates keep MOSS/ZipVoice on CPU by default; explicit CUDA validation does not change that policy.
+GPU support depends on the card, driver and available VRAM. Verify each model on your device. A CPU fallback does not confirm CUDA support.
 
-标准与 legacy 画像均在 Tesla P4 / 驱动 580.142 上通过三模型隔离 HTTP/WS 推理；其他旧卡和驱动仍需独立验证。Legacy 保留 Torch 2.6 的已知上游告警，不能描述为更安全。依赖组合、模型取消行为及残余风险见 [依赖安全基线](../../docs/DEPENDENCY_SECURITY.md)。
+显卡、驱动和可用显存都会影响兼容性。请在自己的设备上逐个验证模型。Legacy 保留 Torch 2.6 的已知上游告警，详见[依赖安全基线](../../docs/DEPENDENCY_SECURITY.md)。

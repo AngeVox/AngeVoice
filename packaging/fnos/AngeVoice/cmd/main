@@ -1,22 +1,20 @@
 #!/bin/bash
-# Docker 应用启停由 fnOS docker-project 管理；这里仅报告当前 profile 容器状态。
+# fnOS docker-project controls start/stop. Match both the selected service and its data volume.
 set -u
-
 is_running() {
-  local name
-  for name in angevoice-cpu angevoice-gpu angevoice-legacy-gpu; do
-    if docker inspect "$name" >/dev/null 2>&1; then
-      [ "$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null)" = "running" ]
-      return $?
-    fi
-  done
-  return 1
+  local profile="${COMPOSE_PROFILES:-cpu}" state service config
+  case "$profile" in cpu|gpu|legacy-gpu) ;; *) return 1 ;; esac
+  [[ -n "${TRIM_PKGVAR:-}" && -d "$TRIM_PKGVAR/config" ]] || return 1
+  IFS='|' read -r state service config < <(
+    docker inspect --type container --format \
+      '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.service"}}|{{range .Mounts}}{{if eq .Destination "/app/config"}}{{.Source}}{{end}}{{end}}' \
+      "angevoice-$profile" 2>/dev/null
+  ) || return 1
+  [[ "$state" == true && "$service" == "angevoice-$profile" && "$config" -ef "$TRIM_PKGVAR/config" ]]
 }
 
 case "${1:-}" in
   start|stop) exit 0 ;;
-  status)
-    if is_running; then exit 0; else exit 3; fi
-    ;;
+  status) is_running && exit 0; exit 3 ;;
   *) exit 1 ;;
 esac

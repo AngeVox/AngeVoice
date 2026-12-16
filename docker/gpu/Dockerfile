@@ -15,7 +15,7 @@ RUN for i in 1 2 3; do \
       ca-certificates \
       git \
       libsndfile1 \
-      libgomp1 \
+      libgomp1 libatomic1 libstdc++6 \
       ffmpeg && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -122,7 +122,7 @@ RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
 # 构建阶段验证已安装依赖元数据一致性，尽早发现运行时依赖冲突。
 RUN python3 -m pip check && \
     python3 -c "from importlib.metadata import version; assert version('torch') == '${PYTORCH_VERSION}+cu126'; assert version('torchaudio') == '${TORCHAUDIO_VERSION}+cu126'; assert version('torchcodec').split('+')[0] == '${TORCHCODEC_VERSION}'; print('Torch and audio runtime versions: OK')" && \
-    python3 -c "from importlib.metadata import version; import jieba; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); print('Packaging tools and jieba smoke check: OK')"
+    python3 -c "from importlib.metadata import version; import jieba, tempfile; scratch = tempfile.TemporaryDirectory(); jieba.dt.tmp_dir = scratch.name; assert version('setuptools') == '84.1.0'; assert version('wheel') == '0.48.0'; assert list(jieba.cut('北京欢迎你')); scratch.cleanup(); print('Packaging tools and jieba smoke check: OK')"
 
 # 仅更新 Ubuntu 主来源的系统组件，不更新 NVIDIA 附加来源的运行库。
 RUN apt-get -o Dir::Etc::sourceparts=- update && \
@@ -134,6 +134,23 @@ RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline
 
 # 验证参考音频与输出音频的实际读写，及时发现解码库缺失。
 RUN python3 scripts/check_runtime_audio_io.py
+
+# The release workflow requires a pinned native bundle. Local dev builds may omit it.
+ARG TARGETARCH
+ARG NATIVE_BUNDLE_REQUIRED=0
+ARG NATIVE_MANIFEST_SHA256
+RUN --mount=type=bind,source=.,target=/release-inputs,ro \
+    set -eu; \
+    if [ -n "$NATIVE_MANIFEST_SHA256" ]; then \
+      python3 /app/scripts/stage_native_runtime.py \
+        --bundle /release-inputs/docker/native-bundle --profile gpu --cuda-profile cu126 \
+        --arch "$TARGETARCH" --manifest-sha256 "$NATIVE_MANIFEST_SHA256" \
+        --dest /opt/angevoice/native; \
+    elif [ "$NATIVE_BUNDLE_REQUIRED" != 0 ]; then \
+      echo "Missing NATIVE_MANIFEST_SHA256: a release requires the native runtime bundle." >&2; exit 1; \
+    fi
+COPY licenses/native/ /opt/angevoice/native-licenses/
+ENV ANGEVOICE_NATIVE_ROOT=/opt/angevoice/native ANGEVOICE_NATIVE_PROVIDER=cuda
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

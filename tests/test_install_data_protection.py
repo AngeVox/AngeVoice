@@ -112,74 +112,123 @@ def test_update_preserves_local_files_when_fast_forwarding_or_stops_on_conflict(
     assert (installed / "credentials/test-marker").read_text() == "persistent fixture\n"
 
 
-@pytest.mark.skipif(not shutil.which("flock"), reason="Profile switching requires flock")
-@pytest.mark.parametrize(
-    "scenario, expected_mutations",
-    [
-        ("success", ["pull", "stop cpu-id", "up"]),
-        ("unhealthy", ["pull", "stop cpu-id", "up", "stop candidate", "start cpu-id"]),
-        ("stop-failed", ["pull", "stop cpu-id", "start cpu-id"]),
-        ("cleanup-failed", ["pull", "stop cpu-id", "up", "stop candidate"]),
-        ("image-failed", ["pull", "build"]),
-        ("same-profile-unhealthy", ["pull", "up", "restore same image"]),
-        ("foreign-target", []),
-        ("locked", []),
-    ],
-)
-def test_profile_switch_only_stops_owned_containers_and_rolls_back(tmp_path, scenario, expected_mutations):
-    for profile in ("cpu", "gpu", "legacy-gpu"):
-        (tmp_path / "docker" / profile).mkdir(parents=True)
-    operations = tmp_path / "docker-operations"
-    env = {**os.environ, "INSTALL_DIR": str(tmp_path), "SCENARIO": scenario, "OPERATIONS": str(operations)}
-    script = r'''
-        set -euo pipefail
-        source "$1/scripts/install/lib/common.sh"
-        source "$1/scripts/install/lib/docker.sh"
-        DOCKERHUB_OK=yes
-        REGISTRY_MIRRORS=""
-        record() { printf '%s\n' "$*" >> "$OPERATIONS"; }
-        docker() {
-          case "$*" in
-            'ps -a '*)
-              if [[ "$SCENARIO" == same-profile-unhealthy ]]; then
-                printf '%s\n' 'owned-legacy-id angevoice-legacy-gpu'
-              else
-                printf '%s\n' 'cpu-id angevoice-cpu' 'gpu-id angevoice-gpu'
-              fi
-              if [[ "$SCENARIO" == foreign-target ]]; then
-                printf '%s\n' 'legacy-id angevoice-legacy-gpu'
-              fi
-              ;;
-            'inspect --type container --format {{.Image}} owned-legacy-id') printf 'sha256:%064d\n' 1 ;;
-            'inspect '*owned-legacy-id) printf 'true|%s/docker/legacy-gpu\n' "$INSTALL_DIR" ;;
-            'inspect '*cpu-id) printf 'true|%s/docker/cpu\n' "$INSTALL_DIR" ;;
-            'inspect '*gpu-id|'inspect '*legacy-id) printf 'true|/other-install\n' ;;
-            'compose pull') record pull; [[ "$SCENARIO" != image-failed ]] ;;
-            'compose build') record build; return 1 ;;
-            'compose up --help') printf '%s\n' '--wait-timeout' ;;
-            'stop cpu-id') record "$@"; [[ "$SCENARIO" != stop-failed ]] ;;
-            'compose up -d --no-build --pull never --wait --wait-timeout 600')
-              record up; [[ "$SCENARIO" == success ]]
-              ;;
-            'compose stop angevoice-legacy-gpu') record 'stop candidate'; [[ "$SCENARIO" != cleanup-failed ]] ;;
-            'compose -f docker-compose.yml -f '*)
-              grep -F "image: \"$(printf 'sha256:%064d' 1)\"" "$5" >/dev/null || return 81
-              record 'restore same image'
-              ;;
-            'start cpu-id') record "$@" ;;
-            *) printf 'Unexpected Docker command: %s\n' "$*" >&2; return 80 ;;
-          esac
-        }
-        if [[ "$SCENARIO" == locked ]]; then
-          exec 7<"$INSTALL_DIR"
-          flock -n 7
-        fi
-        run_compose legacy-gpu
-    '''
+@pytest.mark.parametrize("daemon,expected", [
+    (None, ""), ({}, ""), ({"proxy": "https://not-a-mirror"}, ""),
+    ({"registry-mirrors": ["https://a", "https://b"], "dns": ["1.2.3.4"]}, "https://a https://b"),
+])
+def test_mirror_detection_under_pipefail(tmp_path, daemon, expected):
+    import json
+
+    config = tmp_path / "daemon.json"
+    if daemon is not None:
+        config.write_text(json.dumps(daemon))
     result = subprocess.run(
-        ["bash", "-c", script, "profile-switch-test", str(ROOT)],
-        env=env, capture_output=True, text=True, timeout=20,
+        ["bash", "-euc", 'set -o pipefail; source "$1"; _detect_registry_mirrors "$2"; echo "$REGISTRY_MIRRORS"',
+         "network", ROOT / "scripts/install/lib/network.sh", config],
+        check=True, capture_output=True, text=True,
     )
-    assert (result.returncode == 0) is (scenario == "success"), result.stdout + result.stderr
+    assert result.stdout.strip() == expected
+
+
+# Run the real CLI, including relative --dir, discovery, rollback trap and profile selection.
+# Only Docker/network/shortcut destinations are fixtures; mutations are recorded by ID.
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+set -eu
+record() { printf '%s\n' "$*" >> "$OPERATIONS"; }
+repo=maxblack777/angevoice-legacy-gpu
+image="$(printf 'sha256:%064d' 2)"
+case "$*" in
+  'compose version') exit 0 ;;
+  'ps -a --no-trunc '*)
+    echo 'foreign-id angevoice-gpu'
+    if [[ "$SCENARIO" == foreign* ]]; then
+      echo 'legacy-id angevoice-legacy-gpu'
+    elif [[ "$SCENARIO" == same* ]]; then
+      if [[ ! -e "$OPERATIONS.up" ]]; then echo 'old-id angevoice-legacy-gpu'; fi
+    else
+      echo 'cpu-id angevoice-cpu'
+    fi
+    if [[ -e "$OPERATIONS.up" ]]; then echo 'new-id angevoice-legacy-gpu'; fi ;;
+  'ps -a --filter id=cpu-id '*) echo 'owned-cpu' ;;
+  'inspect --type container --format {{json .}} old-id')
+    printf '{"Name":"/angevoice-legacy-gpu","Image":"sha256:%064d","Config":{"Env":["VALUE=old$dollar"]}}\n' 1 ;;
+  'inspect '*foreign-id) echo 'true|angevoice-gpu|always|/other-install' ;;
+  'inspect '*legacy-id) echo 'true|angevoice-legacy-gpu|always|/other-install' ;;
+  'inspect '*cpu-id) echo "true|angevoice-cpu|always|$INSTALLATION/docker/cpu" ;;
+  'inspect '*old-id|'inspect '*new-id) echo "true|angevoice-legacy-gpu|always|$INSTALLATION/docker/legacy-gpu" ;;
+  'compose config --images')
+    if [[ "$SCENARIO" == cache ]]; then echo "$repo:v2.7.3@$image"; else echo "$repo:v2.7.3"; fi ;;
+  'compose config --format json')
+    echo '{"services":{"angevoice-legacy-gpu":{"volumes":[{"target":"/app/src/kokoro_tts/static"},{"target":"/app/config"}]}}}' ;;
+  'compose up --help') echo --wait-timeout ;;
+  'compose pull') record pull; [[ "$SCENARIO" != image-failed && "$SCENARIO" != cache ]] ;;
+  'image inspect '*)
+    echo "$image"
+    if [[ "$SCENARIO" != image-failed && "$*" == *"RepoDigests"* ]]; then echo "$repo@$image"; fi
+    ;;
+  'run -i --rm --network none '*) record verify; [[ "$SCENARIO" != missing-libs ]] ;;
+  'stop cpu-id'|'stop old-id') record "$*"; [[ "$SCENARIO" != stop-failed ]] ;;
+  'stop new-id') record "$*"; [[ "$SCENARIO" != cleanup-failed ]] ;;
+  'restart cpu-id'|'start cpu-id'|'update --restart=no new-id'|'update --restart=no cpu-id') record "$*" ;;
+  'compose -f docker-compose.yml -f '*)
+    grep -F "$repo@$image" "$5" >/dev/null || exit 81
+    record up
+    touch "$OPERATIONS.up"
+    echo changed > "$INSTALLATION/config/runtime-config.json"
+    [[ "$SCENARIO" == success || "$SCENARIO" == cache ]] ;;
+  'compose --project-directory '*)
+    grep -F "$(printf 'sha256:%064d' 1)" "$5" >/dev/null || exit 82
+    grep -F '"VALUE": "old$$dollar"' "$5" >/dev/null || exit 83
+    ! grep -F '/app/src/' "$5" >/dev/null || exit 84
+    grep -F '/app/config' "$5" >/dev/null || exit 85
+    record 'restore old image, environment and UI' ;;
+  *) echo "Unexpected Docker command: $*" >&2; exit 80 ;;
+esac
+"""
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="Profile switching requires flock")
+@pytest.mark.parametrize("scenario,actions", [
+    ("success", ["pull", "verify", "stop cpu-id", "up", "update --restart=no cpu-id"]),
+    ("cache", ["verify", "stop cpu-id", "up", "update --restart=no cpu-id"]),
+    ("unhealthy", ["pull", "verify", "stop cpu-id", "up", "update --restart=no new-id", "stop new-id", "start cpu-id"]),
+    ("stop-failed", ["pull", "verify", "stop cpu-id", "start cpu-id"]),
+    ("cleanup-failed", ["pull", "verify", "stop cpu-id", "up", "update --restart=no new-id", "stop new-id"]),
+    ("image-failed", ["pull"]), ("missing-libs", ["pull", "verify"]),
+    ("same-unhealthy", ["pull", "verify", "stop old-id", "up", "update --restart=no new-id", "stop new-id",
+                        "restore old image, environment and UI"]),
+    ("offline-restart", ["restart cpu-id"]), ("foreign-target", []), ("locked", []),
+    ("foreign-restart", []), ("foreign-stop", []), ("foreign-uninstall", []), ("foreign-status", []),
+])
+def test_install_cli_only_manages_owned_containers(tmp_path, scenario, actions):
+    root = tmp_path / "relative path"
+    shutil.copytree(ROOT / "scripts/install", root / "scripts/install")
+    (root / "scripts/install/lib/network.sh").write_text("check_network() { :; }\n")
+    for profile in ("cpu", "gpu", "legacy-gpu"):
+        (root / "docker" / profile).mkdir(parents=True)
+    (root / "docker/angevoice.env").write_text("VALUE=public\n")
+    (root / "config").mkdir()
+    runtime = root / "config/runtime-config.json"
+    runtime.write_text("before\n")
+    (tmp_path / "docker").write_text(FAKE_DOCKER)
+    (tmp_path / "docker").chmod(0o755)
+    log = tmp_path / "docker-operations"
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "OPERATIONS": str(log),
+           "INSTALLATION": str(root), "SCENARIO": scenario, "TMPDIR": str(tmp_path)}
+    script = tmp_path / "install.sh"
+    shutil.copyfile(ROOT / "scripts/install.sh", script)
+    action = "--restart" if scenario == "offline-restart" else "--reinstall"
+    if scenario.startswith("foreign-") and scenario != "foreign-target":
+        action = "--" + scenario.split("-")[1]
+    cmd = ["bash", script, "--dir", root.name, "--yes", "--profile", "legacy-gpu", action]
+    if scenario == "locked":
+        cmd = ["flock", "-n", root, *cmd]
+    result = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20)
+    success = scenario in ("success", "cache", "offline-restart", "foreign-status")
+    assert (result.returncode == 0) is success, result.stdout + result.stderr
     assert "Unexpected Docker command" not in result.stderr
-    assert (operations.read_text().splitlines() if operations.exists() else []) == expected_mutations
+    assert (log.read_text().splitlines() if log.exists() else []) == actions
+    if scenario not in ("success", "cache", "cleanup-failed"):
+        assert runtime.read_text() == "before\n"
+    if scenario == "cleanup-failed":
+        assert "自动恢复未完成" in result.stdout and list(tmp_path.glob("tmp.*/keep"))

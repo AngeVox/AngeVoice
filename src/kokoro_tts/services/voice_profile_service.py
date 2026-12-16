@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
+from typing import Any, BinaryIO
 
 from fastapi import HTTPException
 
 from ..contracts import VoiceCondition, VoiceConditionKind
+from ..engines.capabilities import capabilities_for
+from ..engines.cosyvoice3_assets import REFERENCE_MAX_SECONDS
+from ..engines.registry import EngineRegistry
+from ..prompt_audio import validate_clone_reference, validate_reference_audio_duration
+from ..reference_profiles import ReferenceVoiceProfileStore
 from ..validation import prepare_text_for_synthesis
 from ..zipvoice.profiles import ZipVoiceProfileStore
+
+
+SHARED_LIBRARY = "shared"
+SHARED_RECORDING_MAX_SECONDS = 30.0
 
 
 class VoiceProfileService:
@@ -18,12 +28,19 @@ class VoiceProfileService:
     方便后续模型注册自己的存储实现，而不需要在路由里增加分支。
     """
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, cosyvoice3_settings=None):
         self.cfg = cfg
         self._stores: dict[str, Any] = {}
         self._requires_reference: set[str] = set()
         self._recommended_prompts: dict[str, tuple[str, ...]] = {}
-        self.register_store("zipvoice", ZipVoiceProfileStore(cfg), requires_reference=True)
+        legacy = ZipVoiceProfileStore(cfg)
+        self.register_store("zipvoice", legacy, requires_reference=True)
+        # A sibling of the legacy store, inside the existing persistent prompts mount.
+        shared_root = legacy.root.with_name(f"{legacy.root.name}.shared")
+        self._shared = ReferenceVoiceProfileStore(shared_root, engine=SHARED_LIBRARY, label="共用音色库")
+        if cosyvoice3_settings is not None and "cosyvoice3" in getattr(cfg, "enabled_models", ()):
+            store = ReferenceVoiceProfileStore(cosyvoice3_settings.profiles_dir, engine="cosyvoice3", label="CosyVoice 3")
+            self.register_store("cosyvoice3", store, requires_reference=True)
 
     def register_store(self, engine_id: str, store: Any, *, requires_reference: bool = False) -> None:
         """注册支持保存音色的适配器。"""
@@ -52,10 +69,14 @@ class VoiceProfileService:
         return tuple(self._stores)
 
     def supports_profiles(self, engine_id: str) -> bool:
-        return str(engine_id or "").strip().lower() in self._stores
+        engine = str(engine_id or "").strip().lower()
+        return engine == SHARED_LIBRARY or engine in self._stores
 
     def store_for(self, engine_id: str):
-        store = self._stores.get(str(engine_id or "").strip().lower())
+        engine = str(engine_id or "").strip().lower()
+        if engine == SHARED_LIBRARY:
+            return self._shared
+        store = self._stores.get(engine)
         if store is None:
             raise ValueError(f"模型不支持保存音色：{engine_id}")
         return store
@@ -68,6 +89,8 @@ class VoiceProfileService:
 
     def save(self, engine_id: str, **kwargs) -> dict[str, Any]:
         engine = str(engine_id or "").strip().lower()
+        if engine == SHARED_LIBRARY:
+            return self._shared.save(**kwargs, create_only=True)
         if engine == "zipvoice" and "prompt_text" in kwargs:
             kwargs["prompt_text"] = prepare_text_for_synthesis(
                 kwargs.get("prompt_text"), self.cfg, model_id=engine, field_name="prompt_text"
@@ -88,8 +111,52 @@ class VoiceProfileService:
         return int(getattr(self.cfg, name, getattr(self.cfg, "voice_upload_max_bytes", 10 * 1024 * 1024)))
 
     def reference_max_seconds(self, engine_id: str) -> float:
-        name = f"{str(engine_id or '').strip().lower()}_prompt_audio_max_seconds"
-        return float(getattr(self.cfg, name, 8.0))
+        if engine_id == SHARED_LIBRARY:
+            return SHARED_RECORDING_MAX_SECONDS
+        key = engine_id.strip().lower().replace("-", "_")
+        name = f"{key}_prompt_audio_max_seconds"
+        default = REFERENCE_MAX_SECONDS if engine_id == "cosyvoice3" else 8.0
+        return float(getattr(self.cfg, name, default))
+
+    def validate_reference(self, engine_id: str, source: str | Path | BinaryIO) -> float:
+        """Apply the model's recording requirements before synthesis or storage."""
+        validator = (validate_clone_reference if engine_id in {"cosyvoice3", "ming-omni", SHARED_LIBRARY}
+                     else validate_reference_audio_duration)
+        limit = self.reference_max_seconds(engine_id)
+        # MOSS uses zero to disable duration limiting. Still inspect the recording.
+        if engine_id == "moss" and limit == 0:
+            limit = float("inf")
+        return validator(source, max_seconds=limit)
+
+    def _profile_source(self, target: str, value: str) -> tuple[str, str]:
+        _, source, voice_id = value.split(":", 2) if value.count(":") == 2 else ("", "", "")
+        enabled = {EngineRegistry.resolve(item).canonical_id for item in getattr(self.cfg, "enabled_models", ())}
+        target_supports_clone = target in self._stores or capabilities_for(target, self.cfg).voice_clone_supported
+        source_available = source == SHARED_LIBRARY or (source in enabled and source in self._stores)
+        if not (voice_id and target_supports_clone and source_available):
+            raise HTTPException(status_code=400, detail="请选择已启用模型的音色")
+        return source, voice_id
+
+    def _saved_condition(self, engine_id: str, source: str, voice_id: str, *, shared: bool) -> VoiceCondition:
+        try:
+            profile = self.load(source, voice_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not profile:
+            raise HTTPException(status_code=400, detail="所选保存音色不存在，请重新选择或改用临时参考音频")
+        identity = voice_id
+        if shared:
+            identity = f"{source}:{voice_id}"
+            self.validate_reference(engine_id, profile["reference_audio_path"])
+        return VoiceCondition(
+            kind=VoiceConditionKind.SAVED_PROFILE,
+            engine_id=engine_id,
+            voice_id="" if shared else voice_id,
+            prompt_audio_path=str(profile["reference_audio_path"]),
+            prompt_audio_id=f"profile:{identity}:{profile.get('reference_audio_sha256', '')}",
+            prompt_text="" if engine_id == "moss" else str(profile.get("prompt_text", "")),
+            revision=str(profile.get("revision", "")),
+        )
 
     def resolve_condition(
         self,
@@ -106,19 +173,13 @@ class VoiceProfileService:
         # transcript, but it is neither a runtime argument nor a cache input.
         prompt_text = "" if engine_id == "moss" else str(prompt_text or "").strip()
 
+        if voice_id.startswith("profile:"):
+            if prompt_audio_path or prompt_text:
+                raise HTTPException(status_code=400, detail="已保存音色和临时参考录音不能同时使用")
+            source, local_id = self._profile_source(engine_id, voice_id)
+            return self._saved_condition(engine_id, source, local_id, shared=True)
         if self.supports_profiles(engine_id) and voice_id:
-            profile = self.load(engine_id, voice_id)
-            if not profile:
-                raise HTTPException(status_code=400, detail="所选保存音色不存在，请重新选择或改用临时参考音频")
-            return VoiceCondition(
-                kind=VoiceConditionKind.SAVED_PROFILE,
-                engine_id=engine_id,
-                voice_id=voice_id,
-                prompt_audio_path=str(profile["reference_audio_path"]),
-                prompt_audio_id=f"profile:{voice_id}:{profile.get('reference_audio_sha256', '')}",
-                prompt_text=str(profile.get("prompt_text", "")),
-                revision=str(profile.get("revision", "")),
-            )
+            return self._saved_condition(engine_id, engine_id, voice_id, shared=False)
 
         if prompt_audio_path:
             if engine_id in self._requires_reference and not prompt_text:

@@ -8,16 +8,16 @@ PyPI 要求发行包的所有依赖都能通过索引解析，包括可选依赖
 
 ## 构建并检查发行包
 
-从空的 `dist` 目录开始，构建 wheel 和源码包。
+从空的 `dist` 目录开始，用 Python 3.12 和公共索引构建脚本生成 wheel 和源码包。直接从仓库运行 python -m build 会保留源码开发用的直接 URL。
 
 ```bash
-python -m pip install build twine
-python -m build
+python -m pip install build twine tomli-w
+python scripts/build_pypi_dist.py
 python -m twine check --strict dist/*
 python scripts/check_pypi_dist.py dist
 ```
 
-检查脚本验证包名、版本、依赖和 `Requires-Python: ==3.12.*`。正式发布时传入与版本号匹配的 `--tag`。**PyPI Package** 工作流检查 Linux 和 Windows 的 Python 3.12 依赖解析、Piper 原生模块和命令行入口。
+检查脚本验证包名、版本、依赖和 `Requires-Python: ==3.12.*`。正式发布时传入与版本号匹配的 `--tag`。**PyPI Package** 工作流检查 Linux 和 Windows 的 Python 3.12 依赖解析、Piper 原生模块和命令行入口。不把这些检查当成真实合成；还需用同一份 wheel 在两个系统的空环境安装并合成，核对音频、许可证和模型依赖。PyPI 暂不发布，不影响 Docker 和 fnOS。
 
 从 wheel 验证 MOSS 时，安装官方 ONNX 运行组件，或将 `MOSS_TTS_NANO_PATH` 指向 OpenMOSS 源码。验证 ZipVoice 时，将 `ZIPVOICE_REPO_PATH` 指向包含 `zipvoice/` 的源码根目录。验证 Kokoro 英文语音时，在同一 Python 环境准备 `en_core_web_sm`，并选择已经下载的英文音色。[spaCy 英文模型](https://spacy.io/models/en#en_core_web_sm)
 

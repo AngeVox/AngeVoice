@@ -119,7 +119,7 @@ def test_first_message_failure_preserves_error_and_cleans_saved_reference(monkey
         monkeypatch.setattr(prompt_audio, "prompt_audio_temp_dir", lambda: tmp_path)
         monkeypatch.setattr(module, "verify_ws_key", AsyncMock(return_value=True))
         error = HTTPException(422, "参考音频时长超限") if failure == "validation" else OSError("private resource")
-        monkeypatch.setattr(module, "validate_reference_audio_duration", MagicMock(side_effect=error))
+        state.voice_profiles.validate_reference.side_effect = error
         websocket = MagicMock(query_params={}, headers={})
         websocket.accept = AsyncMock()
         websocket.close = AsyncMock()
@@ -199,6 +199,7 @@ def test_first_message_aliases_reach_service_and_reference_is_session_owned(monk
         state = _fake_state()
         state.model_manager.resolve_enabled_model.return_value = ModelResolution("moss", "moss")
         state.model_manager.get_engine.return_value.default_voice = "engine-default"
+        state.voice_profiles.supports_profiles.return_value = False
         state.voice_profiles.upload_limit_bytes.return_value = 1024
         monkeypatch.setattr(prompt_audio, "prompt_audio_temp_dir", lambda: tmp_path)
         monkeypatch.setattr(module, "verify_ws_key", AsyncMock(return_value=True))

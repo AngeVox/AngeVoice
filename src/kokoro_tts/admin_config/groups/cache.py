@@ -52,6 +52,20 @@ def _cache_admin_fields() -> tuple[AdminConfigField, ...]:
 
 FIELDS: tuple[AdminConfigField, ...] = (
     field_def(
+        "cpu_limit_percent",
+        "ANGEVOICE_CPU_LIMIT_PERCENT",
+        "CPU 使用目标（%）",
+        "service",
+        "int",
+        0,
+        0,
+        100,
+        1,
+        restart=True,
+        strict_integer=True,
+        help="0 表示应用不限制；调节推理线程数需重启服务，容器硬配额需重新部署。",
+    ),
+    field_def(
         "max_concurrent_requests",
         "KOKORO_MAX_CONCURRENT_REQUESTS",
         "最大并发",
@@ -170,7 +184,8 @@ FIELDS: tuple[AdminConfigField, ...] = (
         "service",
         "choice",
         "kokoro",
-        choices=(("kokoro", "Kokoro"), ("moss", "MOSS-TTS-Nano"), ("zipvoice", "ZipVoice")),
+        choices=(("kokoro", "Kokoro"), ("moss", "MOSS-TTS-Nano"), ("zipvoice", "ZipVoice"),
+                 ("cosyvoice3", "CosyVoice 3"), ("ming-omni", "Ming-Omni")),
         restart=True,
         help="只在启用启动预载时生效；预载仍遵循该模型的进程隔离设置。",
     ),

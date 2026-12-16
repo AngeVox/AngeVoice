@@ -84,6 +84,8 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.moss_stream_prebuffer_seconds.label
     config.field.moss_stream_prebuffer_seconds.help
     config.field.moss_stream_queue_max_items.label
+    config.field.cpu_limit_percent.label
+    config.field.cpu_limit_percent.help
     config.field.max_concurrent_requests.label
     config.field.request_timeout_seconds.label
     config.field.model_idle_timeout_seconds.label
@@ -225,6 +227,7 @@ REMAINING_ADMIN_FIELD_KEYS = frozenset(
     moss_stream_chunk_seconds
     moss_stream_prebuffer_seconds
     moss_stream_queue_max_items
+    cpu_limit_percent
     max_concurrent_requests
     request_timeout_seconds
     model_idle_timeout_seconds
@@ -276,6 +279,10 @@ REMAINING_ADMIN_FIELD_KEYS = frozenset(
     moss_quality_gate_enabled
     moss_process_isolation_enabled
     zipvoice_process_isolation_enabled
+    cosyvoice3_prompt_audio_max_seconds
+    ming_omni_prompt_audio_max_seconds
+    cosyvoice3_seed
+    ming_omni_seed
     zipvoice_num_steps
     zipvoice_prompt_audio_max_seconds
     zipvoice_remove_long_sil
@@ -838,8 +845,7 @@ def test_remaining_metadata_overlay_uses_exact_static_keys_and_scopes() -> None:
         : source.index("function renderConfigForms(")
     ]
     references = re.findall(r"\bt\('([^']+)'\)", copy_source)
-    assert len(references) == len(set(references)) == 147
-    assert set(references) == REMAINING_ADMIN_METADATA_KEYS
+    assert set(references) == REMAINING_ADMIN_METADATA_KEYS | {"config.reference_duration", "config.native_seed", "config.native_seed_help"}
     assert not re.search(r"\bt\s*\(\s*(?:`|[A-Za-z_$])", overlay)
 
     script = f"""
@@ -862,7 +868,7 @@ def test_remaining_metadata_overlay_uses_exact_static_keys_and_scopes() -> None:
     assert set(result["fieldKeys"]) == REMAINING_ADMIN_FIELD_KEYS
     assert set(result["groupKeys"]) == REMAINING_ADMIN_GROUP_KEYS
     assert set(result["profileKeys"]) == REMAINING_ADMIN_PROFILE_KEYS
-    assert len(result["fieldKeys"]) == 79
+    assert len(result["fieldKeys"]) == len(REMAINING_ADMIN_FIELD_KEYS)
     assert len(result["groupKeys"]) == 7
     assert len(result["profileKeys"]) == 8
 

@@ -13,7 +13,7 @@ function render() {
   const banner = document.getElementById('security-banner');
   const message = document.getElementById('security-banner-message');
   if (!banner) return;
-  const active = Boolean(data.adminDefaultCredentialsActive);
+  const active = data.adminEnabled !== false && Boolean(data.adminDefaultCredentialsActive);
   banner.hidden = !active;
   if (active && message) {
     const translated = t('security.default_desc');

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from ..audio import normalize_wav_to_pcm16_bytes
+from ..resources.cpu_budget import inference_threads
 from .assets import ZipVoiceAssetManager
 from .pronunciation import create_tokenizer
 from .runtime_common import generation_metrics, generation_settings, prepare_reference, temporary_output, upstream_path
@@ -65,7 +66,7 @@ class ZipVoiceOnnxCpuRuntime:
             from zipvoice.utils.feature import VocosFbank
         except ImportError as exc:
             raise RuntimeError("ZipVoice CPU runtime dependency missing; build/install the zipvoice optional dependencies") from exc
-        threads = max(1, int(getattr(self.cfg, "zipvoice_cpu_threads", 4)))
+        threads = inference_threads(self.cfg, max(1, int(getattr(self.cfg, "zipvoice_cpu_threads", 4))))
         torch.set_num_threads(threads)
         try:
             torch.set_num_interop_threads(threads)
@@ -82,7 +83,7 @@ class ZipVoiceOnnxCpuRuntime:
         feature_extractor = VocosFbank()
         return model, vocoder, tokenizer, feature_extractor, generate_sentence, torch, sample_rate
 
-    def synthesize(self, *, text: str, prompt_audio_path: str, prompt_text: str, speed: float = 1.0, num_steps: int | None = None, remove_long_sil: bool | None = None) -> bytes:
+    def synthesize(self, *, text: str, prompt_audio_path: str, prompt_text: str, speed: float = 1.0, num_steps: int | None = None, remove_long_sil: bool | None = None, generation=None) -> bytes:
         self.load()
         prompt_text, steps, remove_sil = prepare_reference(
             self.cfg, prompt_audio_path=prompt_audio_path, prompt_text=prompt_text,
@@ -101,7 +102,7 @@ class ZipVoiceOnnxCpuRuntime:
                     tokenizer=self.tokenizer,
                     feature_extractor=self.feature_extractor,
                     num_step=steps,
-                    **generation_settings(self.cfg, speed=speed),
+                    **generation_settings(self.cfg, speed=speed, generation=generation),
                     sampling_rate=self.sample_rate,
                     remove_long_sil=remove_sil,
                 )

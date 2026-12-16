@@ -14,6 +14,14 @@ AngeVoice 使用的三个核心模型/运行时集成 Kokoro、MOSS-TTS-Nano 与
 
 仓库在 `../vendor/ZipVoice/LICENSE` 保留了随包 ZipVoice 的上游许可证。AngeVoice 不声明拥有第三方模型权重、音色、分词资产、训练数据或上游运行时代码的所有权。
 
+## 可选语音模型
+
+CosyVoice 3 使用单独安装的 audio.cpp 运行库。AngeVoice 不随包提供该库、该模型的 GGUF 权重或示例录音。下载权重时，请查看[第三方声明](../THIRD_PARTY_NOTICES.md#optional-speech-models-and-runtime)中的原始许可和转换版本。
+
+- audio.cpp 和 Fun-CosyVoice3-0.5B-2512 使用 Apache-2.0。再分发时请附上许可证，保留适用的署名与 NOTICE，并按要求标明修改。
+
+转换为 GGUF 不改变原模型的许可。请另行确认附加依赖的使用条件，以及参考录音和声音的使用授权。
+
 ## 其他运行时资产
 
 ZipVoice 可能在运行时获取 Vocos `charactr/vocos-mel-24khz` 声码器资产。这些资产记录在 `../THIRD_PARTY_NOTICES.md`，仍遵循其上游 MIT 条款。

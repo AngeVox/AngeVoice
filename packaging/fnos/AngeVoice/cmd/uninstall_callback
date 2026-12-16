@@ -6,6 +6,10 @@ set -e
 log() { echo "[AngeVoice] $*"; }
 
 if [ "${wizard_keep_data}" = "false" ] || [ "${wizard_keep_data}" = "0" ]; then
+  hook_dir="${BASH_SOURCE[0]%/*}"
+  [[ "$hook_dir" != "${BASH_SOURCE[0]}" ]] || hook_dir=.
+  source "$hook_dir/validate_setup"
+  require_data_root
   log "用户选择删除数据，清理 ${TRIM_PKGVAR}"
   rm -rf "${TRIM_PKGVAR}/models"
   rm -rf "${TRIM_PKGVAR}/outputs"

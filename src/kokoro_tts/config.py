@@ -35,6 +35,7 @@ from .config_ids import (
     normalize_config_model_id,
 )
 from .model_source_metadata import MODEL_SOURCE_METADATA
+from .native_seed import COSYVOICE3_SEED, MING_OMNI_SEED
 from .moss_stream_budget_config_metadata import MOSS_STREAM_BUDGET_CONFIG_BY_KEY
 from .rate_limit_config_metadata import RATE_LIMIT_CONFIG_BY_KEY
 from .startup_preload_config_metadata import STARTUP_PRELOAD_CONFIG_BY_KEY
@@ -314,6 +315,11 @@ class TTSConfig:
     restart_after_idle_unload_exit_code: int = 75
 
     browser_allowed_origins: str = ""
+    cosyvoice3_prompt_audio_max_seconds: float = 15.0
+    ming_omni_prompt_audio_max_seconds: float = 8.0
+    cosyvoice3_seed: int = COSYVOICE3_SEED
+    ming_omni_seed: int = MING_OMNI_SEED
+    cpu_limit_percent: int = 0
 
     @property
     def model_path(self) -> str:
@@ -375,6 +381,8 @@ class TTSConfig:
         self._normalize_execution_providers()
         self._normalize_enabled_models()
         self._normalize_default_model()
+        if str(self.startup_preload_model).strip().lower() == "ming3":
+            self.startup_preload_model = self.default_model
         self._normalize_moss_text_options()
         self._normalize_text_policy()
         self._normalize_audio_transcoding()
@@ -429,6 +437,9 @@ class TTSConfig:
         normalized_models = [str(item).strip().lower() for item in self.enabled_models if str(item).strip()]
         filtered_models: list[str] = []
         for item in normalized_models:
+            if item == "ming3":
+                logger.warning("Ignoring unavailable model: %s", item)
+                continue
             provider = "cpu" if not self.moss_cuda_enabled and item in MOSS_GENERIC_MODEL_IDS else self.moss_execution_provider
             normalized_item = normalize_config_model_id(item, provider)
             if not self.moss_cuda_enabled and normalized_item == "moss-nano-cuda":

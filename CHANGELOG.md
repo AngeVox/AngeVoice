@@ -1,3 +1,11 @@
+## [2.7.3]
+
+- Docker 和飞牛默认开放五个模型，首次仍选 Kokoro。新增 CosyVoice 3 和 Ming-Omni-TTS 0.5B 的运行库随镜像交付，权重按需下载。
+- 支持跨克隆模型复用共用音色；两个新模型支持 Hugging Face / 魔搭权重下载和校验。
+- 调整工作台模型和音色选择，补充预载可用性检查、源码打包边界和真实合成门禁。
+
+[v2.7.3 发布说明](docs/RELEASE_NOTES_2.7.3.md) · [合成速度实测](docs/NATIVE_TTS_BENCHMARK.md)
+
 ## [2.7.2]
 
 - fnOS 和 FygoOS 共用同一个签名 FPK，安装向导随系统界面语言显示简体中文或英文。

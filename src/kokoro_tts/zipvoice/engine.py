@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import base64
 import logging
 import threading
 from io import BytesIO
 from typing import Any, Callable
 
-from ..audio import encode_audio_segment
 from ..engines.base import EngineCapabilities, ProviderStatus
 from ..engines.capabilities import capabilities_for
-from ..text_segmenter import segment_text_natural
-from ..validation import no_synthesizable_text_frame, prepare_text_for_synthesis, websocket_error_frame_from_http
+from ..engines.segmented_stream import iter_segmented_clone
+from ..validation import prepare_text_for_synthesis, websocket_error_frame_from_http
 from fastapi import HTTPException
 from ..workers import EngineProcessClient, EngineWorkerSpec
+from ..contracts.errors import OfflineAssetError
 from .assets import ZipVoiceAssetManager
 from .profiles import ZipVoiceProfileStore
 
@@ -138,6 +137,9 @@ class ZipVoiceEngine:
                     except Exception as exc:
                         if not bool(getattr(self.cfg, "zipvoice_auto_fallback_cpu", True)):
                             raise
+                        # Do not retry shared offline failures. A CUDA-only gap can still use CPU.
+                        if isinstance(exc, OfflineAssetError) and self._cpu_runtime.assets.status().get("reason") == exc.code:
+                            raise
                         try:
                             self._cuda_runtime.unload()
                         except Exception:
@@ -202,10 +204,10 @@ class ZipVoiceEngine:
                 "release_guarantee": "worker_exit" if self._process_isolated else "in_process_best_effort",
             }
             result.update(self.capabilities().as_dict())
-            actual = str(worker_meta.get("actual_provider") or self._actual_provider or "") or ("cpu_onnx_int8" if self.requested_provider == "cpu" else None)
+            actual = worker_meta.get("actual_provider") if self._worker is not None else self._actual_provider
             fallback = bool(worker_meta.get("fallback", self._fallback))
             reason = str(worker_meta.get("fallback_reason") or self._fallback_reason or "")
-            result.update(ProviderStatus(self.requested_provider, actual, fallback, reason, assume_requested_if_unknown=self.is_loaded).as_dict())
+            result.update(ProviderStatus(self.requested_provider, actual, fallback, reason).as_dict())
             if self.runtime is not None:
                 result.update(self.runtime.last_metrics)
             return result
@@ -213,7 +215,7 @@ class ZipVoiceEngine:
     def _timeout(self) -> float:
         return float(getattr(self.cfg, "request_timeout_seconds", 300.0))
 
-    def synthesize(self, text: str, voice: str = "", speed: float = 1.0, *, prompt_audio_path: str | None = None, prompt_text: str = "", zipvoice_num_steps: int | None = None, zipvoice_remove_long_sil: bool | None = None, text_prepared: bool = False, prompt_text_prepared: bool = False) -> bytes:
+    def synthesize(self, text: str, voice: str = "", speed: float = 1.0, *, prompt_audio_path: str | None = None, prompt_text: str = "", zipvoice_num_steps: int | None = None, zipvoice_remove_long_sil: bool | None = None, zipvoice_generation=None, text_prepared: bool = False, prompt_text_prepared: bool = False) -> bytes:
         if not text_prepared:
             text = prepare_text_for_synthesis(text, self.cfg, model_id=self.public_id, field_name="text")
             text_prepared = True
@@ -227,6 +229,7 @@ class ZipVoiceEngine:
             "prompt_audio_path": prompt_audio_path, "prompt_text": prompt_text,
             "zipvoice_num_steps": zipvoice_num_steps, "zipvoice_remove_long_sil": zipvoice_remove_long_sil,
             "text_prepared": text_prepared, "prompt_text_prepared": prompt_text_prepared,
+            "zipvoice_generation": zipvoice_generation,
         }
         with self._state_lock:
             if not self.is_loaded:
@@ -245,6 +248,11 @@ class ZipVoiceEngine:
             "text": text, "prompt_audio_path": str(prompt_audio_path or ""), "prompt_text": prompt_text,
             "speed": speed, "num_steps": zipvoice_num_steps, "remove_long_sil": zipvoice_remove_long_sil,
         }
+        if zipvoice_generation is not None:
+            runtime_kwargs["generation"] = zipvoice_generation
+        return self._render_with_fallback(runtime, runtime_kwargs)
+
+    def _render_with_fallback(self, runtime, runtime_kwargs: dict) -> bytes:
         try:
             return runtime.synthesize(**runtime_kwargs)
         except RuntimeError as exc:
@@ -265,7 +273,7 @@ class ZipVoiceEngine:
                 fallback_runtime = self.runtime
             return fallback_runtime.synthesize(**runtime_kwargs)
 
-    def synthesize_array(self, text: str, voice: str = "", speed: float = 1.0, **kwargs):
+    def synthesize_array(self, text: str, voice: str = "", speed: float = 1.0, *, cancel_check=None, **kwargs):
         if self._worker is not None:
             if not self.is_loaded:
                 self.load()
@@ -278,7 +286,7 @@ class ZipVoiceEngine:
     def synthesize_stream(
         self, text: str, voice: str = "", speed: float = 1.0, fmt: str = "pcm_s16le", *,
         prompt_audio_path: str | None = None, prompt_text: str = "", cancel_check: Callable[[], bool] | None = None,
-        zipvoice_num_steps: int | None = None, zipvoice_remove_long_sil: bool | None = None,
+        zipvoice_num_steps: int | None = None, zipvoice_remove_long_sil: bool | None = None, zipvoice_generation=None,
         text_prepared: bool = False, prompt_text_prepared: bool = False,
     ):
         try:
@@ -309,40 +317,25 @@ class ZipVoiceEngine:
                 "prompt_audio_path": prompt_audio_path, "prompt_text": prompt_text,
                 "zipvoice_num_steps": zipvoice_num_steps, "zipvoice_remove_long_sil": zipvoice_remove_long_sil,
                 "text_prepared": text_prepared, "prompt_text_prepared": prompt_text_prepared,
+                "zipvoice_generation": zipvoice_generation,
             }, timeout=timeout, cancel_check=cancel_check)
             return
-        if fmt not in {"pcm_s16le", "wav"}:
-            yield {"type": "error", "message": f"不支持的流式音频格式：{fmt}"}
-            return
-        segments = segment_text_natural(
-            text,
-            max_text_length=int(getattr(self.cfg, "max_text_length", 5000) or 5000),
-            segment_length=int(getattr(self.cfg, "segment_length", 120) or 120),
-            single_newline_policy="preserve",
-            flush_sentence_boundaries=True,
-            preserve_pinyin=True,
+        def render(segment):
+            import soundfile as sf
+
+            wav_bytes = self.synthesize(
+                segment, voice, speed,
+                prompt_audio_path=prompt_audio_path,
+                prompt_text=prompt_text,
+                zipvoice_num_steps=zipvoice_num_steps,
+                zipvoice_remove_long_sil=zipvoice_remove_long_sil,
+                zipvoice_generation=zipvoice_generation,
+                text_prepared=True,
+                prompt_text_prepared=True,
+            )
+            return sf.read(BytesIO(wav_bytes), dtype="float32", always_2d=False)
+
+        yield from iter_segmented_clone(
+            text, fmt, config=self.cfg, model_id=self.public_id, sample_rate=self.sample_rate,
+            render=render, cancel_check=cancel_check, preserve_pinyin=True,
         )
-        if not segments:
-            yield {"type": "error", "message": "文本清理后为空"}
-            return
-        yield {"type": "started", "segments": len(segments), "sample_rate": self.sample_rate, "channels": 1, "format": fmt, "dtype": "s16le" if fmt == "pcm_s16le" else "wav", "stream_mode": "segmented", "model": self.public_id, "voice_clone": True, "recommended_prebuffer_seconds": float(getattr(self.cfg, "stream_prebuffer_seconds", 0.25))}
-        audio_index = 0
-        for segment_index, segment in enumerate(segments):
-            if cancel_check is not None and bool(cancel_check()):
-                break
-            try:
-                wav_bytes = self.synthesize(segment, voice, speed, prompt_audio_path=prompt_audio_path, prompt_text=prompt_text, zipvoice_num_steps=zipvoice_num_steps, zipvoice_remove_long_sil=zipvoice_remove_long_sil, text_prepared=True, prompt_text_prepared=True)
-                import soundfile as sf
-                audio, sample_rate = sf.read(BytesIO(wav_bytes), dtype="float32", always_2d=False)
-                payload = encode_audio_segment(audio, fmt, int(sample_rate))
-                yield {"type": "audio", "index": audio_index, "segment_index": segment_index, "data": base64.b64encode(payload).decode("ascii"), "format": fmt, "sample_rate": int(sample_rate), "channels": 1}
-                audio_index += 1
-            except ZeroDivisionError:
-                logger.warning("ZipVoice 流式片段无可合成 token", extra={"segment_index": segment_index})
-                yield no_synthesizable_text_frame()
-                break
-            except Exception:
-                logger.exception("ZipVoice 流式片段合成失败", extra={"segment_index": segment_index})
-                yield {"type": "segment_error", "index": segment_index, "message": "当前片段合成失败，请检查文本和参考音频", "model": self.public_id}
-                break
-        yield {"type": "done", "total_segments": len(segments), "total_audio_chunks": audio_index, "stream_mode": "segmented"}

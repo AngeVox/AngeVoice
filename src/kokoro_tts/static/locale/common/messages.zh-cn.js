@@ -1,4 +1,5 @@
 export const messages = Object.freeze({
+    'error.zipvoice_assets_offline': 'ZipVoice 离线文件不完整或无法验证。请从可信安装复制完整的已验证模型目录（含原始 assets_status.json），或联网重新下载并校验。',
     'language.current': '简体中文',
     'language.zh': '简体中文',
     'language.en': 'English',

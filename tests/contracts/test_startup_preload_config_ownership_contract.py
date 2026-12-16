@@ -165,8 +165,8 @@ def test_current_startup_preload_flat_facade_is_exact_and_compatible(tmp_path) -
         for name in STARTUP_PRELOAD_FIELDS
     )
 
-    assert len(fields) == 180
-    assert sum(field.init for field in fields) == 178
+    assert len(fields) == 185
+    assert sum(field.init for field in fields) == 183
     assert selected == EXPECTED_FACADE
     assert tuple(name for name in field_names if name.startswith("startup_preload_")) == (
         STARTUP_PRELOAD_FIELDS
@@ -240,6 +240,8 @@ def test_current_startup_preload_admin_runtime_rows_are_preserved(tmp_path) -> N
         "kokoro",
         "moss",
         "zipvoice",
+        "cosyvoice3",
+        "ming-omni",
     )
 
     config = TTSConfig(model_dir=tmp_path / "models")

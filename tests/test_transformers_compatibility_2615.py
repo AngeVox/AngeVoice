@@ -65,7 +65,7 @@ def test_security_profiles_keep_explicit_torch_and_audio_pairs():
     expected = {"cpu": ("2.13.0", "2.11.0"), "gpu": ("2.13.0", "2.11.0"), "legacy-gpu": ("2.6.0", "2.6.0")}
     for profile, (torch_version, audio_version) in expected.items():
         dockerfile = (REPO_ROOT / "docker" / profile / "Dockerfile").read_text(encoding="utf-8")
-        compose = (REPO_ROOT / "docker" / profile / "docker-compose.yml").read_text(encoding="utf-8")
+        compose = (REPO_ROOT / "docker" / profile / "docker-compose.dev.yml").read_text(encoding="utf-8")
         assert "RUN python3 scripts/check_runtime_audio_io.py" in dockerfile
         assert f"ARG PYTORCH_VERSION={torch_version}" in dockerfile
         assert f'PYTORCH_VERSION: "{torch_version}"' in compose

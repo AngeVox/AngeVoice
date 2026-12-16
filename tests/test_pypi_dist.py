@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 
+from packaging.requirements import Requirement
 import pytest
 
 
@@ -45,3 +48,22 @@ def test_check_built_pypi_metadata(tmp_path, wheel_requirement, sdist_requiremen
         assert error in result.stderr
     else:
         assert result.returncode == 0, result.stderr
+
+
+def test_public_profile_preserves_index_dependencies_and_rejects_new_direct_urls():
+    manifest = (CHECK.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    build = runpy.run_path(str(CHECK.with_name("build_pypi_dist.py")))["public_profile"]
+    original = tomllib.loads(manifest)["project"]
+    public = build(manifest)["project"]
+    assert public["requires-python"] == "==3.12.*"
+    assert public["scripts"] == original["scripts"]
+    assert public["optional-dependencies"].keys() == original["optional-dependencies"].keys()
+    groups = {"base": original["dependencies"], **original["optional-dependencies"]}
+    result = {"base": public["dependencies"], **public["optional-dependencies"]}
+    for group, values in groups.items():
+        assert {v for v in values if not Requirement(v).url} <= set(result[group])
+        assert not any(Requirement(v).url for v in result[group])
+    assert {"kokoro==0.9.4", "misaki[zh]==0.9.4"} <= set(result["base"])
+    assert result["zipvoice"].count("piper-phonemize-fix==1.2.2") == 1
+    with pytest.raises(ValueError, match="No reviewed PyPI alternative"):
+        build(manifest.replace("kokoro @ ", "new-provider @ ", 1))

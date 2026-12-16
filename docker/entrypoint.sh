@@ -5,21 +5,13 @@ set -euo pipefail
 # ANGEVOICE_RUN_MODE remains an optional compatibility override for manual callers;
 # when it is explicitly supplied, it must win over CPU-safe env-file defaults.
 case "${ANGEVOICE_RUN_MODE:-}" in
-  gpu)
-    export ANGEVOICE_DEPLOYMENT_PROFILE="gpu"
+  gpu|legacy-gpu)
+    export ANGEVOICE_DEPLOYMENT_PROFILE="$ANGEVOICE_RUN_MODE"
     export KOKORO_DEVICE="cuda"
     export MOSS_EXECUTION_PROVIDER="cuda"
     export MOSS_CUDA_ENABLED="true"
     export ZIPVOICE_EXECUTION_PROVIDER="cuda"
     export ZIPVOICE_CUDA_ENABLED="true"
-    ;;
-  legacy-gpu)
-    export ANGEVOICE_DEPLOYMENT_PROFILE="legacy-gpu"
-    export KOKORO_DEVICE="cuda"
-    export MOSS_EXECUTION_PROVIDER="cpu"
-    export MOSS_CUDA_ENABLED="false"
-    export ZIPVOICE_EXECUTION_PROVIDER="cpu"
-    export ZIPVOICE_CUDA_ENABLED="false"
     ;;
   cpu)
     export ANGEVOICE_DEPLOYMENT_PROFILE="cpu"
@@ -42,6 +34,12 @@ case "${ANGEVOICE_RUN_MODE:-}" in
     exit 2
     ;;
 esac
+
+# Docker targets 80% by default; explicit 0 leaves app-side limits off.
+export ANGEVOICE_CPU_LIMIT_PERCENT="${ANGEVOICE_CPU_LIMIT_PERCENT:-80}"
+
+# Match the Compose catalog for docker run, without overriding a custom list.
+export ANGEVOICE_ENABLED_MODELS="${ANGEVOICE_ENABLED_MODELS:-kokoro,moss,zipvoice,cosyvoice3,ming-omni}"
 
 # 统一模型目录：Compose 默认把宿主机 ./models 挂载到 /app/models。
 export ANGEVOICE_MODELS_ROOT="${ANGEVOICE_MODELS_ROOT:-/app/models}"

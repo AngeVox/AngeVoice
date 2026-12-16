@@ -19,12 +19,9 @@ class ProviderStatus:
     actual_provider: str | None = None
     fallback: bool = False
     fallback_reason: str = ""
-    assume_requested_if_unknown: bool = True
 
     def as_dict(self) -> dict[str, Any]:
-        actual = self.actual_provider
-        if actual is None and self.assume_requested_if_unknown:
-            actual = self.requested_provider
+        actual = self.actual_provider or None
         return {
             "requested_provider": self.requested_provider,
             "actual_provider": actual,
@@ -48,6 +45,7 @@ class EngineCapabilities:
     provider_fallback: bool = False
     sample_rate: int | None = None
     channels: int | None = None
+    reference_max_seconds: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -62,6 +60,8 @@ class EngineCapabilities:
             "stream_mode": self.stream_mode,
             "provider_fallback": self.provider_fallback,
         }
+        if self.reference_max_seconds is not None:
+            payload["reference_max_seconds"] = self.reference_max_seconds
         if self.sample_rate is not None:
             payload["sample_rate"] = self.sample_rate
         if self.channels is not None:
@@ -78,6 +78,7 @@ class EngineSpec:
     backend: str
     provider: str
     experimental: bool = False
+    process_isolated: bool = False
 
 
 @dataclass(frozen=True)

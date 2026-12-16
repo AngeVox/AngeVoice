@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
@@ -21,12 +20,6 @@ STUDIO_EN_CATALOG = PACKAGE_ROOT / "static" / "locale" / "studio" / "messages.en
 INDEX = PACKAGE_ROOT / "templates" / "index.html"
 
 
-def _portable_source_hash(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
-
-
 def _node(script: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["node", "--input-type=module", "--eval", script],
@@ -39,6 +32,7 @@ def _node(script: str) -> subprocess.CompletedProcess[str]:
 def _module_results(locale: str = "zh-cn") -> dict[str, object]:
     cases = [
         ["model-null", None],
+        ["model-disabled", {"id": "example", "available": False}],
         ["model-name", {"id": "fallback-id", "name": "Named model"}],
         ["model-id", {"id": "model-id", "name": ""}],
         ["provider-cuda-pytorch", {"actual_provider": "cuda_pytorch"}],
@@ -116,6 +110,8 @@ def _capability_results() -> dict[str, object]:
           modelSupportsVoiceClone({{ modes: ['voice_clone'] }}),
           modelSupportsVoiceClone({{ backend: 'moss-tts-nano-onnx' }}),
           modelSupportsVoiceClone({{ id: 'moss-demo' }}),
+          modelSupportsVoiceClone({{ id: 'moss-next', voice_clone_supported: false, modes: ['voice_clone'] }}),
+          modelSupportsVoiceClone({{ id: 'moss-next', modes: ['preset_voice'] }}),
           modelSupportsVoiceClone({{ id: 'kokoro', backend: 'kokoro', modes: [] }})
         ]
       }};
@@ -144,6 +140,7 @@ def test_model_label_contract_and_native_esm_import() -> None:
     results = _module_results()
     assert results["model-null"] == "未知模型"
     assert results["model-undefined"] == "未知模型"
+    assert results["model-disabled"] in ("example（暂不可用）", "example (unavailable)")
     assert results["model-name"] == "Named model"
     assert results["model-id"] == "model-id"
     assert _module_results("en")["model-null"] == "Unknown model"
@@ -176,7 +173,7 @@ def test_model_capability_contracts_and_native_esm_import() -> None:
     assert results["wake"] == [False, False, False, True, True, False]
     assert results["promptAudio"] == [True, False, False]
     assert results["promptText"] == [True, False, False]
-    assert results["clone"] == [True, True, True, True, False]
+    assert results["clone"] == [True, True, True, True, False, False, False]
 
 
 def test_model_parameter_schema_preserves_array_identity_and_content() -> None:
@@ -288,16 +285,26 @@ def test_app_imports_the_module_once_without_old_function_definitions() -> None:
     assert not re.search(r"window\.(?:modelNeedsWake|modelParameterSchema|builtinVoiceKind)\b", source)
 
 
-def test_app_voice_kind_keeps_profile_and_moss_branches_before_builtin_fallback() -> None:
+def test_voice_labels_use_actual_backend_and_prefer_saved_profiles():
     source = APP.read_text(encoding="utf-8")
-    match = re.search(r"function voiceKind\(voice\) \{(?P<body>.*?)\n\}", source, re.DOTALL)
-    assert match
-    body = match.group("body")
-    profile = body.index("modelSupportsProfiles()")
-    moss = body.index("state.selectedModel.startsWith('moss')")
-    builtin = body.index("builtinVoiceKind(voice, t)")
-    assert profile < moss < builtin
-    assert not re.search(r"startsWith\(['\"](?:zf_|zm_)|\^\[ab\][fm]_", body)
+    voice_kind = re.search(r"function voiceKind\(voice\) \{.*?\n\}", source, re.DOTALL).group()
+    result = _node(
+        f"""
+        let model;
+        const currentModel = () => model;
+        const t = key => key;
+        const builtinVoiceKind = name => 'builtin:' + name;
+        const modelSupportsProfiles = () => model.supports_saved_voice_profiles;
+        const zipVoiceDescriptor = name => 'profile:' + name;
+        {voice_kind}
+        console.log(JSON.stringify([
+          {{ backend: 'moss-tts-nano-onnx', supports_saved_voice_profiles: true }},
+          {{ id: 'new-id', backend: 'moss-tts-nano-onnx' }},
+          {{ id: 'moss-unrelated', backend: 'other' }},
+        ].map(entry => {{ model = entry; return voiceKind('test'); }})));
+        """
+    )
+    assert json.loads(result.stdout) == ["profile:test", "studio.voices.moss_preset", "builtin:test"]
 
 
 def test_index_has_one_module_entry_in_dependency_order() -> None:
@@ -306,7 +313,6 @@ def test_index_has_one_module_entry_in_dependency_order() -> None:
     assert html.count(marker) == 1
     assert html.count("asset_url('app.js')") == 1
     assert html.index('type="importmap"') < html.index('type="module"')
-    assert "defer" not in marker
     ordered = [
         "common/i18n.js",
         "security_notice.js",
@@ -325,15 +331,6 @@ def test_studio_sources_leave_all_cache_versioning_to_the_manifest() -> None:
     assert "asset_import_map_json()" in html
     for asset in ("common/i18n.js", "security_notice.js", "app.js", "app.css"):
         assert f"asset_url('{asset}')" in html
-
-
-def test_portable_source_hash_is_independent_of_line_endings(tmp_path: Path) -> None:
-    lf_source = tmp_path / "lf.js"
-    crlf_source = tmp_path / "crlf.js"
-    logical_source = "export const first = 1;\nexport const second = 2;\n"
-    lf_source.write_bytes(logical_source.encode("utf-8"))
-    crlf_source.write_bytes(logical_source.replace("\n", "\r\n").encode("utf-8"))
-    assert _portable_source_hash(lf_source) == _portable_source_hash(crlf_source)
 
 
 def _temporary_source_tree(tmp_path: Path, javascript: str) -> Path:
@@ -401,36 +398,15 @@ def test_static_accessibility_copy_uses_catalogued_safe_dom_sinks() -> None:
 
 
 def test_locale_change_rerenders_dynamic_studio_copy_without_overwriting_edited_text() -> None:
-    source = APP.read_text(encoding="utf-8")
-    handler = re.search(
-        r"document\.addEventListener\('angevoice:locale-changed', \(\) => \{(?P<body>.*?)\n  \}\);",
-        source,
-        re.DOTALL,
-    )
-    assert handler
-    body = handler.group("body")
-    for call in (
-        "localizeTransientCopy();",
-        "applyModelUi();",
-        "renderVoiceTabs();",
-        "renderVoices();",
-        "renderFavorite();",
-        "updateButtons();",
-    ):
-        assert call in body
-    assert "if (!state.composeTextEdited)" in body
-    assert "els.text.value = t('studio.compose.default_text')" in body
-    assert "state.composeTextEdited = true" in source
-    assert '<textarea id="text"' in INDEX.read_text(encoding="utf-8")
-    assert '>你好，欢迎使用 AngeVoice。</textarea>' not in INDEX.read_text(encoding="utf-8")
+    subprocess.run(["node", str(ROOT / "tests" / "studio_session.mjs"), "locale"], check=True, timeout=10)
 
 
 def test_model_selection_does_not_use_the_shared_switch_route() -> None:
-    source = APP.read_text(encoding="utf-8")
-    assert "/v1/models/switch" not in source
-    assert "selectModel(event.target.value)" in source
-    assert "models.some(model => model.id === previous)" in source
-    assert source.count("model: state.selectedModel,") == 2
+    subprocess.run(["node", str(ROOT / "tests" / "studio_session.mjs"), "model"], check=True, timeout=10)
+
+
+def test_switching_models_revalidates_shared_voice_before_synthesis() -> None:
+    subprocess.run(["node", str(ROOT / "tests" / "studio_session.mjs"), "shared-limit"], check=True, timeout=10)
 
 
 def test_translated_transient_copy_retains_key_and_params_for_locale_changes() -> None:

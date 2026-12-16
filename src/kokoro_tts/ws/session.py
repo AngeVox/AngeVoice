@@ -14,11 +14,12 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from starlette.concurrency import run_in_threadpool
 
 from ..contracts import StreamingRequest
+from ..engines.capabilities import capabilities_for
+from ..workers.ownership import CommandScope, command_scope
 from ..prompt_audio import (
     decode_prompt_audio_base64,
     delete_prompt_audio_path,
     save_prompt_audio_bytes,
-    validate_reference_audio_duration,
 )
 from ..security import _extract_bearer_token, verify_ws_key
 from ..service_state import ServiceState
@@ -88,7 +89,7 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             params = await self._parse_and_validate_first_message(msg)
             if params is None:
                 return
-            await self._stream(params)
+            await self._stream_registered(params)
         except WebSocketPayloadTooLarge:
             self._transition(WsSessionState.ERROR, reason="message-too-large")
             self.state.inc_stat("requests_error")
@@ -127,6 +128,14 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             with suppress(Exception):
                 await self.websocket.close()
 
+    async def _stream_registered(self, params: StreamingRequest) -> None:
+        with self.state.reserve_request_id(self.request_id):
+            try:
+                await self._stream(params)
+            except asyncio.CancelledError:
+                self.state.finish_request(self.request_id, "cancelled")
+                raise
+
     async def _parse_and_validate_first_message(self, msg: dict) -> StreamingRequest | None:
         token = msg.get("token", "")
         try:
@@ -145,10 +154,13 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
         try:
             selection = self.state.model_manager.resolve_enabled_model(msg.get("model"))
             model = selection.canonical_id
+            self.state.streaming.ensure_streaming_available(model)
             target_engine = await run_in_threadpool(self.state.model_manager.get_engine, model, load=False)
             if not await self._prepare_reference_audio(msg, model=model, target_engine=target_engine):
                 return None
-            return self._build_streaming_request(msg, model=selection.runtime_id, target_engine=target_engine)
+            return await run_in_threadpool(
+                self._build_streaming_request, msg, model=selection.runtime_id, target_engine=target_engine,
+            )
         except HTTPException as exc:
             await self.websocket.send_json(websocket_error_frame_from_http(exc, request_id=self.request_id))
             return None
@@ -169,7 +181,7 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             or msg.get("reference_audio_data")
         )
         if prompt_audio_data:
-            if not self.state.engine_supports_voice_clone(target_engine):
+            if not capabilities_for(model, self.cfg).voice_clone_supported:
                 await self.websocket.send_json({"type": "error", "message": "当前模型不支持参考音频克隆", "request_id": self.request_id})
                 return False
             max_prompt_bytes = self.state.voice_profiles.upload_limit_bytes(model)
@@ -179,18 +191,18 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
                 request_id=self.request_id,
                 max_bytes=max_prompt_bytes,
             )
-            if self.prompt_audio_path and model == "zipvoice":
-                validate_reference_audio_duration(
-                    self.prompt_audio_path, max_seconds=self.state.voice_profiles.reference_max_seconds(model)
-                )
+            if self.prompt_audio_path and self.state.voice_profiles.supports_profiles(model):
+                await run_in_threadpool(self.state.voice_profiles.validate_reference, model, self.prompt_audio_path)
 
         return True
 
     def _build_streaming_request(self, msg: dict, *, model: str, target_engine) -> StreamingRequest:
         """Project WS aliases into the existing service request boundary."""
         voice = str(msg.get("voice") or "").strip()
-        if not voice and not (model == "zipvoice" and self.prompt_audio_path):
-            voice = getattr(target_engine, "default_voice", self.cfg.default_voice)
+        if not voice and not (self.prompt_audio_path and self.state.voice_profiles.supports_profiles(model)):
+            # Legacy adapters can provide their own default. The request service
+            # supplies the canonical model's configured default in other cases.
+            voice = getattr(target_engine, "default_voice", "")
         fmt = msg.get("format", self.cfg.stream_format)
         binary = bool(msg.get("binary", False)) and self.cfg.stream_binary_enabled
 
@@ -231,21 +243,33 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             self._finish(start)
             return
 
+        # Admission and the first frame share a budget. Once audio starts,
+        # stream health is governed by the existing frame-idle policy.
+        budget = self._first_audio_budget()
+        deadline = time.monotonic() + budget
+        self._first_audio_deadline = deadline
         semaphore = self.state.tts_semaphore
         slot_task = asyncio.create_task(semaphore.acquire())
         self.control_task = asyncio.create_task(self._control_listener())
         try:
-            await asyncio.wait((slot_task, self.control_task), return_when=asyncio.FIRST_COMPLETED)
+            ready, _ = await asyncio.wait((slot_task, self.control_task), timeout=budget,
+                                          return_when=asyncio.FIRST_COMPLETED)
+            if not ready:
+                raise asyncio.TimeoutError
             if self.cancelled_by_client:
                 slot_task.cancel()
                 if self.websocket.client_state != WebSocketState.DISCONNECTED:
                     await self._send_loop(binary=request.binary)
             else:
-                await slot_task
+                await asyncio.wait_for(slot_task, max(0, deadline - time.monotonic()))
                 if not self.state.is_cancelled(self.request_id):
                     self._transition(WsSessionState.RUNNING, model=request.model_id)
                     self.state.mark_request(self.request_id, "running")
-                    self.producer_task = asyncio.create_task(asyncio.to_thread(self._producer, request))
+                    scope = CommandScope(deadline, self._is_stream_cancelled)
+                    if request.condition.is_reference_conditioned:
+                        scope.reference_model = request.model_id
+                    with command_scope(scope):
+                        self.producer_task = asyncio.create_task(asyncio.to_thread(self._producer, request))
                     await self._send_loop(binary=request.binary)
         finally:
             slot_task.cancel()

@@ -17,7 +17,7 @@ from contextlib import nullcontext
 from io import BytesIO
 from itertools import groupby
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -70,6 +70,7 @@ class BatchItem(BaseModel):
     model: Optional[str] = Field(default=None, description="模型 ID")
     voice: Optional[str] = Field(default=None, description="音色名称")
     speed: Optional[float] = Field(default=None, ge=0.5, le=2.0, description="语速")
+    generation_params: dict[str, Any] = Field(default_factory=dict, description="该条目对应的引擎生成参数")
     filename: Optional[str] = Field(default=None, description="ZIP 内文件名")
 
 
@@ -239,8 +240,11 @@ def _register_batch_routes(
                         finish_request(item_id, "cancelled", batch_id=batch_id, status_code=499)
                         raise HTTPException(status_code=499, detail="请求已取消")
                     text = validate_tts_text(item.text, cfg)
+                    call_options = {"parent_request_id": batch_id}
+                    if item.generation_params:
+                        call_options["generation_params"] = item.generation_params
                     audio_bytes, _media_type = await synthesize_threaded(
-                        text, voice, speed, fmt, item_id, model, parent_request_id=batch_id,
+                        text, voice, speed, fmt, item_id, model, **call_options,
                     )
                 return (filename, audio_bytes), {"index": index, "status": "ok", "filename": filename, "bytes": len(audio_bytes)}
             except HTTPException as exc:

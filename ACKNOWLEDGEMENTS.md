@@ -14,6 +14,10 @@ Thanks to the OpenMOSS team, Fudan University, SII and MOSI for MOSS-TTS-Nano an
 
 Thanks to the k2-fsa ZipVoice maintainers and contributors for the fast zero-shot voice-cloning model and official inference implementation integrated by AngeVoice.
 
+## Optional speech models
+
+Thanks to FunAudioLLM for CosyVoice 3 and the audio.cpp contributors for the native runtime and GGUF conversions.
+
 ## Ecosystem
 
 Thanks to the maintainers of Vocos, FastAPI, Uvicorn, PyTorch, ONNX Runtime, Hugging Face, jieba, pypinyin, Misaki and the broader Python audio ecosystem.

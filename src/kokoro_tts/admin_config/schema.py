@@ -18,7 +18,7 @@ from filelock import FileLock
 from ..browser_origins import normalize_browser_origins
 
 from .fields import AdminConfigField
-from .groups import cache, core, moss, resources, security, streaming, text, zipvoice
+from .groups import cache, core, moss, native, resources, security, streaming, text, zipvoice
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +81,8 @@ ADMIN_CONFIG_GROUPS = OrderedDict(
         ("kokoro", "Kokoro"),
         ("moss", "MOSS-TTS-Nano"),
         ("zipvoice", "ZipVoice"),
+        ("cosyvoice3", "CosyVoice 3"),
+        ("ming-omni", "Ming-Omni"),
         ("text", "文本与词典"),
         ("service", "服务与存储"),
         ("audio", "格式转码"),
@@ -111,6 +113,7 @@ _FIELD_ORDER = (
         "moss_stream_chunk_seconds",
         "moss_stream_prebuffer_seconds",
         "moss_stream_queue_max_items",
+        "cpu_limit_percent",
         "max_concurrent_requests",
         "request_timeout_seconds",
         "model_idle_timeout_seconds",
@@ -170,6 +173,10 @@ _FIELD_ORDER = (
         "zipvoice_t_shift",
         "zipvoice_target_rms",
         "zipvoice_feat_scale",
+        "cosyvoice3_prompt_audio_max_seconds",
+        "ming_omni_prompt_audio_max_seconds",
+        "cosyvoice3_seed",
+        "ming_omni_seed",
         "browser_allowed_origins",
 )
 
@@ -183,6 +190,7 @@ _FIELDS_BY_KEY = {
         *streaming.FIELDS,
         *security.FIELDS,
         *zipvoice.FIELDS,
+        *native.FIELDS,
     )
 }
 
@@ -192,10 +200,22 @@ ADMIN_CONFIG_FIELDS: "OrderedDict[str, AdminConfigField]" = OrderedDict(
 ADMIN_CONFIG_PROFILES = resources.ADMIN_CONFIG_PROFILES
 
 
-def schema_payload() -> dict[str, Any]:
+def schema_payload(cfg=None) -> dict[str, Any]:
+    from ..engines.registry import EngineRegistry
+
+    enabled = {EngineRegistry.resolve(item).canonical_id for item in getattr(cfg, "enabled_models", ())}
+    hidden = {"cosyvoice3", "ming-omni"} - enabled if cfg is not None else set()
+    fields = []
+    for field in ADMIN_CONFIG_FIELDS.values():
+        if field.group in hidden:
+            continue
+        data = field.as_schema()
+        if field.key == "startup_preload_model" and enabled:
+            data["choices"] = [item for item in data["choices"] if item["value"] in enabled]
+        fields.append(data)
     return {
-        "groups": [{"key": key, "label": label} for key, label in ADMIN_CONFIG_GROUPS.items()],
-        "fields": [field.as_schema() for field in ADMIN_CONFIG_FIELDS.values()],
+        "groups": [{"key": key, "label": label} for key, label in ADMIN_CONFIG_GROUPS.items() if key not in hidden],
+        "fields": fields,
         "profiles": [
             {
                 "key": key,
@@ -235,17 +255,30 @@ def _coerce_bool(value: Any) -> bool:
     raise ValueError("expected boolean")
 
 
+def _coerce_number(field: AdminConfigField, value: Any) -> int | float:
+    if field.type == "int":
+        # int() accepts booleans and silently truncates fractional JSON numbers.
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+            raise ValueError("expected an integer")
+        coerced = int(value)
+    else:
+        coerced = float(value)
+        if not math.isfinite(coerced):
+            raise ValueError("expected a finite number")
+    if field.min_value is not None and coerced < field.min_value:
+        raise ValueError(f"must be >= {field.min_value}")
+    if field.max_value is not None and coerced > field.max_value:
+        raise ValueError(f"must be <= {field.max_value}")
+    return coerced
+
+
 def _coerce_field(field: AdminConfigField, value: Any) -> Any:
     if field.key == "browser_allowed_origins":
         return normalize_browser_origins(value)
     if field.type == "bool":
         coerced = _coerce_bool(value)
-    elif field.type == "int":
-        coerced = int(value)
-    elif field.type == "float":
-        coerced = float(value)
-        if not math.isfinite(coerced):
-            raise ValueError("expected a finite number")
+    elif field.type in {"int", "float"}:
+        return _coerce_number(field, value)
     elif field.type == "choice":
         coerced = str(value).strip().lower()
         allowed = {choice_value for choice_value, _ in field.choices}
@@ -254,11 +287,6 @@ def _coerce_field(field: AdminConfigField, value: Any) -> Any:
     else:
         coerced = str(value)
 
-    if isinstance(coerced, (int, float)) and field.type in {"int", "float"}:
-        if field.min_value is not None and coerced < field.min_value:
-            raise ValueError(f"must be >= {field.min_value}")
-        if field.max_value is not None and coerced > field.max_value:
-            raise ValueError(f"must be <= {field.max_value}")
     return coerced
 
 
@@ -318,6 +346,19 @@ def read_runtime_config_values(path: Path) -> dict[str, Any]:
     if not isinstance(values, dict):
         return {}
     return {str(key): value for key, value in values.items()}
+
+
+def read_runtime_config_value(cfg, key: str) -> Any:
+    """Read a single setting with the service's precedence, without migrating files."""
+    values = read_runtime_config_values(runtime_config_path(cfg))
+    if not values:
+        values = read_runtime_config_values(legacy_runtime_config_path(cfg))
+    if key in values:
+        try:
+            return _coerce_field(ADMIN_CONFIG_FIELDS[key], values[key])
+        except (TypeError, ValueError, KeyError, OverflowError):
+            pass
+    return getattr(cfg, key)
 
 
 def _read_or_migrate_runtime_values(cfg, path: Path) -> dict[str, Any]:

@@ -1,17 +1,26 @@
 [app]
-desc="在 NAS 上生成语音和克隆音色。支持 Kokoro、MOSS-TTS-Nano 和 ZipVoice，提供语音工作台与 OpenAI 兼容 API。"
-changelog="v2.7.2：改进反向代理、安装升级和合成体验，支持手动标注拼音，提供中英文安装向导。"
+desc="在 NAS 上生成语音和克隆音色。支持 Kokoro、MOSS-TTS-Nano、ZipVoice、CosyVoice 3 和 Ming-Omni，提供语音工作台与 OpenAI 兼容 API。"
+changelog="v2.7.3：默认启用五个模型，新增 CosyVoice 3 和 Ming-Omni，支持共用音色库和双源权重下载。"
 
 [setup]
+cpuQuota="容器 CPU 硬上限（核，0 不设；4 线程的 80% 填 3.2）"
+memoryLimit="容器内存上限（GiB，0 不限制，过低可能导致加载失败）"
+memoryLimitFormat="请输入 0 或正整数，给系统和其他应用预留内存。"
+cpuQuotaFormat="请输入 0 或不少于 0.01 的核数，最多两位小数，不超过设备逻辑 CPU 数。"
 port="服务端口"
 portRequired="请输入端口号"
-portFormat="端口号须为 2 至 5 位数字"
+portFormat="请输入 1024 到 65535 之间的端口号"
 mode="运行模式"
 cpu="CPU（适合无 NVIDIA 显卡或 ARM64 的 NAS）"
 gpu="NVIDIA GPU（有 NVIDIA 显卡时优先选择）"
 legacyGpu="旧版 NVIDIA GPU（标准模式无法运行时使用）"
 modeRequired="请选择运行模式"
 modelSource="模型下载源"
+nativeModels="启用的模型（权重按需下载）"
+nativeBase="仅基础三款：Kokoro、MOSS、ZipVoice"
+nativeCosyVoice="基础三款和 CosyVoice 3"
+nativeMing="基础三款和 Ming-Omni"
+nativeBoth="全部五款：基础三款、CosyVoice 3 和 Ming-Omni（默认）"
 modelscope="ModelScope（适合中国大陆网络）"
 auto="自动选择"
 huggingface="Hugging Face（适合海外网络）"
@@ -29,13 +38,13 @@ passwordLength="密码长度须为 8 至 128 个字符"
 
 [install]
 title="安装设置"
-description="模型会在首次使用时下载。建议使用 4 核 CPU 和 8 GB 内存，低配置设备可以从 Kokoro 开始。"
+description="默认选择 Kokoro，启动时不预加载模型。使用 CosyVoice 3 或 Ming-Omni 前，请按管理后台提示准备权重。建议 4 核 CPU 和 8 GB 内存。"
 adminTitle="管理员登录"
 adminDescription="默认账号为 admin，密码为 admin123。首次登录后请修改密码，公网访问前必须完成修改。"
 
 [config]
 title="AngeVoice 设置"
-description="更改服务端口、运行模式、模型来源和转码设置。已保存的运行配置与登录凭据继续有效。"
+description="可更改服务端口、运行模式、启用的模型、下载源和转码设置。已保存的运行配置与登录凭据继续有效。"
 adminTitle="首次登录凭据"
 adminDescription="这些值仅用于初始化。已在后台修改密码时，继续使用已保存的凭据。"
 

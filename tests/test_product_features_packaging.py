@@ -22,6 +22,8 @@ import soundfile as sf
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from scripts.validate_fnos_package_images import extract_image_references
+
 from kokoro_tts import __version__
 from kokoro_tts.admin_credentials import AdminCredentialStore
 from kokoro_tts.config import TTSConfig
@@ -112,6 +114,10 @@ def test_fnos_fpk_preserves_release_licenses_and_app_checksum(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     import hashlib
     with tarfile.open(output) as archive:
+        for hook in (root / "packaging/fnos/AngeVoice/cmd").iterdir():
+            member = archive.getmember("./cmd/" + hook.name)
+            assert member.mode & 0o111 == 0o111
+            assert archive.extractfile(member).read() == hook.read_bytes().replace(b"\r\n", b"\n")
         for name in _RELEASE_LICENSE_FILES:
             member = archive.extractfile("./" + name)
             assert member is not None
@@ -130,7 +136,7 @@ def test_fnos_fpk_preserves_release_licenses_and_app_checksum(tmp_path):
             compose = app.extractfile("./docker/docker-compose.yaml").read().decode("utf-8")
         for profile in ("cpu", "gpu", "legacy-gpu"):
             assert f'profiles: ["{profile}"]' in compose
-            assert f"maxblack777/angevoice-{profile}:v{__version__}" in compose
+            assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
 
 
 def _cfg(tmp_path: Path) -> TTSConfig:
@@ -327,8 +333,8 @@ def test_studio_recording_and_profile_delete_are_capability_driven():
     assert "requiresPromptText: modelRequiresPromptText(model)" in js
     assert "modelSupportsVoiceClone(currentModel())" in js
     assert "createVoiceProfileController" in js
-    assert "voiceProfileController?.remove" in js
-    assert "voiceProfileController?.updateName" in js
+    # Rename and confirmed-delete behavior: see the real button/session
+    # scenario in test_studio_voice_profiles.py, not legacy app wrappers.
     assert "/v1/reference-audio/${encodeURIComponent(engineId)}/recommended-prompts" in js
     assert "isZipVoice" not in js
     assert "const engineId = currentEngineId();" in profiles
@@ -364,7 +370,7 @@ def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default
     assert compose.count("profiles:") == 3
     assert 'profiles: ["cpu"]' in compose and 'profiles: ["gpu"]' in compose and 'profiles: ["legacy-gpu"]' in compose
     for profile in ("cpu", "gpu", "legacy-gpu"):
-        assert f"angevoice-{profile}:v{__version__}" in compose
+        assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
     assert "${wizard_admin_password:-admin123}" in compose
     assert compose.count("${TRIM_PKGVAR}/credentials:/app/credentials") == 3
     assert compose.count("${TRIM_PKGVAR}/prompts:/app/prompts") == 3
@@ -378,7 +384,7 @@ def test_fnos_uses_verified_compose_profiles_and_release_workflow_publishes_sour
     workflow = (root / ".github/workflows/container.yml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     for profile in ("cpu", "gpu", "legacy-gpu"):
-        assert f"angevoice-{profile}:v{__version__}" in compose
+        assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert "COMPOSE_PROFILES" in callback and "wizard_run_mode" not in callback
     assert not (root / "packaging/fnos/AngeVoice/cmd/_mode_env.sh").exists()

@@ -1,0 +1,115 @@
+"""Shared voice library: one reference, model-specific preparation, legacy isolation."""
+
+from io import BytesIO
+from pathlib import Path
+import wave
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from kokoro_tts.config import TTSConfig
+from kokoro_tts.contracts import VoiceConditionKind
+from kokoro_tts.server import create_app
+
+
+def wav(seconds=2):
+    out = BytesIO()
+    with wave.open(out, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(16000)
+        f.writeframes(b"\0\0" * (16000 * seconds))
+    return out.getvalue()
+
+
+@pytest.fixture
+def workbench(tmp_path, monkeypatch):
+    monkeypatch.setenv("COSYVOICE3_PROFILES_DIR", str(tmp_path / "cosyvoice3"))
+    cfg = TTSConfig(
+        enabled_models=["kokoro", "moss-nano-cpu", "zipvoice-distill", "cosyvoice3", "ming-omni"],
+        zipvoice_profiles_dir=tmp_path / "zipvoice",
+        model_idle_timeout_seconds=0,
+        api_key="qa-shared-library-only",
+        api_key_file=tmp_path / "api-key",
+        credentials_dir=tmp_path / "credentials",
+        admin_credentials_file=tmp_path / "credentials" / "admin-credentials.json",
+        model_dir=tmp_path / "models",
+        runtime_config_file=tmp_path / "config.json",
+    )
+    app = create_app(config=cfg)
+    with TestClient(app) as client:
+        yield client, {"Authorization": "Bearer " + cfg.api_key}, app.state.angevoice
+
+
+def test_one_saved_reference_serves_all_clone_transports(workbench):
+    client, auth, state = workbench
+    form = {"voice_id": "example", "name": "Shared test", "prompt_text": "参考文本。"}
+    files = {"reference_audio": ("ref.wav", wav(), "audio/wav")}
+    url = "/v1/voice-profiles/shared"
+    assert client.post(url, data=form, files=files).status_code == 401
+    saved = client.post(url, data=form, files=files, headers=auth)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["profile"]["duration_seconds"] == 2
+    assert client.post(url, data=form, files=files, headers=auth).status_code == 409
+    listed = client.get("/v1/voice-profiles?engine=shared", headers=auth).json()["profiles"]
+    assert [x["voice_id"] for x in listed] == ["example"]
+    assert client.get("/v1/voice-profiles?engine=zipvoice", headers=auth).json()["profiles"] == []
+    assert client.get(url + "/example/reference.wav", headers=auth).status_code == 200
+    assert client.patch(url + "/example", json={"name": "Renamed"}, headers=auth).status_code == 200
+
+    seen_paths = set()
+    for model in ("moss", "zipvoice", "cosyvoice3", "ming-omni"):
+        args = dict(text="用这段参考朗读。", model_id=model, voice="profile:shared:example", speed=1.0)
+        hp = state.synthesis.build_request(response_format="wav", **args).condition
+        ws = state.streaming.build_request(audio_format="pcm_s16le", binary=False, **args).condition
+        assert hp == ws
+        assert hp.kind == VoiceConditionKind.SAVED_PROFILE
+        assert hp.prompt_text == ("" if model == "moss" else form["prompt_text"])
+        assert hp.prompt_audio_id.startswith("profile:shared:example:")
+        seen_paths.add(hp.prompt_audio_path)
+    assert len(seen_paths) == 1
+    assert Path(seen_paths.pop()).parent.parent.name == "zipvoice.shared"
+    assert state.voice_profiles.resolve_condition("moss", "MOSS-built-in").kind == VoiceConditionKind.PRESET
+    with pytest.raises(HTTPException):
+        state.voice_profiles.resolve_condition("kokoro", "profile:shared:example")
+    with pytest.raises(HTTPException):
+        state.voice_profiles.resolve_condition("ming-omni", "profile:shared:example", prompt_text="duplicate")
+    assert client.delete(url + "/example", headers=auth).json()["deleted"]
+    assert client.get("/v1/voice-profiles?engine=shared", headers=auth).json()["profiles"] == []
+
+
+def test_storage_validation_is_separate_from_engine_limits(workbench):
+    client, auth, state = workbench
+    url = "/v1/voice-profiles/shared"
+    files = {"reference_audio": ("ref.wav", wav(9), "audio/wav")}
+    assert client.post(url, data={"voice_id":"long"}, files=files, headers=auth).status_code == 400
+    saved = client.post(url, data={"voice_id":"long", "prompt_text":"参考。"}, files=files, headers=auth)
+    assert saved.status_code == 200, saved.text
+    assert state.voice_profiles.resolve_condition("cosyvoice3", "profile:shared:long").kind == VoiceConditionKind.SAVED_PROFILE
+    with pytest.raises(HTTPException) as error:
+        state.voice_profiles.resolve_condition("ming-omni", "profile:shared:long")
+    assert error.value.status_code == 400
+    assert "8 秒" in error.value.detail
+
+    def capability():
+        response = client.get("/v1/tts/capabilities?include_voices=false", headers=auth)
+        return next(m for m in response.json()["models"] if m["id"] == "moss")
+
+    assert capability()["reference_max_seconds"] == 8
+    with pytest.raises(HTTPException, match="8 秒"):
+        state.voice_profiles.resolve_condition("moss", "profile:shared:long")
+    state.cfg.moss_prompt_audio_max_seconds = 0
+    assert not capability()["reference_max_seconds"]
+    assert state.voice_profiles.resolve_condition("moss", "profile:shared:long").prompt_text == ""
+    with pytest.raises(HTTPException):
+        state.voice_profiles.validate_reference("moss", BytesIO(b"not audio"))
+
+
+def test_disabled_stream_cannot_advertise_binary_audio(workbench):
+    client, auth, state = workbench
+    state.cfg.stream_enabled = False
+    state.cfg.stream_binary_enabled = True
+    response = client.get("/v1/tts/capabilities?include_voices=false", headers=auth)
+    models = response.json()["models"]
+    assert models and all(not m["supports_stream"] and not m["supports_binary_stream"] for m in models)

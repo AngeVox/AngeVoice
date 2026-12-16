@@ -1,6 +1,6 @@
 {
   "anchors": ["quick", "models", "openai", "moss-clone", "moss-http", "moss-ws", "zipvoice-http", "server-default", "errors"],
-  "copy_recipes": ["quick-health", "switch-moss", "speech-kokoro", "speech-moss", "speech-zipvoice", "moss-http-curl", "moss-http-python", "moss-ws-json", "moss-ws-browser", "moss-ws-python", "zipvoice-reference", "zipvoice-telegram", "server-compose", "server-default-curl"],
+  "copy_recipes": ["quick-health", "sound-omni", "switch-moss", "speech-kokoro", "speech-moss", "speech-zipvoice", "moss-http-curl", "moss-http-python", "moss-ws-json", "moss-ws-browser", "moss-ws-python", "zipvoice-reference", "zipvoice-telegram", "server-compose", "server-default-curl"],
   "technical_literals": {
     "endpoints": ["/health", "/v1/models", "/v1/audio/voices", "/v1/audio/speech", "/api/tts", "/ws/v1/tts"],
     "models": ["kokoro", "moss", "zipvoice", "moss-nano-cpu", "moss-nano-cuda"],

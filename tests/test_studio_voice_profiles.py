@@ -547,6 +547,7 @@ def test_voice_profile_module_is_native_esm_and_app_only_composes_it() -> None:
     assert "createVoiceProfileController" in app
     assert "referenceAudioPreviewController?.previewSaved" in app
     assert "createReferenceRecorderController" in app
-    for name in ("saveZipVoiceProfile", "updateSelectedVoiceProfileMetadata", "deleteSelectedVoiceProfile"):
-        body = re.search(rf"async function {name}\([^)]*\) \{{(?P<body>.*?)\n\}}", app, re.DOTALL)
-        assert body and "voiceProfileController" in body.group("body")
+
+
+def test_studio_profile_buttons_use_the_selected_engine_and_session() -> None:
+    subprocess.run(["node", str(ROOT / "tests" / "studio_session.mjs"), "profiles"], check=True, timeout=10)

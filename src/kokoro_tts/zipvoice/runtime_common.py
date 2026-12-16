@@ -27,15 +27,19 @@ def prepare_reference(cfg, *, prompt_audio_path, prompt_text, num_steps, remove_
     return str(prompt_text).strip(), steps, remove_sil
 
 
-def generation_settings(cfg, *, speed):
+def generation_defaults(cfg):
     """提取共用数值设置，设备专属参数留在具体运行时。"""
     return {
         "guidance_scale": float(getattr(cfg, "zipvoice_guidance_scale", 3.0)),
-        "speed": float(speed),
         "t_shift": float(getattr(cfg, "zipvoice_t_shift", 0.5)),
         "target_rms": float(getattr(cfg, "zipvoice_target_rms", 0.1)),
         "feat_scale": float(getattr(cfg, "zipvoice_feat_scale", 0.1)),
     }
+
+
+def generation_settings(cfg, *, speed, generation=None):
+    defaults = generation if generation is not None else generation_defaults(cfg)
+    return {**defaults, "speed": float(speed)}
 
 
 def generation_metrics(metrics, *, elapsed, steps):

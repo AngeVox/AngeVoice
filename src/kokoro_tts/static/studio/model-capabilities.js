@@ -19,11 +19,9 @@ export function modelRequiresPromptText(model) {
 }
 
 export function modelSupportsVoiceClone(model) {
-  const modes = Array.isArray(model?.modes) ? model.modes : [];
-  return Boolean(
-    model?.voice_clone_supported ||
-    modes.includes('voice_clone') ||
-    model?.backend === 'moss-tts-nano-onnx' ||
-    String(model?.id || '').startsWith('moss')
-  );
+  const declared = model?.voice_clone_supported ?? model?.supports_clone ?? model?.voice_clone_enabled;
+  if (declared !== undefined) return Boolean(declared);
+  if (Array.isArray(model?.modes)) return model.modes.includes('voice_clone');
+  // Legacy catalogs did not publish explicit capabilities.
+  return model?.backend === 'moss-tts-nano-onnx' || String(model?.id || '').startsWith('moss');
 }

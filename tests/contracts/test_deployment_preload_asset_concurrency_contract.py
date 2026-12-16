@@ -329,14 +329,13 @@ class TestComposeDeploymentProfiles:
             ),
         ],
     )
-    def test_formal_compose_ports_restart_volumes_and_no_replica_command(
+    def test_formal_compose_ports_volumes_and_no_replica_command(
         self, relative, service, port
     ):
         """DEPLOYMENT CONTRACT using an indentation-aware service parser."""
 
         block = _service_block(relative, service)
         assert port in _list_values(block, "ports")
-        assert _mapping_value(block, "restart") == "always"
         assert _mapping_value(block, "command") is None
         assert not any(re.match(r"^\s+replicas:", line) for line in block)
         environment = _environment(block)
@@ -679,14 +678,15 @@ class TestIdleRestartAndLifecycleDelegation:
             "run_server",
         } & _call_names(perform)
 
-    def test_restart_policy_is_external_and_profile_specific(self):
+    def test_supervisor_restarts_crashes_but_respects_explicit_profile_stop(self):
+        """Idle exit uses the supervisor; a retired profile must not come back."""
         for relative, service in (
             ("docker/cpu/docker-compose.yml", "angevoice-cpu"),
             ("docker/gpu/docker-compose.yml", "angevoice-gpu"),
             ("docker/legacy-gpu/docker-compose.yml", "angevoice-legacy-gpu"),
         ):
             assert _mapping_value(_service_block(relative, service), "restart") == (
-                "always"
+                "unless-stopped"
             )
         for service in ("angevoice-cpu", "angevoice-gpu", "angevoice-legacy-gpu"):
             assert _mapping_value(
