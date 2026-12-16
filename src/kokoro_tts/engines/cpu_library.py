@@ -28,24 +28,28 @@ def _matches(path: Path, expected: str) -> bool:
         return file_digest(source, "sha256").hexdigest() == expected
 
 
+def _has_verified_sidecars(root: Path) -> bool:
+    proof = root / "provenance.json"
+    if proof.resolve() != proof:
+        return False
+    record = json.loads(proof.read_bytes())
+    if record["variant"] != "cpu-amd64" or not re.fullmatch("[0-9a-f]{64}", record["manifest_sha256"]):
+        return False
+    files = record["files"]
+    names = {f"{m}/{lib}" for m in _FAMILIES for lib in ("libaudiocpp.so", _FAST)}
+    names.add("model_specs/ming_omni_tts.json")
+    if set(files) != names or len(set(files.values())) != len(names):
+        return False
+    return all(_matches(root / name, files[name]) for name in names)
+
+
 def cpu_library(root: Path, family: str) -> Path:
     baseline = root / family / "libaudiocpp.so"
     try:
         if family not in _FAMILIES or sys.platform != "linux" or platform.machine() != "x86_64":
             return baseline
         fast = root / family / _FAST
-        proof = root / "provenance.json"
-        if not fast.is_file() or proof.resolve() != proof or not _REQUIRED <= _active_features():
-            return baseline
-        record = json.loads(proof.read_bytes())
-        if record["variant"] != "cpu-amd64" or not re.fullmatch("[0-9a-f]{64}", record["manifest_sha256"]):
-            return baseline
-        files = record["files"]
-        names = {f"{m}/{lib}" for m in _FAMILIES for lib in ("libaudiocpp.so", _FAST)}
-        names.add("model_specs/ming_omni_tts.json")
-        if set(files) != names or len(set(files.values())) != len(names):
-            return baseline
-        if all(_matches(root / name, files[name]) for name in names):
+        if fast.is_file() and _REQUIRED <= _active_features() and _has_verified_sidecars(root):
             return fast
     except (ImportError, AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
         pass
