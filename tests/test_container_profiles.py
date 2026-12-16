@@ -88,7 +88,11 @@ def test_container_workflow_builds_arm64_cpu_and_publishes_latest_only_for_relea
     assert "branches: ['dev/**', 'release/**']" in workflow
     assert "workflow_dispatch" in workflow
     build, promotion = workflow.split("\n  promote:", 1)
-    assert "push-by-digest=true" in build and "tags:" not in build.split("  build-images:", 1)[1]
+    assert "push-by-digest" not in build and "push: true" not in build and "packages: write" not in build
+    assert "tags:" not in build.split("  build-images:", 1)[1]
+    assert "build-images:\n    if: github.ref_type != 'tag'" in build and "outputs: type=cacheonly" in build
+    assert "verify_prebuilt.py --stage" in build and "needs.synthesis.result == 'success'" in build
+    assert promotion.index("verify_prebuilt.py --check") < promotion.index("release_images.py promote")
     assert "environment: container-release" in promotion
     assert "APPROVED_AUDIO_SHA" in promotion
     assert promotion.index("verify_source_release.py") < promotion.index("release_images.py promote")
@@ -97,6 +101,8 @@ def test_container_workflow_builds_arm64_cpu_and_publishes_latest_only_for_relea
     assert "platforms: ${{ matrix.platforms }}" in workflow
     smoke = (_root() / ".github/workflows/docker-smoke.yml").read_text(encoding="utf-8")
     assert "platforms: linux/arm64" in smoke
+    assert "Build CPU image\n        if: github.ref_type != 'tag'" in smoke
+    assert "verify_prebuilt.py --cpu" in smoke and 'docker pull "$image"' in smoke
     cpu_dockerfile = (_root() / "docker/cpu/Dockerfile").read_text(encoding="utf-8")
     assert '"torch==${PYTORCH_VERSION}"' in cpu_dockerfile
     assert '"torchaudio==${TORCHAUDIO_VERSION}"' in cpu_dockerfile

@@ -12,9 +12,11 @@ import subprocess
 import sys
 
 if __package__:
-    from .release_images import SHA, TARGETS, canonical, require, validate_lock
+    from .release_oci import bind_oci
+    from .release_images import DIGEST, SHA, TARGETS, canonical, require, validate_lock
 else:
-    from release_images import SHA, TARGETS, canonical, require, validate_lock
+    from release_oci import bind_oci
+    from release_images import DIGEST, SHA, TARGETS, canonical, require, validate_lock
 
 MODELS = ("kokoro", "moss", "zipvoice", "cosyvoice3", "ming-omni")
 CASES = {(m, c) for m in MODELS for c in ("short", "long", "ws")}
@@ -66,6 +68,11 @@ def validate_reports(lock, reports):
         pending.remove(key)
         require(report["set_sha256"] == sha256(canonical(lock)).hexdigest()
                 and report["digest"] == lock["images"][profile], "Report was produced for a different image set")
+        if "oci" in report:
+            receipt = report["oci"]
+            require(isinstance(receipt, dict) and receipt.keys() == {"manifest", "config"}
+                    and all(re.fullmatch(DIGEST, d) for d in receipt.values()),
+                    "Incomplete OCI identity")
         check_rows(profile, report["gate"], report["rows"])
     require(not pending, f"Missing hardware reports: {sorted(pending)}")
 
@@ -76,7 +83,7 @@ def check_native_provenance(provenance, expected_hash, profile, arch):
     require(provenance.get("variant") == f"{backend}-{arch}", "Wrong native variant")
 
 
-def inspect_target(lock, profile, container):
+def inspect_target(lock, profile, container, oci_blobs=None):
     template = ('{{.Id}}|{{.Image}}|{{.State.StartedAt}}|{{.State.Running}}|{{.Config.Image}}|'
                 '{{json .NetworkSettings.Ports}}|{{range .Mounts}}{{.Destination}};{{end}}')
     raw = subprocess.check_output(["docker", "inspect", "--type", "container", "--format", template, container],
@@ -84,8 +91,12 @@ def inspect_target(lock, profile, container):
     cid, image, started, running, ref, ports, mounts = raw.split("|", 6)
     repo = "maxblack777/angevoice-" + profile
     digest = lock["images"][profile]
-    require(running == "true" and ref in (f"{repo}@{digest}", f"{repo}:{lock['tag']}@{digest}"),
-            "Start a local container pinned to the approved digest")
+    require(running == "true", "Expected a running container")
+    if oci_blobs is None:
+        require(ref in (f"{repo}@{digest}", f"{repo}:{lock['tag']}@{digest}"),
+                "Start a local container pinned to the approved digest")
+    else:
+        require(ref == image and re.fullmatch(DIGEST, image), "Start the loaded OCI image by full config ID")
     allowed = {"/app/" + p for p in ("models", "prompts", "outputs", "config", "credentials", "logs")}
     require(set(mounts.split(";")) - {""} <= allowed, "Do not substitute runtime or UI mounts")
     binding, = json.loads(ports)["8000/tcp"]
@@ -94,21 +105,26 @@ def inspect_target(lock, profile, container):
     info = subprocess.check_output(["docker", "image", "inspect", "--format", fmt, image], text=True).strip()
     system, arch, revision, digests = info.split("|", 3)
     require(system == "linux" and arch == {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
-            and arch in TARGETS[profile] and revision == lock["revision"] and f"{repo}@{digest}" in json.loads(digests),
-            "Wrong platform, digest or revision")
+            and arch in TARGETS[profile] and revision == lock["revision"], "Wrong platform or revision")
+    receipt = {}
+    if oci_blobs is None:
+        require(f"{repo}@{digest}" in json.loads(digests), "Wrong registry digest")
+    else:
+        require(set(json.loads(ports)) == {"8000/tcp"}, "Unexpected OCI port")
+        receipt = bind_oci(oci_blobs, lock, profile, arch, image, cid)
     provenance = subprocess.check_output(["docker", "exec", cid, "cat", "/opt/angevoice/native/provenance.json"])
     check_native_provenance(json.loads(provenance), lock["native_sha256"], profile, arch)
-    return cid, image, started, arch, "http://127.0.0.1:" + binding["HostPort"]
+    return cid, image, started, receipt, arch, "http://127.0.0.1:" + binding["HostPort"]
 
 
-def probe(lock, profile, container, out):
-    before = inspect_target(lock, profile, container)
+def probe(lock, profile, container, out, oci_blobs=None):
+    before = inspect_target(lock, profile, container, oci_blobs)
     script = Path(__file__).with_name("speech_matrix.py")
     subprocess.run([sys.executable, str(script), "--gate", "--models", ",".join(MODELS), "--stream",
                     "--release-profile", profile],
                    env={**os.environ, "BASE_URL": before[-1], "OUT_DIR": str(out),
                         "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}, check=True)
-    require(inspect_target(lock, profile, container) == before, "Container changed during audio testing")
+    require(inspect_target(lock, profile, container, oci_blobs) == before, "Container changed during audio testing")
     gate = json.loads((out / "gate.json").read_bytes())
     rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
     check_rows(profile, gate, rows)
@@ -123,6 +139,8 @@ def probe(lock, profile, container, out):
     report = {"profile": profile, "arch": before[-2], "digest": lock["images"][profile],
               "set_sha256": sha256(canonical(lock)).hexdigest(), "gate": gate,
               "rows": [{k: r[k] for k in public if k in r} for r in rows]}
+    if oci_blobs is not None:
+        report["oci"] = before[3]
     (out / "evidence.json").write_bytes(canonical(report))
 
 
@@ -131,18 +149,21 @@ def main():
     parser.add_argument("lock", type=Path)
     parser.add_argument("--profile", choices=TARGETS)
     parser.add_argument("--container")
+    parser.add_argument("--oci-blobs", type=Path, help="Strict local OCI mode: absolute blobs/sha256 metadata directory")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--combine", type=Path, nargs=4)
     args = parser.parse_args()
     lock = json.loads(args.lock.read_bytes())
     validate_lock(lock, lock["tag"])
+    if args.oci_blobs is not None and (args.combine or not args.oci_blobs.is_absolute()):
+        parser.error("--oci-blobs requires a probe and an absolute metadata directory")
     if args.combine:
         reports = [json.loads(p.read_bytes()) for p in args.combine]
         validate_reports(lock, reports)
         args.out.write_bytes(canonical(reports))
         print("Reviewed report SHA-256:", sha256(canonical(reports)).hexdigest())
     elif args.profile and args.container:
-        probe(lock, args.profile, args.container, args.out)
+        probe(lock, args.profile, args.container, args.out, args.oci_blobs)
     else:
         parser.error("Provide --profile and --container, or --combine with the four reports")
 

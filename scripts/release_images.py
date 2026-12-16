@@ -49,14 +49,16 @@ def inspect_image(ref, *, missing_ok=False):
 def verify_remote(ref, profile, digest):
     manifest = inspect_image(ref)
     require(manifest["digest"] == digest, f"Registry digest mismatch: {ref}")
-    platforms = []
+    platforms = {}
     for child in manifest["manifests"]:
         if child.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest":
             continue
         platform = child["platform"]
         require(platform["os"] == "linux" and re.fullmatch(DIGEST, child["digest"]), "Wrong OS or child digest")
-        platforms.append(platform["architecture"])
+        require(platform["architecture"] not in platforms, "Ambiguous release platform")
+        platforms[platform["architecture"]] = child["digest"]
     require(sorted(platforms) == sorted(TARGETS[profile]), f"Platform matrix mismatch: {ref}")
+    return platforms
 
 
 def repositories(owner, images):
@@ -66,12 +68,21 @@ def repositories(owner, images):
             yield profile, f"{namespace}/angevoice-{profile}", images[profile]
 
 
-def promote(lock, owner):
+def promote(lock, owner, reports=()):
     # Complete all checks (both registries, all platforms and version conflicts)
     # before the first tag write. Registry writes themselves cannot be atomic.
     plan = []
     for profile, repo, digest in repositories(owner, lock["images"]):
-        verify_remote(f"{repo}@{digest}", profile, digest)
+        platforms = verify_remote(f"{repo}@{digest}", profile, digest)
+        for report in reports:
+            if report["profile"] == profile and "oci" in report:
+                child = platforms[report["arch"]]
+                require(child == report["oci"]["manifest"], "Different tested platform manifest")
+                raw = subprocess.check_output(["docker", "buildx", "imagetools", "inspect", "--raw",
+                                               f"{repo}@{child}"], timeout=120)
+                require("sha256:" + sha256(raw).hexdigest() == child
+                        and json.loads(raw)["config"]["digest"] == report["oci"]["config"],
+                        "Different tested OCI config")
         previous = inspect_image(f"{repo}:{lock['tag']}", missing_ok=True)
         require(previous is None or previous.get("digest") == digest, f"Refusing to replace {repo}:{lock['tag']}")
         plan.append((profile, repo, digest, previous is not None))
@@ -115,7 +126,7 @@ def main():
     reports = json.loads(env["AUDIO_REPORTS"])
     require(sha256(canonical(reports)).hexdigest() == env["APPROVED_AUDIO_SHA"], "Unapproved report digest")
     validate_reports(lock, reports)
-    promote(lock, owner)
+    promote(lock, owner, reports)
 
 
 if __name__ == "__main__":

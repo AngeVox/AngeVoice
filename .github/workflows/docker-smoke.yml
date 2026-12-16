@@ -33,15 +33,27 @@ jobs:
 
       - name: Check compose file
         id: compose
+        env:
+          NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
+          APPROVED_IMAGE_LOCK: ${{ vars.ANGEVOICE_PREBUILT_LOCK_JSON }}
+          APPROVED_IMAGE_SHA: ${{ vars.ANGEVOICE_PREBUILT_LOCK_SHA256 }}
         run: |
+          image=angevoice-cpu:smoke
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            python3 scripts/verify_prebuilt.py --cpu > "$RUNNER_TEMP/approved-image"
+            IFS= read -r image < "$RUNNER_TEMP/approved-image"
+            docker pull "$image"
+          fi
           cd docker/cpu
-          printf 'services:\n  angevoice-cpu:\n    image: angevoice-cpu:smoke\n' > docker-compose.smoke.yml
+          printf 'services:\n  angevoice-cpu:\n    image: %s\n' "$image" > docker-compose.smoke.yml
           docker compose config --quiet
           echo "image=$(docker compose config --images)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
+        if: github.ref_type != 'tag'
 
       - name: Build CPU image
+        if: github.ref_type != 'tag'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -99,7 +111,7 @@ jobs:
           docker compose down -v
 
   cpu-arm64-build:
-    if: ${{ !inputs.skip_arm_build }}
+    if: ${{ !inputs.skip_arm_build && github.ref_type != 'tag' }}
     name: CPU ARM64 build
     runs-on: ubuntu-latest
     steps:

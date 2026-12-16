@@ -30,11 +30,10 @@ jobs:
       skip_arm_build: true
 
   build-images:
+    if: github.ref_type != 'tag'
     needs: [tests, synthesis]
     permissions:
       contents: read
-      packages: write
-      actions: read
     name: Build ${{ matrix.profile }}
     runs-on: ubuntu-latest
     strategy:
@@ -43,15 +42,12 @@ jobs:
         include:
           - profile: cpu
             dockerfile: docker/cpu/Dockerfile
-            image: angevoice-cpu
             platforms: linux/amd64,linux/arm64
           - profile: gpu
             dockerfile: docker/gpu/Dockerfile
-            image: angevoice-gpu
             platforms: linux/amd64
           - profile: legacy-gpu
             dockerfile: docker/legacy-gpu/Dockerfile
-            image: angevoice-legacy-gpu
             platforms: linux/amd64
 
     steps:
@@ -64,19 +60,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Resolve digest staging mode
-        id: publish
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            repo="angevoice-${{ matrix.profile }}"
-            echo "export=type=image,\"name=maxblack777/$repo,ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$repo\",push-by-digest=true,name-canonical=true,push=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "export=type=cacheonly" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Read package version
         id: version
         shell: bash
@@ -87,27 +70,53 @@ jobs:
           print(tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])
           PY
           )
-          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v${VERSION}" ]]; then
-            echo "Release tag must match pyproject.toml: v${VERSION}" >&2
-            exit 1
-          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "v_version=v${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Require approved native build inputs before publishing
-        if: steps.publish.outputs.enabled == 'true'
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platforms }}
+          outputs: type=cacheonly
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          provenance: mode=min
+          cache-from: |
+            type=gha,scope=${{ matrix.profile }}
+            ${{ matrix.profile == 'cpu' && 'type=gha,scope=cpu-smoke' || '' }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}
+
+  source-preflight:
+    needs: [tests, synthesis, build-images]
+    if: >-
+      !cancelled() && needs.tests.result == 'success' && needs.synthesis.result == 'success' &&
+      ((github.ref_type == 'tag' && needs.build-images.result == 'skipped') ||
+       (github.ref_type != 'tag' && needs.build-images.result == 'success'))
+    name: Build source archive
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+      - name: Require approved native build inputs before staging
+        if: github.ref_type == 'tag'
         env:
           NATIVE_RUN_ID: ${{ vars.ANGEVOICE_NATIVE_BUNDLE_RUN_ID }}
           NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
         shell: bash
         run: |
           [[ "$NATIVE_RUN_ID" =~ ^[0-9]+$ && "$NATIVE_SHA" =~ ^[0-9a-f]{64}$ ]] || {
-            echo 'Set the reviewed native artifact run ID and exact manifest SHA-256 before publishing.' >&2
+            echo 'Set the reviewed native artifact run ID and exact manifest SHA-256 before staging.' >&2
             exit 1
           }
 
       - name: Fetch approved native runtime bundle
-        if: steps.publish.outputs.enabled == 'true'
+        if: github.ref_type == 'tag'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: angevoice-native-runtime
@@ -115,8 +124,8 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ vars.ANGEVOICE_NATIVE_BUNDLE_RUN_ID }}
 
-      - name: Verify every native release variant before publishing any image
-        if: steps.publish.outputs.enabled == 'true'
+      - name: Verify every native release variant against the approved manifest
+        if: github.ref_type == 'tag'
         env:
           NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
         shell: bash
@@ -127,94 +136,29 @@ jobs:
           python3 scripts/stage_native_runtime.py --bundle docker/native-bundle --manifest-sha256 "$NATIVE_SHA" --profile legacy-gpu --arch amd64 --cuda-profile cu118 --dest "$RUNNER_TEMP/validate-legacy-cu118"
           python3 scripts/stage_native_runtime.py --bundle docker/native-bundle --manifest-sha256 "$NATIVE_SHA" --profile gpu --arch amd64 --cuda-profile cu126 --dest "$RUNNER_TEMP/validate-gpu-cu126"
 
-      - name: Login to GHCR
-        if: steps.publish.outputs.enabled == 'true'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Docker Hub
-        if: steps.publish.outputs.enabled == 'true'
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build image
-        id: build
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: ${{ matrix.platforms }}
-          build-args: |
-            NATIVE_BUNDLE_REQUIRED=${{ steps.publish.outputs.enabled == 'true' && '1' || '0' }}
-            NATIVE_MANIFEST_SHA256=${{ steps.publish.outputs.enabled == 'true' && vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 || '' }}
-          outputs: ${{ steps.publish.outputs.export }}
-          labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
-          provenance: mode=min
-          cache-from: |
-            type=gha,scope=${{ matrix.profile }}
-            ${{ matrix.profile == 'cpu' && 'type=gha,scope=cpu-smoke' || '' }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}
-
-      - name: Record immutable digest
-        if: steps.publish.outputs.enabled == 'true'
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf '%s\n' "$DIGEST" > "${{ matrix.profile }}.txt"
-
-      - uses: actions/upload-artifact@v7
-        if: steps.publish.outputs.enabled == 'true'
-        with:
-          name: digest-${{ matrix.profile }}
-          path: "${{ matrix.profile }}.txt"
-          if-no-files-found: error
-          overwrite: true
-
-  source-preflight:
-    needs: build-images
-    name: Build source archive
-    permissions:
-      contents: read
-      packages: read
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.ref_type == 'tag'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/login-action@v4
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.ref_type == 'tag'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        with:
-          pattern: digest-*
-          path: digests
-          merge-multiple: true
       - name: Validate extracted delivery, including each nested package profile
         env:
           NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
+          APPROVED_IMAGE_LOCK: ${{ vars.ANGEVOICE_PREBUILT_LOCK_JSON }}
+          APPROVED_IMAGE_SHA: ${{ vars.ANGEVOICE_PREBUILT_LOCK_SHA256 }}
         run: |
           VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
           mkdir -p dist
           args=()
           lock=()
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
-            python3 scripts/release_images.py collect dist/release-images.json --digests digests
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            python3 scripts/verify_prebuilt.py --stage dist/release-images.json
             args=(--image-lock dist/release-images.json)
             lock=(dist/release-images.json)
           fi
@@ -222,7 +166,7 @@ jobs:
           python3 scripts/verify_source_release.py "dist/AngeVoice_Source_v${VERSION}.zip" "${lock[@]}"
           (cd dist && sha256sum "AngeVoice_Source_v${VERSION}.zip") > "dist/AngeVoice_Source_v${VERSION}.zip.sha256"
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.ref_type == 'tag'
         with:
           name: angevoice-release-set
           path: dist/
@@ -256,7 +200,12 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.candidate_run }}
       - name: Reproduce and verify the exact archive before writing any tags
+        env:
+          NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
+          APPROVED_IMAGE_LOCK: ${{ vars.ANGEVOICE_PREBUILT_LOCK_JSON }}
+          APPROVED_IMAGE_SHA: ${{ vars.ANGEVOICE_PREBUILT_LOCK_SHA256 }}
         run: |
+          python3 scripts/verify_prebuilt.py --check dist/release-images.json
           ZIP="dist/AngeVoice_Source_${GITHUB_REF_NAME}.zip"
           python3 scripts/build_source_release_zip.py --tracked-only --image-lock dist/release-images.json "$RUNNER_TEMP/expected.zip"
           cmp "$RUNNER_TEMP/expected.zip" "$ZIP"

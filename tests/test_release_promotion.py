@@ -135,3 +135,45 @@ def test_legacy_rejects_wrong_variant_from_same_bundle():
         with pytest.raises(ValueError, match="Wrong native variant"):
             check_native_provenance({"manifest_sha256": pin, "variant": variant}, pin, "legacy-gpu", "amd64")
     check_native_provenance({"manifest_sha256": pin, "variant": "cu118-amd64"}, pin, "legacy-gpu", "amd64")
+
+
+@pytest.mark.parametrize("fault", [None, "GITHUB_REF", "GITHUB_REF_NAME", "GITHUB_SHA", "NATIVE_SHA",
+                                  "APPROVED_IMAGE_SHA", "APPROVED_IMAGE_LOCK", "last-registry"])
+def test_prebuilt_release_has_no_unapproved_fallback(monkeypatch, tmp_path, capsys, fault):
+    from scripts import verify_prebuilt as prebuilt
+    from kokoro_tts import __version__
+
+    lock, _ = fixtures()
+    lock["tag"] = tag = "v" + __version__
+    data = release.canonical(lock)
+    env = dict(GITHUB_REF="refs/tags/" + tag, GITHUB_REF_NAME=tag, GITHUB_SHA=lock["revision"],
+               GITHUB_REPOSITORY_OWNER="Example", NATIVE_SHA=lock["native_sha256"],
+               APPROVED_IMAGE_SHA=sha256(data).hexdigest(), APPROVED_IMAGE_LOCK=data.decode())
+    for key, value in env.items():
+        monkeypatch.setenv(key, "" if key == fault else value)
+    path = tmp_path / "approved.json"
+    seen = []
+
+    def check(ref, profile, digest):
+        seen.append(ref)
+        if fault == "last-registry" and len(seen) == 6:
+            raise ValueError("Wrong target")
+        assert ref.endswith("@" + digest) and digest == lock["images"][profile]
+
+    monkeypatch.setattr(prebuilt, "verify_remote", check)
+    monkeypatch.setattr(sys, "argv", ["verify_prebuilt.py", "--stage", str(path)])
+    if fault:
+        with pytest.raises(ValueError):
+            prebuilt.main()
+        assert not path.exists() and len(seen) == (6 if fault == "last-registry" else 0)
+        return
+    prebuilt.main()
+    assert path.read_bytes() == data and len(set(seen)) == 6
+    monkeypatch.setattr(sys, "argv", ["verify_prebuilt.py", "--cpu"])
+    prebuilt.main()
+    assert capsys.readouterr().out.strip() == "maxblack777/angevoice-cpu@" + lock["images"]["cpu"]
+    monkeypatch.setattr(sys, "argv", ["verify_prebuilt.py", "--check", str(path)])
+    prebuilt.main()
+    path.write_bytes(data + b" ")
+    with pytest.raises(ValueError, match="artifact differs"):
+        prebuilt.main()
