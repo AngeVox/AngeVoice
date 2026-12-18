@@ -13,13 +13,19 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
 from kokoro_tts import server
 from kokoro_tts.config import TTSConfig
+from kokoro_tts.engine_manager import EngineManager
+from kokoro_tts.workers.ownership import CommandScope, command_scope
+from kokoro_tts.workers.watchdog import AdmissionTimeout
 
 
 pytestmark = pytest.mark.contract
@@ -555,12 +561,46 @@ class TestSameAndCrossWorkerCoordination:
         init = _definition(tree, "__init__")
         get_engine = _definition(tree, "get_engine")
         init_source = ast.unparse(init)
-        get_source = ast.unparse(get_engine)
-        assert "threading.RLock()" in init_source
+        assert "self._lock = threading.RLock()" in init_source
         assert "self._engines" in init_source
-        assert "with self._lock" in get_source
-        assert "self._engines.get(target_id)" in get_source
-        assert "self._engines[target_id] = engine" in get_source
+        # All three operations must share one guard on this manager's RLock.
+        guard, = [
+            node for node in get_engine.body if isinstance(node, ast.With)
+            and len(node.items) == 1 and ast.unparse(node.items[0].context_expr) == "admitted(self._lock)"
+        ]
+        guarded = ast.unparse(guard)
+        assert "self._engines.get(target_id)" in guarded
+        assert "self._create_engine(target_id," in guarded
+        assert "self._engines[target_id] = engine" in guarded
+
+    def test_engine_manager_admission_shares_one_instance_across_aliases(self, tmp_path, monkeypatch):
+        cfg = _synthetic_config(tmp_path, preload=False)
+        cfg.enabled_models = ["kokoro", "moss-nano-cpu"]
+        cfg.model_idle_timeout_seconds = 0
+        manager = EngineManager(cfg)
+        constructing, release = Event(), Event()
+        created = []
+
+        def create(target, *, provider_hint):
+            created.append((target, provider_hint))
+            constructing.set()
+            assert release.wait(4)
+            return SimpleNamespace(requested_provider=provider_hint)
+
+        monkeypatch.setattr(manager, "_create_engine", create)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            owner = pool.submit(manager.get_engine, "moss-nano-cpu", load=False)
+            try:
+                assert constructing.wait(2)
+                scope = CommandScope(time.monotonic() + 0.1, lambda: False)
+                with command_scope(scope), pytest.raises(AdmissionTimeout):
+                    manager.get_engine("moss-cpu", load=False)
+                assert not manager._engines
+                waiter = pool.submit(manager.get_engine, "moss-cpu", load=False)
+            finally:
+                release.set()
+            assert owner.result(2) is waiter.result(2) is manager._engines["moss"]
+            assert created == [("moss", "cpu")]
 
     def test_independent_worker_configs_can_share_all_asset_roots(self, tmp_path):
         """STATIC/TOPOLOGY CHARACTERIZATION: reachability, not a race."""

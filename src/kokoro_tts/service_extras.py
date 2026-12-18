@@ -29,7 +29,6 @@ from .audio_formats import (
     ffmpeg_effective_enabled,
     normalize_response_format as normalize_public_audio_format,
     supported_response_formats,
-    transcode_wav_bytes,
 )
 from .validation import validate_model_speed, validate_tts_text
 
@@ -113,19 +112,6 @@ def _normalize_mp3_bitrate(bitrate: str = "192k") -> str:
     if value not in ALLOWED_MP3_BITRATES:
         raise ValueError(f"Unsupported MP3 bitrate: {bitrate}. Allowed: {', '.join(sorted(ALLOWED_MP3_BITRATES))}")
     return value
-
-
-def _wav_to_mp3(wav_bytes: bytes, bitrate: str = "192k") -> bytes:
-    class _Cfg:
-        ffmpeg_enabled = True
-        mp3_enabled = True
-        ffmpeg_binary = "ffmpeg"
-        ffmpeg_timeout_seconds = 30.0
-        mp3_bitrate = bitrate
-        audio_opus_bitrate = "32k"
-        audio_aac_bitrate = "96k"
-
-    return transcode_wav_bytes(wav_bytes, _Cfg(), "mp3")[0]
 
 
 def register_extra_routes(

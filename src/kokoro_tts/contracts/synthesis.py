@@ -34,6 +34,7 @@ class VoiceCondition:
     language: str = ""
     speaker_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    reference_snapshot: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def is_reference_conditioned(self) -> bool:

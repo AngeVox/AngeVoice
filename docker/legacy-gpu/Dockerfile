@@ -1,4 +1,18 @@
 # syntax=docker/dockerfile:1
+# Isolate the GPL-covered ZipVoice phonemizer and keep compilation offline.
+FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS zipvoice-piper
+ARG INSTALL_ZIPVOICE=true
+RUN install -d -o 65534 -g 65534 /build && \
+    if [ "$INSTALL_ZIPVOICE" = true ]; then \
+      apt-get update && apt-get install -y --no-install-recommends g++-12 cmake ninja-build; \
+    fi
+WORKDIR /build
+USER 65534:65534
+COPY scripts/zipvoice_piper/ /recipe/
+RUN --mount=type=cache,id=angevoice-piper-sources,target=/cache,uid=65534,gid=65534,sharing=locked \
+    if [ "$INSTALL_ZIPVOICE" = true ]; then python3 -IB /recipe/prepare.py /cache source; fi
+RUN --network=none if [ "$INSTALL_ZIPVOICE" = true ]; then bash source/build.sh; else mkdir out; fi
+
 FROM nvidia/cuda:11.8.0-cudnn8-runtime-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -56,15 +70,13 @@ ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidi
 # MOSS-TTS-Nano ONNX 推理运行时也预装在 legacy GPU 镜像中，
 # Compose 默认启用 MOSS CUDA，允许在不可用时回退到 CPU。
 # 保留上游 OpenMOSS 许可证到预构建镜像中。
+# Only export files required by the upstream ONNX runtime, never demo/training media.
+COPY scripts/stage_runtime_sources.py /app/scripts/stage_runtime_sources.py
 RUN if [ "$INSTALL_MOSS" = "true" ]; then \
-      mkdir -p "$MOSS_TTS_NANO_PATH" && \
-      git init "$MOSS_TTS_NANO_PATH" && \
-      cd "$MOSS_TTS_NANO_PATH" && git remote add origin "$MOSS_REPO" && \
-      (git fetch --depth 1 origin "$MOSS_REF" || git fetch --depth 1 origin main) && \
-      git checkout --detach "$MOSS_REF" && \
-      rm -rf .git && cd /app && \
+      python3 /app/scripts/stage_runtime_sources.py stage-openmoss \
+        "$MOSS_REPO" "$MOSS_REF" "$MOSS_TTS_NANO_PATH" && \
       mkdir -p /app/licenses && \
-      if [ -f "$MOSS_TTS_NANO_PATH/LICENSE" ]; then cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE; fi && \
+      cp "$MOSS_TTS_NANO_PATH/LICENSE" /app/licenses/MOSS-TTS-Nano-LICENSE && \
       python3 -m pip install --no-cache-dir -c /app/docker/constraints-legacy-gpu.lock sentencepiece huggingface_hub modelscope coloredlogs flatbuffers numpy packaging protobuf sympy && \
       python3 -m pip install --no-cache-dir -c /app/docker/constraints-legacy-gpu.lock --index-url "$MOSS_RUNTIME_INDEX_URL" "$MOSS_RUNTIME_PACKAGE" && \
       python3 -c "import sys; sys.path.insert(0, '$MOSS_TTS_NANO_PATH'); import onnx_tts_runtime; print('MOSS ONNX runtime import smoke check: OK')"; \
@@ -76,21 +88,25 @@ COPY src/kokoro_tts/__init__.py src/kokoro_tts/__init__.py
 # 完整项目依赖在源码复制前安装；pip_config secret 可选且不会进入镜像。
 RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
     --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
-    python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock -e ".[tn]"
+    python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock -e ".[tn]" && \
+    python3 /app/scripts/stage_runtime_sources.py prune-misaki
 
 # ZipVoice 使用已冻结的 ONNX INT8 CPU runtime。GPU 镜像复用 onnxruntime-gpu 的 CPUExecutionProvider，
 # 不额外安装 onnxruntime CPU 包，避免覆盖 MOSS 的 CUDA runtime。
-RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
+COPY scripts/build_vocos_mel.py /app/scripts/build_vocos_mel.py
+RUN --mount=type=tmpfs,target=/tmp/vocos-mel \
+    --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
     --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
     if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
-      python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock huggingface_hub lhotse vocos pydub cn2an inflect piper_phonemize safetensors; \
+      python3 /app/scripts/build_vocos_mel.py --build /tmp/vocos-mel && \
+      python3 -m pip install -c /app/docker/constraints-legacy-gpu.lock huggingface_hub lhotse /tmp/vocos-mel/*.whl pydub cn2an inflect safetensors; \
     fi
 
 # 预装 spaCy 英文模型，避免容器启动时联网下载。
+COPY requirements/english-model.lock /app/requirements/english-model.lock
 RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
     --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
-    python3 -m pip install \
-    en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+    python3 -m pip install --no-deps --require-hashes -r /app/requirements/english-model.lock
 
 COPY README_EN.md ./
 COPY licenses/ licenses/
@@ -99,8 +115,11 @@ COPY scripts/ scripts/
 RUN python3 scripts/configure_nvidia_runtime.py
 COPY vendor/ZipVoice/ /opt/ZipVoice/
 
+COPY --from=zipvoice-piper /build/out/ /opt/angevoice/zipvoice-piper/
 RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
       mkdir -p /app/licenses && cp /opt/ZipVoice/LICENSE /app/licenses/ZipVoice-Apache-2.0-LICENSE && \
+      python3 -IB scripts/zipvoice_piper/install.py install /opt/angevoice/zipvoice-piper && \
+      python3 /app/scripts/build_vocos_mel.py --verify && \
       python3 -c "import sys, onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers(); sys.path.insert(0, '/opt/ZipVoice'); from zipvoice.bin.infer_zipvoice_onnx import OnnxModel, generate_sentence; from zipvoice.tokenizer.tokenizer import EmiliaTokenizer; from zipvoice.utils.feature import VocosFbank; print('ZipVoice ONNX CPU provider import smoke check: OK')"; \
     fi
 
@@ -114,7 +133,8 @@ RUN apt-get -o Dir::Etc::sourceparts=- update && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 构建阶段验证 Kokoro import 链，避免 transformers/torch 版本组合漂移到运行时才失败。
-RUN python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
+RUN python3 /app/scripts/stage_runtime_sources.py verify-misaki && \
+    python3 -c "import torch, transformers; from kokoro import KModel, KPipeline; print('Kokoro import smoke check: OK'); print('torch:', torch.__version__); print('transformers:', transformers.__version__)"
 
 # Validate actual reference/output audio I/O, not only runtime imports.
 RUN python3 scripts/check_runtime_audio_io.py

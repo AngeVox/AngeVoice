@@ -39,6 +39,24 @@ def adapter(provider="cuda",native=True,fault=None):
     return result
 
 
+@pytest.mark.parametrize(("provider", "enabled", "expected"), [
+    ("cuda", True, "native"), ("cuda", False, "segmented"), ("cpu", True, "segmented"),
+])
+def test_catalog_matches_worker_even_if_environment_changes(monkeypatch, provider, enabled, expected):
+    from kokoro_tts.engines.registry import EngineRegistry
+
+    monkeypatch.setenv("MING_OMNI_PROVIDER", provider)
+    monkeypatch.setenv("MING_OMNI_STREAMING_ENABLED", str(enabled))
+    registry = EngineRegistry(enable_ming_omni=True)
+    monkeypatch.setenv("MING_OMNI_PROVIDER", "cuda")
+    monkeypatch.setenv("MING_OMNI_STREAMING_ENABLED", str(expected != "native"))
+    engine = adapter(provider, enabled)
+    engine.settings = registry.ming_omni_settings
+    assert registry.capabilities_for("ming-omni", engine.cfg).stream_mode == expected
+    assert engine.capabilities().stream_mode == expected
+    assert list(engine.synthesize_stream("文本"))[0]["stream_mode"] == expected
+
+
 def test_early_failure_falls_back_without_leaking_native_started():
     e=adapter(fault="before")
     frames=list(e.synthesize_stream("文本"))

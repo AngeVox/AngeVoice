@@ -37,8 +37,18 @@ MOSS 中英混合效果受模型能力限制。AngeVoice 的分段、静音压�
 
 ## 客观诊断
 
+从工作台下载一小段 WAV（PCM16），在 AngeVoice 源码根目录用 Python 3 运行下面的命令。把 `output.wav` 换成实际文件路径。这个检查只读取本地文件，不会启动模型。
+
 ```bash
-python scripts/analyze_audio_quality.py output.wav
+python3 - output.wav <<'PYTHON'
+import sys
+import wave
+from scripts.smoke_audio import measure_signal
+
+with wave.open(sys.argv[1], "rb") as audio:
+    pcm = audio.readframes(audio.getnframes())
+    print(measure_signal(pcm, audio.getframerate(), audio.getnchannels(), audio.getsampwidth()))
+PYTHON
 ```
 
-`clip_ratio`、静音时长和峰值可定位波形异常，不判断漏字、发音准确性或音色相似度。HTTP/WS 分句可能不同，不以时长差异单独判定丢词。当前部署依赖与硬件范围见 [依赖安全基线](DEPENDENCY_SECURITY.md)。
+每个声道返回一组数据。`active_ratio` 是有声时间窗的占比，`clip_ratio` 是接近满幅的采样点比例，`longest_silence_s` 和 `tail_silence_s` 是最长静音和结尾静音的秒数。这些数值有助于定位失真或长停顿，不能判断漏字、发音准确性或音色相似度。HTTP/WS 分句可能不同，不以时长差异单独判定丢词。当前部署依赖与硬件范围见 [依赖安全基线](DEPENDENCY_SECURITY.md)。

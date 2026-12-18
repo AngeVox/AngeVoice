@@ -8,6 +8,8 @@ import re
 import time
 import wave
 
+from speech_lifecycle import PUBLIC_ERROR_CODES
+
 
 def _observe(event, trace):
     """Keep opaque IDs only in memory for correlation, not in reports."""
@@ -18,7 +20,7 @@ def _observe(event, trace):
     if kind in ("error", "segment_error", "cancelled"):
         trace["ws_event"] = kind
         code = event.get("code")
-        if code in ("BAD_REQUEST", "NO_SYNTHESIZABLE_TEXT", "engine_load_failed", "invalid_api_key"):
+        if code in PUBLIC_ERROR_CODES:
             trace["ws_code"] = code
         elif re.fullmatch(r"流式合成等待音频超时（[0-9]+s）", str(event.get("message"))):
             trace["ws_code"] = "server_audio_timeout"
@@ -39,6 +41,8 @@ def collect_stream(events, *, trace=None):
         _observe(event, trace)
         kind = event["type"]
         if kind == "progress":
+            if started is None and event.get("stage") == "queued":
+                trace["stage"] = "ws_queued"
             trace["progress"] += 1
             continue
         if kind == "started" and started is None:

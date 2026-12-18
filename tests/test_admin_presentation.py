@@ -139,7 +139,6 @@ def test_module_is_pure_native_esm_and_admin_is_the_composition_root() -> None:
     admin = ADMIN.read_text(encoding="utf-8")
     assert "from './admin/presentation.js'" in admin
     assert "function currentAdminPresentationCopy()" in admin
-    assert "function shortNumber(value)" in admin
     assert "document.addEventListener('angevoice:locale-changed'" in admin
 
 
@@ -419,6 +418,7 @@ def test_bad_weight_recovery_uses_each_models_distribution_format() -> None:
         cards = _node(
             f"""
             import {{ modelCardHtml }} from {json.dumps(MODULE.as_uri())};
+            import {{ requestStatuses }} from {json.dumps((ADMIN.parent / "common/request-status.js").as_uri())};
             import {{ messages }} from {json.dumps(catalog.as_uri())};
             const t = (key, params = {{}}) => Object.entries(params).reduce(
               (s, [k,v]) => s.replaceAll('{{' + k + '}}', v), messages[key]);

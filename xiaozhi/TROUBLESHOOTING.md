@@ -95,15 +95,18 @@ format: pcm_s16le
 
 先在 AngeVoice 侧确认已启用 `zipvoice`，并在工作台用同一份录音和原文试一次。
 
-小智配置里必须同时填写：
+临时克隆时，把音色字段留空，并填写录音和原文：
 
 ```yaml
 model: zipvoice
+voice: ""
 prompt_audio_path: /opt/xiaozhi-esp32-server/data/angevoice_prompts/reference.wav
 prompt_text: 参考音频实际朗读文本
 ```
 
-如果 `prompt_text` 还是占位文本，或者和参考音频不一致，合成会变慢、音色相似度下降，甚至报参数错误。ZipVoice 官方建议参考音频少于 3 秒，AngeVoice 最长允许 15 秒。
+使用已保存音色时，只填 `voice`（例如 `profile:zipvoice:voice_001`），删除 `prompt_audio_path`、`prompt_audio_filename` 和 `prompt_text`。
+
+临时克隆时，如果 `prompt_text` 还是占位文本，或者和参考音频不一致，合成会变慢、音色相似度下降，甚至报参数错误。ZipVoice 官方建议参考音频少于 3 秒，AngeVoice 最长允许 15 秒。
 
 ## 7. 401 Unauthorized
 

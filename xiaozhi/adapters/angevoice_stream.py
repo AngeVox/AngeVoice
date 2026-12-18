@@ -4,7 +4,7 @@
     /opt/xiaozhi-esp32-server/core/providers/tts/angevoice_stream.py
 
 支持 Kokoro 流式、MOSS 预设音色流式、MOSS/ZipVoice 克隆流式。克隆模式会读取
-`prompt_audio_path`，ZipVoice 还需要 `prompt_text` 对应参考音频实际朗读文本。
+`prompt_audio_path`，ZipVoice 临时克隆还需要 `prompt_text` 对应参考音频实际朗读文本，也可只指定已存音色。
 
 参考音频路径会兼容常见 NAS 填写习惯：容器内文件、容器内目录、以及包含
 `/data/angevoice_prompts` 的宿主机路径都会尽力映射到小智容器内路径。
@@ -88,7 +88,9 @@ class TTSProvider(TTSProviderBase):
             config.get("api_url") or config.get("ws_url") or "ws://host.docker.internal:8101/ws/v1/tts"
         )
         self.model = config.get("model", "kokoro")
-        self.voice = config.get("private_voice") or config.get("voice", "zm_010")
+        self._is_zipvoice = str(self.model).strip().lower() in {"zipvoice", "zipvoice-distill", "zipvoice_distill"}
+        default_voice = "" if self._is_zipvoice else "zm_010"
+        self.voice = str(config.get("private_voice") or config.get("voice", default_voice) or "").strip()
         self.stream_format = config.get("stream_format") or config.get("format", "pcm_s16le")
         # 实时路径使用裸 PCM；兜底 text_to_speak 路径返回 WAV，避免 pydub 解析裸 PCM 出错。
         self.audio_file_type = "wav"
@@ -96,7 +98,7 @@ class TTSProvider(TTSProviderBase):
         self.connect_timeout = int(config.get("connect_timeout", 15))
         self.prompt_audio_path = config.get("prompt_audio_path", "") or ""
         self.prompt_audio_filename = config.get("prompt_audio_filename") or os.path.basename(self.prompt_audio_path) or "reference.wav"
-        self.prompt_text = config.get("prompt_text", "") or ""
+        self.prompt_text = str(config.get("prompt_text") or "").strip()
         speed = config.get("speed", "1.0")
         self.speed = float(speed) if speed not in (None, "") else 1.0
         self.output_file = config.get("output_dir", "tmp/")
@@ -112,15 +114,21 @@ class TTSProvider(TTSProviderBase):
     async def text_to_speak(self, text, output_file):
         """收集完整流式响应，供小智兜底非实时路径和测试路径使用。"""
         pcm_chunks: list[bytes] = []
+        completed = False
         self._reset_pcm_converter()
-        async for item in self._iter_stream_events(str(text or "")):
-            if item[0] == "meta":
-                self._apply_stream_meta(item[1])
-            elif item[0] == "audio":
-                converted = self._normalize_pcm_for_opus(item[1])
-                if converted:
-                    pcm_chunks.append(converted)
-        self._flush_source_pcm_buffer()
+        async with aclosing(self._iter_stream_events(str(text or ""))) as events:
+            async for kind, payload in events:
+                if kind == "meta":
+                    self._apply_stream_meta(payload)
+                elif kind == "audio":
+                    converted = self._normalize_pcm_for_opus(payload)
+                    if converted:
+                        pcm_chunks.append(converted)
+                elif kind == "done":
+                    completed = True
+        if not completed or not pcm_chunks or self._source_pcm_buffer:
+            self._reset_pcm_converter()
+            raise RuntimeError("AngeVoice 流式合成没有返回完整音频")
         pcm = b"".join(pcm_chunks)
         data = _pcm_to_wav_bytes(pcm, self._target_sample_rate(), self._target_channels())
         if output_file:
@@ -187,59 +195,78 @@ class TTSProvider(TTSProviderBase):
         try:
             self.tts_audio_queue.put((SentenceType.FIRST, [], original_text, sentence_id or getattr(self, "current_sentence_id", None)))
             bg = _get_bg_loop()
-            bg.run_coro(self._stream_text(text, sentence_id=sentence_id), timeout=self.timeout + 10)
-            logger.bind(tag=TAG).info(f"AngeVoice流式合成成功: {original_text}")
+            if bg.run_coro(self._stream_text(text, sentence_id=sentence_id), timeout=self.timeout + 10):
+                logger.bind(tag=TAG).info(f"AngeVoice流式合成成功: {original_text}")
         except Exception as exc:
             logger.bind(tag=TAG).error(f"AngeVoice流式合成失败: {original_text}，错误: {exc}")
 
-    async def _stream_text(self, text: str, sentence_id: str | None = None) -> None:
+    def _stream_cancelled(self) -> bool:
+        conn = getattr(self, "conn", None)
+        return conn is not None and (conn.stop_event.is_set() or conn.client_abort)
+
+    async def _stream_text(self, text: str, sentence_id: str | None = None) -> bool:
+        completed = False
         self._reset_pcm_converter()
-        async with aclosing(self._iter_stream_events(text)) as events:
-            async for typ, payload in events:
-                if self.conn.stop_event.is_set() or self.conn.client_abort:
-                    return
-                if sentence_id is not None and sentence_id != self.conn.sentence_id:
-                    return
-                if typ == "meta":
-                    self._apply_stream_meta(payload)
-                elif typ == "audio" and payload:
-                    self._push_audio_bytes(payload, sentence_id)
-                elif typ == "done":
-                    break
-                elif typ == "error":
-                    raise Exception(payload.decode("utf-8", errors="ignore") if isinstance(payload, bytes) else str(payload))
-        self._flush_source_pcm_buffer()
-        self._flush_pcm_buffer(end_of_stream=False)
+        try:
+            async with aclosing(self._iter_stream_events(text)) as events:
+                async for kind, payload in events:
+                    if self._stream_cancelled() or (sentence_id is not None and sentence_id != self.conn.sentence_id):
+                        return False
+                    if kind == "meta":
+                        self._apply_stream_meta(payload)
+                    elif kind == "audio":
+                        self._push_audio_bytes(payload, sentence_id)
+                    elif kind == "done":
+                        if self._source_pcm_buffer:
+                            raise RuntimeError("AngeVoice 流式 PCM 采样不完整")
+                        self._flush_pcm_buffer(end_of_stream=False)
+                        completed = True
+            return completed
+        finally:
+            if not completed:
+                self._pcm_buffer.clear()
+                self._reset_pcm_converter()
 
     async def _iter_stream_events(self, text: str):
+        payload = self._build_payload(text)
         headers = {}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=self.connect_timeout, sock_read=self.timeout)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.ws_connect(self.ws_url, headers=headers, heartbeat=20) as ws:
-                await ws.send_json(self._build_payload(text))
+                await ws.send_json(payload)
+                chunks = 0
                 async for msg in ws:
-                    if hasattr(self, "conn") and self.conn is not None and (self.conn.stop_event.is_set() or self.conn.client_abort):
+                    if self._stream_cancelled():
                         await _send_cancel(ws)
+                        return
+                    if msg.type in {aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED}:
                         break
-                    if msg.type == aiohttp.WSMsgType.TEXT:
-                        data = _loads(msg.data)
-                        if not data:
-                            continue
-                        typ = data.get("type") or data.get("event")
-                        if typ in {"started", "start"}:
-                            yield "meta", data
-                        elif typ in {"audio", "segment_audio"}:
-                            yield "audio", _audio_bytes(data)
-                        elif typ in {"done", "cancelled"}:
-                            yield "done", b""
-                            break
-                        elif typ in {"error", "segment_error"}:
-                            yield "error", (data.get("message") or data.get("error") or "AngeVoice stream error")
-                            break
-                    elif msg.type in {aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED}:
-                        break
+                    if msg.type != aiohttp.WSMsgType.TEXT:
+                        continue
+                    data = _loads(msg.data)
+                    typ = data.get("type") or data.get("event")
+                    if typ in {"started", "start"}:
+                        yield "meta", data
+                    elif typ in {"audio", "segment_audio"}:
+                        audio = _audio_bytes(data)
+                        if not audio:
+                            raise RuntimeError("AngeVoice 返回了无效的音频分片")
+                        chunks += 1
+                        yield "audio", audio
+                    elif typ == "done":
+                        expected = data.get("total_audio_chunks")
+                        if not chunks or (type(expected) is int and chunks != expected):
+                            raise RuntimeError("AngeVoice 流式合成没有返回完整音频")
+                        yield "done", b""
+                        return
+                    elif typ == "cancelled":
+                        raise RuntimeError("AngeVoice 流式合成已取消")
+                    elif typ in {"error", "segment_error"}:
+                        raise RuntimeError(data.get("message") or data.get("error") or "AngeVoice stream error")
+        if not self._stream_cancelled():
+            raise RuntimeError("AngeVoice 流式连接在完成前断开")
 
     def _build_payload(self, text: str) -> dict:
         payload = {
@@ -252,7 +279,21 @@ class TTSProvider(TTSProviderBase):
         }
         if self.api_key:
             payload["token"] = self.api_key
-        prompt_audio = _prepare_prompt_audio(self.prompt_audio_path, self.prompt_audio_filename)
+        needs_zipvoice_prompt = self._is_zipvoice and bool(self.prompt_audio_path or self.prompt_text)
+        prompt_audio = _prepare_prompt_audio(
+            self.prompt_audio_path, self.prompt_audio_filename, required=needs_zipvoice_prompt,
+        )
+        if self._is_zipvoice:
+            if prompt_audio:
+                if not self.prompt_text:
+                    raise ValueError("AngeVoice ZipVoice克隆需要 prompt_text，请填写参考音频实际朗读的文本")
+                if self.voice.startswith("profile:"):
+                    raise ValueError("AngeVoice 已保存音色和临时参考录音不能同时使用")
+                # Keep old clone presets working without interpreting their
+                # placeholder voice ID as a saved profile on the server.
+                payload.pop("voice")
+            elif not self.voice:
+                raise ValueError("AngeVoice ZipVoice需要上传参考音频及原文，或只指定已保存音色")
         if prompt_audio:
             payload["prompt_audio"] = prompt_audio
         if self.prompt_text:
@@ -286,10 +327,13 @@ class TTSProvider(TTSProviderBase):
             self.tts_audio_queue.put((SentenceType.MIDDLE, audio, None, sentence_id or getattr(self, "current_sentence_id", None)))
 
     def _target_sample_rate(self) -> int:
-        return int(getattr(self.opus_encoder, "sample_rate", 0) or getattr(self.conn, "sample_rate", 24000) or 24000)
+        # The WAV fallback can run before Xiaozhi opens a device audio channel.
+        encoder = getattr(self, "opus_encoder", None)
+        return int(getattr(encoder, "sample_rate", 0) or getattr(self.conn, "sample_rate", 24000) or 24000)
 
     def _target_channels(self) -> int:
-        return int(getattr(self.opus_encoder, "channels", 1) or 1)
+        encoder = getattr(self, "opus_encoder", None)
+        return int(getattr(encoder, "channels", 1) or 1)
 
     def _reset_pcm_converter(self) -> None:
         self._source_pcm_buffer.clear()
@@ -400,9 +444,10 @@ def _resolve_ws_url(url: str) -> str:
 
 def _loads(text: str) -> dict:
     try:
-        return json.loads(text)
-    except Exception:
+        result = json.loads(text)
+    except ValueError:
         return {}
+    return result if isinstance(result, dict) else {}
 
 
 def _audio_bytes(data: dict) -> bytes:
@@ -412,8 +457,8 @@ def _audio_bytes(data: dict) -> bytes:
     if isinstance(raw, str) and raw.startswith("data:") and "," in raw:
         raw = raw.split(",", 1)[1]
     try:
-        return base64.b64decode(raw)
-    except Exception:
+        return base64.b64decode(raw, validate=True)
+    except (ValueError, TypeError):
         return b""
 
 
@@ -434,8 +479,10 @@ def _pcm_to_wav_bytes(pcm: bytes, sample_rate: int, channels: int) -> bytes:
     return buffer.getvalue()
 
 
-def _prepare_prompt_audio(path: str, filename: str) -> dict | None:
+def _prepare_prompt_audio(path: str, filename: str, *, required: bool = False) -> dict | None:
     normalized = _normalize_prompt_audio_path(path, filename)
+    if required and not os.path.isfile(normalized):
+        raise ValueError("AngeVoice ZipVoice临时克隆需要可访问的参考音频")
     if not normalized:
         return None
     if not os.path.exists(normalized):

@@ -16,6 +16,10 @@ from tempfile import TemporaryDirectory
 
 SPEC = "model_specs/ming_omni_tts.json"
 PINS = {
+    "cosyvoice3-v1.patch": "d4919d497635fce6099667cfe25fb6ae3a1bec81dc82260647b06fa6e489aa76",
+    "cosyvoice3.diff": "6be02ff138af90b679020dd295a8e9a258da4a4eb7925966d96131df2e078653",
+    "ming-omni-v1.patch": "7e11f8209dbfa1fbda05863a50df2837833732d12688d52245b976aa199a50d1",
+    "ming-omni.diff": "e130aaab043782e7913d23b79842dee364e2b0cb1cecb07a649f4ba70df8cc14",
     "cosyvoice3": "12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36",
     "ming-omni": "2b19fdec9a1507610fa423ecc88bb49a52a1a07d",
     "audio.cpp.patch": "1a952fc2b36d364b11c4ec654c7f11f149fd75d73f90628163c18384b1e72ff9",
@@ -30,6 +34,7 @@ CUDA_DEPS = {
     "cu126": {"libcuda.so.1", "libcudart.so.12", "libcublas.so.12", "libcufft.so.11"},
 }
 LIB = "libaudiocpp.so"
+AVX2_LIB = "libaudiocpp-avx2.so"
 
 
 def require(ok, message):
@@ -65,12 +70,17 @@ def check_sources(cosy, ming, patch):
         git = ["git", "-C", str(path)]
         head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
         require(head == PINS[model], f"Wrong audio.cpp revision for {model}")
-        changes = subprocess.check_output([
-            *git, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--abbrev=7",
-            "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--",
-        ])
+        diff = [*git, "-c", "diff.suppressBlankEmpty=false", "diff", "--no-ext-diff", "--no-textconv",
+                "--no-color", "--abbrev=7", "--src-prefix=a/", "--dst-prefix=b/"]
+        original = subprocess.check_output([*diff, "--cached", "HEAD", "--"])
         expected = patch.read_bytes() if model == "ming-omni" else b""
-        require(changes == expected, f"Unexpected source changes for {model}")
+        require(original == expected, f"Unexpected source changes for {model}")
+        name = f"{model}-v1.patch"
+        extension = regular(Path(__file__).resolve().parent / "native-progress", name)
+        require(digest(extension) == PINS[name], f"Unexpected progress patch for {model}")
+        combined = subprocess.check_output([*diff, "HEAD", "--"])
+        require(hashlib.sha256(combined).hexdigest() == PINS[f"{model}.diff"],
+                f"Unexpected patched source changes for {model}")
         extra = subprocess.check_output([*git, "ls-files", "--others"], text=True).splitlines()
         allowed = {SPEC} if model == "ming-omni" else set()
         require(set(extra) <= allowed, f"Unexpected untracked inputs for {model}")
@@ -80,7 +90,7 @@ def check_build(path, model, backend):
     # Inspect rather than loading foreign-architecture or GPU libraries on the producer.
     info = subprocess.check_output(["readelf", "-Wd", "--dyn-syms", str(path.resolve())], text=True)
     symbols = set(re.findall(r"\bFUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+(audiocpp_\w+)", info))
-    require({"audiocpp_abi_version", "audiocpp_session_run"} <= symbols,
+    require({"audiocpp_abi_version", "audiocpp_session_run", "audiocpp_angevoice_session_run_v1"} <= symbols,
             f"Missing audio.cpp C API: {path}")
     with path.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as data:
         require(data.find(MODELS[model] + b"\0") >= 0, f"Missing {model} marker: {path}")
@@ -92,15 +102,27 @@ def check_build(path, model, backend):
             f"Unexpected native dependencies for {backend}: {sorted(needed)}")
 
 
+def _layout(variant, accelerated):
+    files = {model: f"{model}/{LIB}" for model in MODELS}
+    if accelerated:
+        require(variant == "cpu-amd64", "AVX2 libraries require cpu-amd64")
+        files.update({f"{model}-avx2": f"{model}/{AVX2_LIB}" for model in MODELS})
+    return files
+
+
 def verify_variant(root, variant):
     backend, arch = variant.split("-")
     hashes = {}
-    for model in MODELS:
-        path = regular(root, f"{variant}/{model}/{LIB}")
+    extras = (root / variant / model / AVX2_LIB for model in MODELS)
+    accelerated = any(path.exists() or path.is_symlink() for path in extras)
+    layout = _layout(variant, accelerated)
+    for key, name in layout.items():
+        model = name.split("/")[0]
+        path = regular(root, f"{variant}/{name}")
         check_elf(path, arch)
         check_build(path, model, backend)
-        hashes[model] = digest(path)
-    require(len(set(hashes.values())) == len(MODELS), "Separate per-model builds required")
+        hashes[key] = digest(path)
+    require(len(set(hashes.values())) == len(layout), "Separate per-model builds required")
     if backend != "cpu":
         from check_native_cuda import EVIDENCE, check_pair
 
@@ -145,14 +167,16 @@ def stage(root, dest, expected, profile, arch, cuda=None):
     require(manifest["schema"] == 1 and manifest["sources"] == PINS, "Wrong native sources")
     require(variant in manifest["variants"], f"Missing {variant}; no implicit fallback")
     hashes = manifest["variants"][variant]
-    require(set(hashes) == MODELS.keys() and len(set(hashes.values())) == len(MODELS),
+    require(isinstance(hashes, dict), "Invalid native variant manifest")
+    layout = _layout(variant, any(key.endswith("-avx2") for key in hashes))
+    require(set(hashes) == layout.keys() and len(set(hashes.values())) == len(layout),
             "Separate per-model builds required")
     dest.parent.mkdir(parents=True, exist_ok=True)
     require(not dest.is_symlink() and (not dest.exists() or not any(dest.iterdir())),
             f"Expected absent or empty destination: {dest}")
     with TemporaryDirectory(dir=dest.parent) as tmp:
         out = Path(tmp)
-        files = {f"{model}/{LIB}": hashes[model] for model in MODELS}
+        files = {name: hashes[key] for key, name in layout.items()}
         files[SPEC] = PINS[SPEC]
         for name, sha in files.items():
             src = regular(root, name if name == SPEC else f"{variant}/{name}")

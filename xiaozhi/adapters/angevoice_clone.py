@@ -4,7 +4,7 @@
     /opt/xiaozhi-esp32-server/core/providers/tts/angevoice_clone.py
 
 本适配器通过 AngeVoice multipart `/api/tts` 端点上传固定参考音频。MOSS 缺少参考
-音频时会退回普通音色；ZipVoice 必须同时提供参考音频和 `prompt_text`。
+音频时会退回普通音色；ZipVoice 临时克隆必须同时提供参考音频和 `prompt_text`，也可只指定已存音色。
 
 参考音频路径会兼容常见 NAS 填写习惯：如果用户在智控台填入
 `/vol*/.../data/angevoice_prompts/` 这类宿主机路径，会映射到小智容器内的
@@ -35,7 +35,9 @@ class TTSProvider(TTSProviderBase):
         self.api_key = config.get("api_key", "") or ""
         self.api_url = _resolve_clone_url(config.get("api_url") or config.get("base_url") or "http://host.docker.internal:8101")
         self.model = config.get("model", "moss")
-        self.voice = config.get("private_voice") or config.get("voice", "Junhao")
+        self._is_zipvoice = str(self.model).strip().lower() in {"zipvoice", "zipvoice-distill", "zipvoice_distill"}
+        default_voice = "" if self._is_zipvoice else "Junhao"
+        self.voice = str(config.get("private_voice") or config.get("voice", default_voice) or "").strip()
         self.audio_file_type = config.get("response_format") or config.get("format", "wav")
         self.prompt_audio_path = config.get("prompt_audio_path", "") or ""
         self.prompt_audio_filename = config.get("prompt_audio_filename") or os.path.basename(self.prompt_audio_path) or "reference.wav"
@@ -45,17 +47,20 @@ class TTSProvider(TTSProviderBase):
 
     async def text_to_speak(self, text, output_file):
         prompt_audio_path = _normalize_prompt_audio_path(self.prompt_audio_path, self.prompt_audio_filename)
-        if not prompt_audio_path or not os.path.exists(prompt_audio_path) or os.path.isdir(prompt_audio_path):
-            if self.model == "zipvoice":
-                raise Exception(
-                    f"AngeVoice ZipVoice克隆需要可访问的参考音频: raw={self.prompt_audio_path!r}, normalized={prompt_audio_path!r}"
-                )
+        if not os.path.isfile(prompt_audio_path):
+            if self._is_zipvoice:
+                if not (self.prompt_audio_path or self.prompt_text) and self.voice:
+                    return await self._text_to_speak_without_prompt(text, output_file)
+                raise ValueError("AngeVoice ZipVoice临时克隆需要可访问的参考音频，或只指定已保存音色")
             logger.bind(tag=TAG).warning(
                 f"AngeVoice MOSS克隆参考音频不可用，已退回普通请求: raw={self.prompt_audio_path!r}, normalized={prompt_audio_path!r}"
             )
             return await self._text_to_speak_without_prompt(text, output_file)
-        if self.model == "zipvoice" and not self.prompt_text:
-            raise Exception("AngeVoice ZipVoice克隆需要 prompt_text，请填写参考音频实际朗读的文本")
+        if self._is_zipvoice:
+            if not self.prompt_text:
+                raise ValueError("AngeVoice ZipVoice克隆需要 prompt_text，请填写参考音频实际朗读的文本")
+            if self.voice.startswith("profile:"):
+                raise ValueError("AngeVoice 已保存音色和临时参考录音不能同时使用")
 
         file_size = os.path.getsize(prompt_audio_path)
         if file_size > MAX_PROMPT_AUDIO_SIZE:
@@ -68,9 +73,12 @@ class TTSProvider(TTSProviderBase):
         data = {
             "model": self.model,
             "text": text,
-            "voice": self.voice,
             "response_format": self.audio_file_type,
         }
+        # Legacy ZipVoice clone presets populated voice with a placeholder.
+        # AngeVoice resolves a bare voice ID before the uploaded recording.
+        if not self._is_zipvoice:
+            data["voice"] = self.voice
         if self.prompt_text:
             data["prompt_text"] = self.prompt_text
 
@@ -101,7 +109,7 @@ class TTSProvider(TTSProviderBase):
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(self.api_url, data=data, headers=headers)
         if response.status_code != 200:
-            raise Exception(f"AngeVoice MOSS请求失败: {response.status_code} - {response.text[:500]}")
+            raise Exception(f"AngeVoice 请求失败: {response.status_code} - {response.text[:500]}")
         if output_file:
             with open(output_file, "wb") as out:
                 out.write(response.content)

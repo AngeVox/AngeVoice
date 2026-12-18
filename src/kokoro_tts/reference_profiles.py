@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,42 @@ from typing import Any
 from filelock import FileLock
 
 VOICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_DIGEST_RE = re.compile(r"[a-f0-9]{64}")
+_NEW_PROFILE_PREFIX = ".angevoice-profile-new-"
+
+
+class ReferenceAudioChanged(ValueError):
+    """The recording does not match the revision of the stored transcript."""
+
+
+def _atomic_write(path: Path, content: bytes) -> None:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".profile-", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+
+
+def _write_profile(path: Path, payload: dict) -> None:
+    raw = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    _atomic_write(path, raw.encode("utf-8"))
+
+
+def _sync_directory(folder: Path) -> None:
+    # Windows has no O_DIRECTORY; replacement remains atomic on the same volume.
+    if hasattr(os, "O_DIRECTORY"):
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 class ReferenceVoiceProfileStore:
@@ -30,10 +67,12 @@ class ReferenceVoiceProfileStore:
         return FileLock(self.root / ".profiles.lock")
 
     def _audio_path(self, folder: Path, profile: dict) -> Path:
-        if self.legacy_layout:
+        if self.legacy_layout and "reference_audio_storage" not in profile:
             return folder / "reference.wav"
+        if self.legacy_layout and profile.get("reference_audio_storage") != "sha256":
+            raise ValueError("Unknown reference audio storage format")
         digest = profile.get("reference_audio_sha256", "")
-        if not re.fullmatch(r"[a-f0-9]{64}", str(digest)):
+        if not _DIGEST_RE.fullmatch(str(digest)):
             raise ValueError("Invalid reference audio digest")
         return folder / f"{digest}.wav"
 
@@ -63,6 +102,21 @@ class ReferenceVoiceProfileStore:
         data["reference_audio_path"] = str(audio)
         return data
 
+    def load_snapshot(self, voice_id: str, *, max_bytes: int) -> tuple[dict[str, Any], bytes] | None:
+        """Read the metadata and bounded recording from the same committed revision."""
+        with self._lock():
+            profile = self.load(voice_id)
+            if profile is None:
+                return None
+            try:
+                with Path(profile["reference_audio_path"]).open("rb") as handle:
+                    content = handle.read(max_bytes + 1)
+            except OSError as exc:
+                raise ReferenceAudioChanged from exc
+            if len(content) > max_bytes or hashlib.sha256(content).hexdigest() != profile.get("reference_audio_sha256"):
+                raise ReferenceAudioChanged
+            return profile, content
+
     def list(self) -> list[dict[str, Any]]:
         if not self.root.exists():
             return []
@@ -87,7 +141,6 @@ class ReferenceVoiceProfileStore:
                 raise ValueError("新建音色时不能指定替换版本")
             if folder.exists():
                 raise FileExistsError("此音色 ID 已存在，换一个 ID 即可")
-            folder.mkdir()
             return None
 
         # A stale replacement must never recreate a deleted voice.
@@ -129,23 +182,82 @@ class ReferenceVoiceProfileStore:
             }
             if duration_seconds is not None:
                 payload["duration_seconds"] = round(duration_seconds, 3)
-            audio = self._audio_path(folder, payload)
-            audio_tmp = audio.with_suffix(".wav.tmp")
-            audio_tmp.write_bytes(audio_bytes)
-            os.replace(audio_tmp, audio)
-            meta_tmp = folder / "profile.json.tmp"
-            meta_tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(meta_tmp, folder / "profile.json")
-            self._prune_old_audio(folder, audio)
+            if self._needs_versioned_path(previous, audio_digest):
+                payload["reference_audio_storage"] = "sha256"
+            if create_only:
+                self._publish_new_profile(folder, payload, audio_bytes)
+            else:
+                self._replace_profile(folder, payload, audio_bytes)
             return payload
 
-    def _prune_old_audio(self, folder: Path, current_audio: Path) -> None:
-        if self.legacy_layout:
+    def _needs_versioned_path(self, previous: dict | None, digest: str) -> bool:
+        # Unchanged ZipVoice audio remains readable by older versions. Only an
+        # actual replacement needs migration; the old WAV is never overwritten.
+        return self.legacy_layout and previous is not None and (
+            previous.get("reference_audio_storage") == "sha256"
+            or previous.get("reference_audio_sha256") != digest
+        )
+
+    def _publish_new_profile(self, folder: Path, payload: dict, audio_bytes: bytes) -> None:
+        # An interrupted first save must not leave a folder blocking retry.
+        self._clear_abandoned_creates()
+        with tempfile.TemporaryDirectory(dir=self.root, prefix=_NEW_PROFILE_PREFIX) as stage:
+            staged = Path(stage)
+            self._commit_profile(staged, payload, audio_bytes)
+            _sync_directory(staged)
+            os.replace(staged, folder)
+        with suppress(OSError):
+            _sync_directory(self.root)
+
+    def _replace_profile(self, folder: Path, payload: dict, audio_bytes: bytes) -> None:
+        audio = self._commit_profile(folder, payload, audio_bytes)
+        try:
+            _sync_directory(folder)
+        except OSError:
+            # Keep the previous recording when durability is unconfirmed.
             return
-        for previous in folder.glob("*.wav"):
-            if previous != current_audio and re.fullmatch(r"[a-f0-9]{64}\.wav", previous.name):
+        self._prune_old_audio(folder, audio)
+
+    def _commit_profile(self, folder: Path, payload: dict, audio_bytes: bytes) -> Path:
+        audio = self._audio_path(folder, payload)
+        existed = audio.exists()
+        try:
+            if not existed:
+                _atomic_write(audio, audio_bytes)
+                _sync_directory(folder)
+            elif not self._matches_digest(audio, payload["reference_audio_sha256"]):
+                raise ReferenceAudioChanged("已保存的参考音频无法校验，请重新创建音色")
+            _write_profile(folder / "profile.json", payload)
+        except Exception:
+            # Failed replacement must leave the previous revision usable.
+            if not existed:
                 with suppress(OSError):
-                    previous.unlink()
+                    audio.unlink(missing_ok=True)
+            raise
+        return audio
+
+    def _clear_abandoned_creates(self) -> None:
+        # All writers own the root lock, so no staging directory is active.
+        for item in self.root.glob(f"{_NEW_PROFILE_PREFIX}*"):
+            if item.is_dir() and not item.is_symlink():
+                with suppress(OSError):
+                    shutil.rmtree(item)
+
+    @staticmethod
+    def _matches_digest(path: Path, digest: str) -> bool:
+        with path.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest() == digest
+
+    def _prune_old_audio(self, folder: Path, current_audio: Path) -> None:
+        with suppress(OSError):
+            for previous in folder.glob("*.wav"):
+                if previous != current_audio and (_DIGEST_RE.fullmatch(previous.stem) or
+                        (self.legacy_layout and previous.name == "reference.wav")):
+                    with suppress(OSError):
+                        previous.unlink()
+            for temporary in folder.glob(".profile-*.tmp"):
+                with suppress(OSError):
+                    temporary.unlink()
 
     def delete(self, voice_id: str) -> bool:
         with self._lock():
@@ -172,16 +284,14 @@ class ReferenceVoiceProfileStore:
             # The synthesis revision only covers the audio and transcript, not metadata.
             profile["edit_version"] = secrets.token_hex(16)
             profile["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            temp = path.with_suffix(".json.tmp")
-            temp.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(temp, path)
+            _write_profile(path, profile)
             return profile
 
     def verify(self, voice_id: str | None = None) -> dict[str, Any]:
         targets = [self._dir(voice_id)] if voice_id else sorted(self.root.iterdir()) if self.root.exists() else []
         results: list[dict[str, Any]] = []
         for folder in targets:
-            if not folder.is_dir():
+            if not folder.is_dir() or folder.name.startswith(_NEW_PROFILE_PREFIX):
                 continue
             item = {"voice_id": folder.name, "ready": False, "issues": []}
             try:

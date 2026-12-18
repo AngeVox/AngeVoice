@@ -2,6 +2,7 @@ import { bindAccessDialog } from './studio/access-dialog.js';
 import { readPreference, savePreference } from './common/preferences.js';
 import { createSharedVoices } from './studio/shared-voices.js';
 import { translate as t } from './common/i18n.js';
+import { requestStatuses } from './common/request-status.js';
 import { selectCatalogModel } from './studio/model-catalog.js';
 import { modelLabel, runtimeProviderLabel } from './studio/model-presentation.js';
 import {
@@ -181,6 +182,7 @@ let httpSynthesisController = null;
 let audioOutputController = null;
 let streamSynthesisController = null;
 let latestSynthesisRefreshOwner = '';
+let serviceStateRefreshGeneration = 0;
 
 function claimSynthesisRefresh(owner) {
   latestSynthesisRefreshOwner = owner;
@@ -349,6 +351,12 @@ const USER_ERROR_MESSAGES = {
   INVALID_PINYIN_TAG: descriptor('studio.error.invalid_pinyin_tag'),
   zipvoice_assets_offline: descriptor('error.zipvoice_assets_offline'),
   engine_load_failed: descriptor('studio.error.model_load_failed'),
+  queue_timeout: descriptor('studio.error.queue_timeout'),
+  worker_timeout: descriptor('studio.error.worker_timeout'),
+  synthesis_timeout: descriptor('studio.error.synthesis_timeout'),
+  handshake_timeout: descriptor('studio.error.handshake_timeout'),
+  worker_draining: descriptor('studio.error.worker_draining'),
+  worker_process_failed: descriptor('studio.error.worker_process_failed'),
   FFMPEG_DISABLED: descriptor('studio.error.ffmpeg_disabled'),
   FFMPEG_UNAVAILABLE: descriptor('studio.error.ffmpeg_unavailable'),
   FFMPEG_CONVERSION_FAILED: descriptor('studio.error.ffmpeg_conversion_failed')
@@ -802,6 +810,7 @@ function initializeVoiceProfileController() {
       getSelectedVoice: () => state.selectedVoice,
       setSelectedVoice: voiceId => { state.selectedVoice = voiceId; },
       getPromptAudioFile: () => state.promptAudioFile,
+      isReferenceEditable: () => !sharedVoices.value,
       ensureSaveAuthorized: ensureAuthToken,
       ensureDeleteAuthorized: ensureAuthToken,
       onProfilesChanged: ({ profiles, selectedVoice, changed, forcePreview }) => {
@@ -1056,15 +1065,10 @@ function applyModelUi() {
     }
     const profiles = voiceProfileController?.profiles || [];
     state.voices = profiles.map(profile => profile.voice_id);
-    const selectedProfileExists = profiles.some(profile => profile.voice_id === state.selectedVoice);
-    if (!selectedProfileExists) {
-      state.selectedVoice = '';
-      if (els.voice) els.voice.value = '';
-      clearZipVoicePreview();
-    }
+    const selectedVoice = voiceProfileController?.selectVoice(state.selectedVoice, { notify: false });
+    if (!selectedVoice) clearZipVoicePreview();
     renderVoiceSelect();
     renderVoices();
-    voiceProfileController?.resetDeleteConfirmation();
   }
   if (modelSupportsProfiles(model) && (modelChanged || !voiceProfileController?.profilesLoaded)) {
     void loadZipVoiceProfiles({ forcePreview: modelChanged });
@@ -1341,9 +1345,14 @@ function animateNumber(el, value) {
   el.textContent = String(next);
 }
 
-function renderRequests(items = []) {
-  els.requestLog.innerHTML = '';
-  items.slice(-5).reverse().forEach(item => {
+let recentRequests = [];
+
+function renderRequests(items) {
+  // The server returns most recently updated first.
+  recentRequests = items.slice(0, 5);
+  const statuses = requestStatuses(t);
+  els.requestLog.replaceChildren();
+  recentRequests.forEach(item => {
     const row = document.createElement('div');
     row.className = 'request-log-item';
     const detail = document.createElement('span');
@@ -1353,7 +1362,7 @@ function renderRequests(items = []) {
     meta.textContent = `${item.voice || ''} ${item.format || ''}`.trim();
     detail.append(id, document.createElement('br'), meta);
     const status = document.createElement('span');
-    status.textContent = item.status || '-';
+    status.textContent = Object.hasOwn(statuses, item.status) ? statuses[item.status] : (item.status || '-');
     row.append(detail, status);
     els.requestLog.appendChild(row);
   });
@@ -1372,12 +1381,12 @@ function updatePresetVoices(voices, defaultVoice) {
 }
 
 async function refreshServiceState() {
-  let catalogProtected;
+  const generation = ++serviceStateRefreshGeneration;
+  const isCurrent = () => generation === serviceStateRefreshGeneration;
+  let health;
   try {
-    const health = await fetch('/health').then(resp => resp.json());
-    catalogProtected = health.catalog_protected;
-    // A protected health response can be a summary, not the Studio's catalog.
-    if (!catalogProtected) updateModelData(health.models || [], health.current_model || health.model?.id || '');
+    health = await fetch('/health').then(resp => resp.json());
+    if (!isCurrent()) return;
     const needsKey = health.auth_required && !(state.token || state.hasCookieSession);
     const status = health.status;
     const connected = ['ok', 'idle'].includes(status);
@@ -1387,30 +1396,39 @@ async function refreshServiceState() {
     setHealth(connected && !needsKey ? 'ok' : '', healthLabel);
     updateMetrics({ cache_items: health.cache_items || 0 });
   } catch (_) {
-    setHealth('error', () => t('studio.health.offline'));
+    if (isCurrent()) setHealth('error', () => t('studio.health.offline'));
     return;
   }
 
-  if (bootstrap.authRequired && ((!state.token && !state.hasCookieSession) || state.authRejected)) {
-    return;
-  }
-
-  if (catalogProtected && (state.token || state.hasCookieSession)) {
+  const catalogProtected = Boolean(health.catalog_protected);
+  const hasSession = () => !state.authRejected && Boolean(state.token || state.hasCookieSession);
+  const needsSession = bootstrap.authRequired && !hasSession();
+  let models = catalogProtected || !Array.isArray(health.models) ? [] : health.models;
+  let current = health.current_model || health.model?.id || '';
+  // The cheap health snapshot omits runtime metadata. For loaded models, use
+  // the catalog's observed provider, not the configured provider in /health.
+  if ((!catalogProtected && !needsSession && models.some(model => model.loaded))
+      || (catalogProtected && hasSession())) {
     try {
       const response = await apiFetch('/v1/models');
       if (response.ok) {
         const catalog = await response.json();
-        if (!state.authRejected && (state.token || state.hasCookieSession)) {
-          updateModelData(catalog.models, catalog.current_model);
+        if (Array.isArray(catalog.models) && catalog.models.length) {
+          models = catalog.models;
+          current = catalog.current_model;
         }
       }
     } catch (_) {
-      // 保留上一次可用模型目录，独立刷新指标和请求状态。
+      // The public summary still shows a loaded model without claiming a device.
     }
   }
+  if (!isCurrent()) return;
+  if (!catalogProtected || hasSession()) updateModelData(models, current);
+  if (bootstrap.authRequired && !hasSession()) return;
 
   try {
     const statsResp = await apiFetch('/stats');
+    if (!isCurrent()) return;
     if (statsResp.status === 401) {
       void referenceRecorderController?.discard();
       sharedVoices.reset();
@@ -1422,17 +1440,21 @@ async function refreshServiceState() {
     }
     if (statsResp.ok) {
       const stats = await statsResp.json();
-      updateMetrics(stats);
+      if (isCurrent()) updateMetrics(stats);
     }
   } catch (_) {
     // 认证可能未启用，或指标接口暂不可用。
   }
 
+  if (!isCurrent()) return;
   try {
     const requestsResp = await apiFetch('/requests');
     if (requestsResp.ok) {
       const data = await requestsResp.json();
-      renderRequests(data.requests || []);
+      if (isCurrent() && Array.isArray(data.requests)) {
+        renderRequests(data.requests);
+        httpSynthesisController?.observeQueue(data.requests);
+      }
     }
   } catch (_) {
     // 队列状态接口可能未启用。
@@ -1463,7 +1485,7 @@ function referenceSnapshot(model, ming) {
   };
 }
 
-function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
+function synthesisInputs(text, voice, speed) {
   const model = currentModel();
   const ming = mingSelection();
   return Object.freeze({
@@ -1475,8 +1497,11 @@ function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
     engineParams: Object.freeze({ ...(ming?.params || engineParameters.collect()) }),
     ...referenceSnapshot(model, ming),
     waking: modelNeedsWake(model),
-    autoplay,
   });
+}
+
+function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
+  return Object.freeze({ ...synthesisInputs(text, voice, speed), autoplay });
 }
 
 function synthesizeHttp(text, voice, speed, autoplay = true) {
@@ -1530,20 +1555,10 @@ function readPromptAudioFile(file) {
 }
 
 function streamSynthesisSnapshot(text, voice, speed) {
-  const model = currentModel();
-  const ming = mingSelection();
-  // Snapshot captures temporary-clone inputs before asynchronous preparation.
   return Object.freeze({
-    text,
-    model: state.selectedModel,
-    voice: sharedVoices.value || (ming ? '' : voice),
-    speed: Number(speed),
-    textNormalization: currentTextNormalization(),
+    ...synthesisInputs(text, voice, Number(speed)),
     token: state.token,
-    engineParams: Object.freeze({ ...(ming?.params || engineParameters.collect()) }),
-    ...referenceSnapshot(model, ming),
-    waking: modelNeedsWake(model),
-    prebufferSeconds: model?.recommended_prebuffer_seconds,
+    prebufferSeconds: currentModel()?.recommended_prebuffer_seconds,
   });
 }
 
@@ -1619,12 +1634,14 @@ async function readErrorText(response) {
 }
 
 async function stopCurrent() {
+  const interrupted = httpSynthesisController?.active || streamSynthesisController.active;
   audioOutputController.stopPlayback();
   const httpStop = httpSynthesisController?.stop();
   if (httpStop?.completion) void httpStop.completion;
   const streamStop = streamSynthesisController.stop();
   if (streamStop.completion) void streamStop.completion;
-  setTranslatedProgress('studio.synthesis.stopped', null, false, { kind: 'warning' });
+  if (interrupted) setTranslatedProgress('studio.synthesis.stop_requested', null, false, { kind: 'warning' });
+  else setTranslatedProgress('studio.synthesis.stopped', null, false, { kind: 'warning' });
   updateButtons();
 }
 
@@ -1818,6 +1835,7 @@ function bindEvents() {
   bindAccessDialog(els, { save: saveAccessToken, remove: removeAccessToken });
   document.addEventListener('angevoice:locale-changed', () => {
     localizeTransientCopy();
+    renderRequests(recentRequests);
     if (!state.composeTextEdited) {
       els.text.value = t('studio.compose.default_text');
       updateCounter();

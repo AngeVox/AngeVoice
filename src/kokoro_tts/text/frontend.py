@@ -36,7 +36,8 @@ def _model_family(model: str) -> str:
         return "zipvoice"
     if raw.startswith("cosyvoice3"):
         return "cosyvoice3"
-    return "kokoro"
+    # Preserve the engine identity: a new model must not inherit Kokoro G2P hints.
+    return "kokoro" if not raw or raw.startswith("kokoro") else raw
 
 
 def _tn_engine(cfg: object) -> str:

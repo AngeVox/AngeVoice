@@ -1,6 +1,6 @@
-# 可选 MOSS CUDA 实验覆盖文件，仅用于 legacy-gpu/Tesla P4 试验取证。
+# 可选的 Legacy GPU 配置。默认已启用 MOSS CUDA，无需用此文件开启显卡加速。
 # 使用方式：docker compose -f docker-compose.yml -f docker-compose.moss-cuda.yml up -d
-# 只调整 MOSS 的分段和缓冲参数，ZipVoice 沿用基础配置。
+# 与默认值相比，此配置缩短 MOSS 分段、降低生成帧数上限并减少参考音频缓存。
 name: angevoice-legacy-gpu
 
 services:

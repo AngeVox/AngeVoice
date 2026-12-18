@@ -14,27 +14,21 @@
 - 上游两份固定源码的 CMake 配置要求 CUDA ≥12.0。构建 Legacy 版本时，脚本仅在临时源码副本中将工具链要求调整为 11.8，并单独编译两套运行库。请核对实际链接的库、显卡架构及完整合成结果。CUDA 13 已移除 Maxwell、Pascal、Volta 离线编译和库支持，也不能作为统一替代。公开 GPU 镜像只维护标准版和 Legacy 两种；不要把其它工具链产物混装进来。CUDA 12.x 的小版本兼容有条件，仍需确认宿主驱动支持具体显卡、容器允许启动、所需库和算子可用。
 - 50：GTX 750 Ti、Quadro K2200；52：GTX 980、Quadro M4000、Tesla M60；60：P100、Quadro GP100；61：GTX 1080、Quadro P4000、Tesla P4/P40；70：V100、Quadro GV100。小显存卡即使有匹配的 SASS，也可能无法容纳权重和工作区。
 - 75：RTX 20、Quadro RTX、T4；80：A100/A30；86：RTX 30、RTX A6000、A10/A40；89：RTX 40、RTX 6000 Ada、L4/L40S；90：H100/H200。86 同时用于两种环境的对照。
-- 本版的标准镜像只有表内的原生编译目标，不声明 Blackwell（如 RTX 50、B 系列）CUDA 已通过。若将来适配，优先评估升级标准版并回归旧卡，而不是额外维护公开画像。不按未列明的商品后缀推断算力。Jetson、GB10/DGX Spark 等 Arm 平台需要独立的主机 ABI 和运行环境。此处不涵盖它们、其他新架构或 Windows 原生 DLL。
+- 表中未覆盖 Blackwell（如 RTX 50 系列）。Jetson、GB10/DGX Spark 等 Arm 平台以及 Windows 原生 DLL 需要不同的构建环境，本指南仅适用于 Linux x86-64。
 
 ## 准备固定源码
 
-使用两个新目录。设 `BUNDLE` 为从 [Ming-Omni 模型仓库](https://huggingface.co/AngeVox/Ming-Omni-TTS-0.5B-GGUF) 取得的补丁和规格目录的绝对路径。只需这两个文件，不必为编译下载权重。以下命令在 Bash 下执行：
+在 AngeVoice 根目录运行以下命令。脚本从 GitHub 获取两个模型各自固定版本的 audio.cpp，从 Hugging Face 下载 Ming-Omni 的适配补丁和模型规格，不下载模型权重。
 
 ```bash
 set -euo pipefail
 work=$(mktemp -d)
-git clone --no-checkout https://github.com/0xShug0/audio.cpp.git "$work/upstream"
-git -C "$work/upstream" worktree add --detach "$work/cosyvoice3" 12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36
-git -C "$work/upstream" worktree add --detach "$work/ming-omni" 2b19fdec9a1507610fa423ecc88bb49a52a1a07d
-(
-  cd "${BUNDLE:?set BUNDLE}"
-  echo '1a952fc2b36d364b11c4ec654c7f11f149fd75d73f90628163c18384b1e72ff9  audio.cpp.patch' | sha256sum -c -
-  echo 'f80da8e47772faa90e503958f7e83eb1a1454b68c524fc12535d7e2bb3fe0265  model_specs/ming_omni_tts.json' | sha256sum -c -
-)
-git -C "$work/ming-omni" apply --check "$BUNDLE/audio.cpp.patch"
-git -C "$work/ming-omni" apply "$BUNDLE/audio.cpp.patch"
-cp "$BUNDLE/model_specs/ming_omni_tts.json" "$work/ming-omni/model_specs/"
+bash scripts/prepare_native_sources.sh "$work/inputs"
 ```
+
+保留生成的源码目录及其中的 `.git`。脚本先校验并暂存 Ming-Omni 的原始补丁，再为两个模型应用 [AngeVoice 进度回调补丁](../scripts/native-progress/)。生成清单时会分别核对原始补丁和最终源码差异。请勿再次应用补丁或手动运行 `git add`。
+
+新库必须同时导出上游的 `audiocpp_session_run` 和扩展接口 `audiocpp_angevoice_session_run_v1`。后者在离线合成完成非空音频片段时报告进度。旧库即使能出声，也无法通过新版运行库清单检查。
 
 ## 单独验证 CUDA 11.8
 
@@ -44,7 +38,7 @@ cp "$BUNDLE/model_specs/ming_omni_tts.json" "$work/ming-omni/model_specs/"
 
 ## 构建和检查
 
-从 AngeVoice 根目录执行。将 `BUILDER` 设为固定到摘要、已在本地准备好的 CUDA 12.6.3 devel 镜像（Ubuntu 22.04、GCC 11、Ninja、Binutils、Git、NVCC 12.6.85）。对齐 [原生库工作流](../.github/workflows/native-runtime.yml)，使用 CMake 3.31.10。主机使用 Python 3.11 或更高版本。保存镜像摘要与源码版本。
+从 AngeVoice 根目录执行。将 `BUILDER` 设为固定到摘要、已在本地准备好的 CUDA 12.6.3 devel 镜像（Ubuntu 22.04、GCC 11、Ninja、Binutils、Git、NVCC 12.6.85）。请使用与[原生库工作流](../.github/workflows/native-runtime.yml)相同的 CMake 3.31.10。主机使用 Python 3.11 或更高版本。保存镜像摘要与源码版本。
 
 ```bash
 profile=cu126
@@ -52,7 +46,7 @@ mode=configure  # 仅检查配置；确认后改成 build，重新执行本段
 mkdir -p "$work/out"
 for model in cosyvoice3 ming-omni; do
   docker run --rm --network none --pull never --user "$(id -u):$(id -g)" \
-    -v "$PWD/scripts:/scripts:ro" -v "$work/$model:/src:ro" -v "$work/out:/out" \
+    -v "$PWD/scripts:/scripts:ro" -v "$work/inputs/$model:/src:ro" -v "$work/out:/out" \
     --entrypoint bash "${BUILDER:?set BUILDER}" /scripts/build_native_cuda.sh \
     "$mode" "$profile" "$model" /src "/out/$mode-$profile-$model"
 done

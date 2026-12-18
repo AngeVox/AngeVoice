@@ -142,6 +142,7 @@ def _runtime_shape(model_dir: Path) -> dict[str, Any]:
 def test_ttsconfig_shape_matches_checked_in_2_6_7_snapshot(tmp_path) -> None:
     current = _runtime_shape(tmp_path / "model")
     for name, default in (
+        ("synthesis_idle_timeout_seconds", 600.0),
         ("cpu_limit_percent", 0),
         ("ming_omni_seed", 42), ("cosyvoice3_seed", 1986),
         ("ming_omni_prompt_audio_max_seconds", 8.0), ("cosyvoice3_prompt_audio_max_seconds", 15.0),
@@ -160,7 +161,11 @@ def test_ttsconfig_shape_matches_checked_in_2_6_7_snapshot(tmp_path) -> None:
     current["fields"] = current["fields"][:-1]
     current["constructor_parameters"] = current["constructor_parameters"][:-1]
     current["field_count"] -= 1
-    assert current == SNAPSHOT
+    expected = [field.copy() for field in SNAPSHOT["fields"]]
+    timeout = next(field for field in expected if field["name"] == "request_timeout_seconds")
+    assert timeout["default"] == 300.0
+    timeout["default"] = 0.0
+    assert current == {**SNAPSHOT, "fields": expected}
     assert SNAPSHOT["field_count"] == 179
     assert SNAPSHOT["model_dir_factory"] == {
         "kind": "named_function",

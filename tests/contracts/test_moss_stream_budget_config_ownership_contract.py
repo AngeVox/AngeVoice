@@ -203,7 +203,9 @@ def test_current_moss_stream_budget_facade_declarations_are_exact() -> None:
     runtime_fields = {field.name: field for field in fields}
     hints = get_type_hints(TTSConfig)
 
-    assert (len(fields), sum(field.init for field in fields)) == (185, 183)
+    assert (len(fields), sum(field.init for field in fields)) == (186, 184)
+    assert fields[-1].name == "synthesis_idle_timeout_seconds"
+    assert fields[-1].init and fields[-1].type is float and fields[-1].default == 600.0
     assert tuple(field.name for field in fields if not field.init) == (
         "_voices_cache",
         "_voices_cache_signature",

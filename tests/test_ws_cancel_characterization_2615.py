@@ -76,6 +76,34 @@ def test_cancelled_request_never_enqueues_another_frame(cancel_source):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("kind", ["local", "process", "expired", "timeout"])
+def test_cancel_cleanup_respects_existing_worker_drain_bound(monkeypatch, kind):
+    from kokoro_tts.workers.ownership import CommandScope
+    from kokoro_tts.ws import cancel
+
+    monkeypatch.setattr(cancel, "_PRODUCER_GRACE_SECONDS", 0.01)
+
+    async def run():
+        session = TtsWebSocketSession(websocket=MagicMock(), state=_fake_state())
+        scope = session._stream_scope = CommandScope(None, session.cancel_event.is_set)
+        session._stream_timeout = kind == "timeout"
+        if kind != "local":
+            scope.draining_until = time.monotonic() + (-1 if kind == "expired" else 1)
+        release = asyncio.Event()
+        session.producer_task = asyncio.create_task(release.wait())
+        if kind == "process":
+            asyncio.get_running_loop().call_later(0.05, release.set)
+        try:
+            await asyncio.wait_for(session._cancel_background_tasks(), timeout=0.5)
+            assert session.producer_task.done() is (kind == "process")
+            assert not session.producer_task.cancelled()
+        finally:
+            release.set()
+            await session.producer_task
+
+    asyncio.run(run())
+
+
 def test_cancelled_cleanup_stops_the_owned_thread_after_a_terminal_frame():
     """取消 to_thread Task 不会结束线程，收尾仍须发出 session 停止信号。"""
     async def run():
@@ -260,7 +288,10 @@ def _fake_streaming_request(**overrides) -> SimpleNamespace:
 
 
 def _fake_state() -> MagicMock:
+    from kokoro_tts.services.inference_ownership import DrainingOwners
+
     state = MagicMock()
+    state.synthesis.draining = DrainingOwners(state.model_manager, 1)
     state.cfg = TTSConfig(request_timeout_seconds=2, websocket_stream_idle_timeout_seconds=2)
     state.new_request_id.return_value = "req-2615"
     state.tts_semaphore = asyncio.Semaphore(1)

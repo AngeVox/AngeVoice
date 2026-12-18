@@ -17,6 +17,7 @@ from .config_env_domain import (
     parse_int_env,
 )
 from .model_source_metadata import MODEL_SOURCE_METADATA
+from .reference_limits import COSYVOICE3_MAX_SECONDS, MING_OMNI_MAX_SECONDS
 from .native_seed import SEED_MAX
 from .rate_limit_config_metadata import RATE_LIMIT_CONFIG_BY_KEY
 
@@ -177,15 +178,16 @@ INT_ENV: dict[str, IntEnvSpec] = {
 
 FLOAT_ENV: dict[str, FloatEnvSpec] = {
     "KOKORO_DEFAULT_SPEED": FloatEnvSpec("default_speed"),
-    "KOKORO_REQUEST_TIMEOUT_SECONDS": FloatEnvSpec("request_timeout_seconds", 1.0),
+    "KOKORO_REQUEST_TIMEOUT_SECONDS": FloatEnvSpec("request_timeout_seconds", 0.0),
+    "ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS": FloatEnvSpec("synthesis_idle_timeout_seconds", 1.0, 3600.0),
     "ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS": FloatEnvSpec("websocket_stream_idle_timeout_seconds", 5.0, 3600.0),
     "KOKORO_STREAM_CHUNK_SECONDS": FloatEnvSpec("stream_chunk_seconds", 0.05, 2.0),
     "KOKORO_STREAM_PREBUFFER_SECONDS": FloatEnvSpec("stream_prebuffer_seconds", 0.0, 3.0),
     "ANGEVOICE_MODEL_SWITCH_TIMEOUT_SECONDS": FloatEnvSpec("model_switch_timeout_seconds", 1.0),
     "MOSS_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("moss_prompt_audio_max_seconds", 0.0),
     "ZIPVOICE_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("zipvoice_prompt_audio_max_seconds", 0.1, 30.0),
-    "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("cosyvoice3_prompt_audio_max_seconds", 1.0, 15.0),
-    "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("ming_omni_prompt_audio_max_seconds", 1.0, 8.0),
+    "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("cosyvoice3_prompt_audio_max_seconds", 1.0, COSYVOICE3_MAX_SECONDS),
+    "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS": FloatEnvSpec("ming_omni_prompt_audio_max_seconds", 1.0, MING_OMNI_MAX_SECONDS),
     "ZIPVOICE_GUIDANCE_SCALE": FloatEnvSpec("zipvoice_guidance_scale", 0.0, 20.0),
     "ZIPVOICE_T_SHIFT": FloatEnvSpec("zipvoice_t_shift", 0.01, 1.0),
     "ZIPVOICE_TARGET_RMS": FloatEnvSpec("zipvoice_target_rms", 0.0, 1.0),

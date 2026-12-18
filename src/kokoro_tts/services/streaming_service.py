@@ -11,7 +11,7 @@ from ..contracts import CancellationContext, StreamingRequest, StreamingResult
 from ..engines.capabilities import capabilities_for
 from ..validation import validate_model_speed
 from ..workers.ownership import current_scope
-from .request_preparation import PreparedStreamingRequest, RequestPreparation, adapter_kwargs
+from .request_preparation import PreparedStreamingRequest, RequestPreparation, adapter_kwargs, materialize_reference
 
 if TYPE_CHECKING:
     from ..service_state import ServiceState
@@ -86,7 +86,7 @@ class StreamingService:
     def iter_frames(self, request: StreamingRequest, *, cancel_check: Callable[[], bool] | None = None) -> Iterator[dict[str, Any]]:
         cancellation = CancellationContext(request.request_id, cancel_check)
         runtime_model_id = getattr(request, "runtime_model_id", "") or request.model_id
-        with self.state.model_manager.borrow(runtime_model_id) as engine:
+        with self.state.model_manager.borrow(runtime_model_id) as engine, materialize_reference(request) as request:
             kwargs = adapter_kwargs(
                 engine.synthesize_stream, request, cancel_check=cancellation.cancelled if cancel_check is not None else None
             )

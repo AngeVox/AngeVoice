@@ -32,6 +32,20 @@ presets:
       output_dir: tmp/
       tts_timeout: 180
 
+  - id: AngeVoiceMoss
+    name: AngeVoice MOSS 非流式
+    type: angevoice
+    description: 使用 MOSS-TTS-Nano 预设音色，返回完整音频。
+    config:
+      api_url: http://host.docker.internal:8101
+      api_key: ""
+      model: moss
+      voice: Junhao
+      response_format: wav
+      speed: 1.0
+      output_dir: tmp/
+      tts_timeout: 180
+
   - id: AngeVoiceMossStream
     name: AngeVoice MOSS 流式
     type: angevoice_stream
@@ -85,7 +99,7 @@ presets:
       http_url: http://host.docker.internal:8101
       api_key: ""
       model: zipvoice
-      voice: xiaozhi_zipvoice
+      voice: ""  # 临时克隆留空；使用已存音色时填音色 ID，并移除参考音频和原文。
       format: pcm_s16le
       prompt_audio_path: /opt/xiaozhi-esp32-server/data/angevoice_prompts/reference.wav
       prompt_audio_filename: reference.wav
@@ -101,7 +115,7 @@ presets:
       api_url: http://host.docker.internal:8101
       api_key: ""
       model: zipvoice
-      voice: xiaozhi_zipvoice
+      voice: ""  # 临时克隆留空；使用已存音色时填音色 ID，并移除参考音频和原文。
       response_format: wav
       prompt_audio_path: /opt/xiaozhi-esp32-server/data/angevoice_prompts/reference.wav
       prompt_audio_filename: reference.wav

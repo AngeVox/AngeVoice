@@ -93,7 +93,7 @@ for profile, service, image in (
     assert f'profiles: ["{profile}"]' in compose
     assert any(ref.startswith(image) for ref in extract_image_references(compose)), image
 assert compose.count('profiles:') == 3
-for item in ('${TRIM_PKGVAR}/credentials:/app/credentials', '${TRIM_PKGVAR}/config:/app/config', '${TRIM_PKGVAR}/prompts:/app/prompts'):
+for item in ('${TRIM_PKGVAR:?Missing fnOS data directory}/credentials:/app/credentials', '${TRIM_PKGVAR:?Missing fnOS data directory}/config:/app/config', '${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts'):
     assert compose.count(item) == 3, item
 for item in ('KOKORO_PROCESS_ISOLATION_ENABLED: "true"', 'MOSS_PROCESS_ISOLATION_ENABLED: "true"', 'ZIPVOICE_PROCESS_ISOLATION_ENABLED: "true"', 'ANGEVOICE_STARTUP_PRELOAD_ENABLED: "false"'):
     assert compose.count(item) == 3, item

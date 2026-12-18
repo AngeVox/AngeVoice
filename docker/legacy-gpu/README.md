@@ -6,6 +6,10 @@
 
 ## Quick start / 快速启动
 
+Check `docker compose version` first. For both GPU templates we recommend Compose 2.33.0 or later. Some older versions reject `gpus: all`.
+
+请先运行 `docker compose version`。两种 GPU 模板都建议使用 Compose 2.33.0 或更新版本。部分旧版无法解析 `gpus: all`。
+
 ```bash
 cd docker/legacy-gpu
 docker compose up -d

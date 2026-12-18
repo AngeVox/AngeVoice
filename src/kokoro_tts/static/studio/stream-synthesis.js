@@ -258,6 +258,8 @@ export function createStreamSynthesisController({
             emit(operation.fallback ? 'studio.stream.fallback_buffered' : 'studio.stream.audio_received',
               params, { kind: 'loading', sticky: true });
           }
+        } else if (message.type === 'progress' && message.stage === 'queued') {
+          emit('studio.synthesis.queued', null, { kind: 'loading', sticky: true });
         } else if (message.type === 'progress' && message.stage === 'waiting_audio') {
           const elapsed = Number(message.elapsed_seconds || 0);
           if (elapsed) {

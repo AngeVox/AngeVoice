@@ -503,13 +503,29 @@ class TestCancellationDisconnectAndLateAudioBoundary:
 
     def test_disconnect_and_send_failure_request_cancellation_without_acknowledged_engine_stop(self) -> None:
         streaming = _source("src/kokoro_tts/ws/streaming.py")
-        cancel = _source("src/kokoro_tts/ws/cancel.py")
         assert "except WebSocketDisconnect" in streaming
         assert "self.state.request_cancel(self.request_id)" in streaming
         assert "self.cancel_event.set()" in streaming
-        assert "await asyncio.wait_for(asyncio.shield(self.producer_task), timeout=5.0)" in cancel
-        assert "producer_task.cancel()" not in cancel
-        assert "await asyncio.shield(self.producer_task)" in cancel
+
+    def test_cancelling_cleanup_does_not_cancel_the_audio_producer(self) -> None:
+        async def run():
+            session = _LoopHarness()
+            session._stream_scope = None
+            session._stream_timeout = False
+            release = asyncio.Event()
+            session.producer_task = asyncio.create_task(release.wait())
+            cleanup = asyncio.create_task(session._wait_for_producer())
+            await asyncio.sleep(0)
+            try:
+                cleanup.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cleanup
+                assert not session.producer_task.done()
+            finally:
+                release.set()
+                await session.producer_task
+
+        asyncio.run(run())
 
 
 class TestQueueBackpressureAndCleanupBoundary:

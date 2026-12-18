@@ -138,11 +138,12 @@ def create_runtime(*, config, provider: str, provider_patch_lock: Lock, logger):
 def analyze_waveform(waveform, sample_rate: int, *, max_clip_ratio: float) -> dict:
     """分析自检音频质量，避免空音频、NaN 和严重削波。"""
 
-    audio = normalize_audio_array(waveform)
-    if audio.size == 0:
+    raw = np.asarray(waveform, dtype=np.float32)
+    if raw.size == 0:
         return {"ok": False, "reason": "empty audio"}
-    if not np.isfinite(audio).all():
+    if not np.isfinite(raw).all():
         return {"ok": False, "reason": "audio contains NaN or Inf"}
+    audio = normalize_audio_array(raw)
     max_abs = float(np.max(np.abs(audio)))
     if max_abs < 1e-4:
         return {"ok": False, "reason": "near-silent audio", "max_abs": max_abs}

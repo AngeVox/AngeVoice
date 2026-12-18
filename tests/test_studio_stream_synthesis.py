@@ -397,6 +397,7 @@ def test_protocol_message_matrix_terminal_partial_and_error_routing() -> None:
         await controller.start(snapshot({{ model: 'moss', prebufferSeconds: 3 }}));
         const first = h.sockets[0];
         first.open();
+        first.json({{ type: 'progress', stage: 'queued', request_id: 'req-1' }});
         first.message(new Uint8Array([1]));
         first.json({{ type: 'started', request_id: 'req-1', segments: 2 }});
         first.json({{ type: 'audio', index: 0, data: 'AA==', sample_rate: 24000, channels: 1 }});
@@ -439,6 +440,7 @@ def test_protocol_message_matrix_terminal_partial_and_error_routing() -> None:
     assert result["requestIdAfterDone"] == ""
     keys = [item["key"] for item in result["progress"]]
     for key in (
+        "studio.synthesis.queued",
         "studio.stream.started",
         "studio.stream.audio_received",
         "studio.stream.audio_received_underrun",

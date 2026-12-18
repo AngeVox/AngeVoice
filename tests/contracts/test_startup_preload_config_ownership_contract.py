@@ -165,8 +165,9 @@ def test_current_startup_preload_flat_facade_is_exact_and_compatible(tmp_path) -
         for name in STARTUP_PRELOAD_FIELDS
     )
 
-    assert len(fields) == 185
-    assert sum(field.init for field in fields) == 183
+    assert (len(fields), sum(field.init for field in fields)) == (186, 184)
+    assert fields[-1].name == "synthesis_idle_timeout_seconds"
+    assert fields[-1].init and fields[-1].type is float and fields[-1].default == 600.0
     assert selected == EXPECTED_FACADE
     assert tuple(name for name in field_names if name.startswith("startup_preload_")) == (
         STARTUP_PRELOAD_FIELDS

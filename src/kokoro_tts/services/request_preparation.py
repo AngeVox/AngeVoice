@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import inspect
+import secrets
+from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import HTTPException
 
 from ..contracts import GenerationParameters, StreamingRequest, SynthesisRequest, VoiceCondition
+from ..moss_request_config import moss_request_controls
+from ..prompt_audio import delete_prompt_audio_path, save_prompt_audio_bytes
 from ..text.frontend import cfg_with_tn_engine
 from ..validation import prepare_text_for_synthesis, validate_text_input
 
@@ -37,8 +42,12 @@ class RequestPreparation:
         self.model_id = resolution.canonical_id
         self.runtime_model_id = resolution.runtime_id
         self.request_id = request_id
+        self.moss_generation = None
         try:
-            self.text_config = cfg_with_tn_engine(state.cfg, text_normalization)
+            cfg = copy(state.cfg) if self.model_id == "moss" else state.cfg
+            self.text_config = cfg_with_tn_engine(cfg, text_normalization)
+            if self.model_id == "moss":
+                self.moss_generation = moss_request_controls(cfg)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -84,7 +93,27 @@ class RequestPreparation:
             from ..zipvoice.runtime_common import generation_defaults
 
             params["zipvoice_generation"] = generation_defaults(self.state.cfg)
+        if self.moss_generation is not None:
+            params["moss_generation"] = self.moss_generation
         return GenerationParameters(params)
+
+
+@contextmanager
+def materialize_reference(request: SynthesisRequest | StreamingRequest):
+    """Expose the request's verified snapshot only while its engine owns it."""
+    condition = request.condition
+    content = getattr(condition, "reference_snapshot", None)
+    if not isinstance(content, bytes):
+        yield request
+        return
+    path, _ = save_prompt_audio_bytes(
+        content=content, filename="reference.wav", request_id=secrets.token_hex(16), max_bytes=len(content),
+    )
+    try:
+        yield replace(request, condition=replace(condition, prompt_audio_path=path, reference_snapshot=None))
+    finally:
+        if path is not None:
+            delete_prompt_audio_path(path)
 
 
 def adapter_kwargs(

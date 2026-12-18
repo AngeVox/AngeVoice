@@ -1,4 +1,5 @@
 import { renderTranslationTemplate, translate as t } from './common/i18n.js';
+import { requestStatuses } from './common/request-status.js';
 import { numericError, recordDraft, savedConfigBaseline } from './admin/config-draft.js';
 import { renderCpuLimit } from './admin/resource-limits.js';
 import { createResourceRefresh } from './admin/resource-refresh.js';
@@ -172,18 +173,7 @@ function currentAdminPresentationCopy() {
     peak: t('presentation.peak'),
     characters: t('presentation.characters'),
     emptyRequests: t('presentation.empty_requests'),
-    requestStatuses: {
-      queued: t('presentation.request_queued'),
-      running: t('presentation.request_running'),
-      streaming: t('presentation.request_streaming'),
-      loading: t('presentation.request_loading'),
-      processing: t('presentation.request_processing'),
-      cancelling: t('presentation.request_cancelling'),
-      cancelled: t('presentation.request_cancelled'),
-      done: t('presentation.request_done'),
-      error: t('presentation.request_error'),
-      timeout: t('presentation.request_timeout'),
-    },
+    requestStatuses: requestStatuses(t),
   };
 }
 
@@ -253,14 +243,6 @@ function renderAdminSubnav() {
     if (!key.startsWith(`${activeAdminTab}.`)) return;
     el.classList.toggle('hidden-panel', key !== activeSubtab[activeAdminTab]);
   });
-}
-
-function shortNumber(value) {
-  const n = Number(value || 0);
-  if (!Number.isFinite(n)) return '-';
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(Math.round(n * 100) / 100);
 }
 
 function renderHealth(models) {
@@ -451,6 +433,7 @@ function currentRemainingAdminMetadataCopy() {
       },
       request_timeout_seconds: {
         label: t('config.field.request_timeout_seconds.label'),
+        help: t('config.field.request_timeout_seconds.help'),
       },
       model_idle_timeout_seconds: {
         label: t('config.field.model_idle_timeout_seconds.label'),
@@ -1162,13 +1145,25 @@ async function switchModel(modelId) {
 
 async function unloadModel(modelId, force = false) {
   if (force && !confirm(t('confirm.force_unload_model', { model: modelId }))) return;
-  await api(`/admin/api/models/${encodeURIComponent(modelId)}/unload`, {
+  const previous = lastData?.models?.find(item => item.id === modelId);
+  const result = await api(`/admin/api/models/${encodeURIComponent(modelId)}/unload`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({force})
   });
-  await refresh();
-  toast(force ? t('toast.force_unloaded') : t('toast.model_unloaded'));
+  const refreshed = await statusRefresh.refresh();
+  const model = refreshed ? lastData?.models?.find(item => item.id === modelId) : null;
+  if (!force && Number(model?.active_count || 0) > 0) {
+    toast(t('toast.model_unload_busy'), true);
+  } else if (model?.loaded === false && !model.process_alive) {
+    if (result.unloaded === true && (previous?.loaded || previous?.process_alive)) {
+      toast(force ? t('toast.force_unloaded') : t('toast.model_unloaded'));
+    } else {
+      toast(t('toast.model_already_unloaded'));
+    }
+  } else {
+    toast(t('toast.model_unload_not_confirmed'), true);
+  }
 }
 
 async function checkAsset(modelId) {
@@ -1362,18 +1357,34 @@ $('clear-cache-btn').onclick = async () => {
   await refresh();
   toast(t('toast.cache_cleared'));
 };
-$('unload-btn').onclick = async () => {
-  if (!confirm(t('confirm.unload_all'))) return;
-  await api('/admin/api/models/unload', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({include_current: true, force: false})});
-  await refresh();
-  toast(t('toast.idle_models_unloaded'));
-};
-$('force-unload-btn').onclick = async () => {
-  if (!confirm(t('confirm.force_unload_all'))) return;
-  await api('/admin/api/models/unload', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({include_current: true, force: true})});
-  await refresh();
-  toast(t('toast.force_unloaded'));
-};
+async function unloadModels(force) {
+  if (!confirm(force ? t('confirm.force_unload_all') : t('confirm.unload_all'))) return;
+  const before = new Set((lastData?.models || []).filter(model => model.loaded || model.process_alive).map(model => model.id));
+  try {
+    const result = await api('/admin/api/models/unload', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({include_current: true, force}),
+    });
+    const refreshed = await statusRefresh.refresh();
+    const running = new Set((lastData?.models || []).filter(model => model.loaded || model.process_alive).map(model => model.id));
+    // The endpoint can include dormant engine instances in its acknowledgements.
+    const released = refreshed && Array.isArray(result.unloaded)
+      && result.unloaded.some(id => before.has(id) && !running.has(id));
+    if (released) {
+      toast(running.size ? t('toast.models_unload_partial')
+        : force ? t('toast.force_unloaded') : t('toast.idle_models_unloaded'));
+    } else if (refreshed && !running.size) {
+      toast(t('toast.no_models_to_unload'));
+    } else {
+      toast(t('toast.model_unload_not_confirmed'), true);
+    }
+  } catch (error) {
+    toast(t('toast.action_failed', {message: error.message}), true);
+  }
+}
+$('unload-btn').onclick = () => unloadModels(false);
+$('force-unload-btn').onclick = () => unloadModels(true);
 document.querySelectorAll('[data-config-save]').forEach(button => {
   button.onclick = () => saveConfig().catch(err => toast(err.message, true));
 });

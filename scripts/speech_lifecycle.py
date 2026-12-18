@@ -9,6 +9,14 @@ TERMINAL = ("done", "cancelled", "timeout", "error")
 ACTIVE = ("queued", "running", "streaming", "loading", "processing", "cancelling")
 
 
+# Never copy free-form server messages, request content or arbitrary codes into reports.
+PUBLIC_ERROR_CODES = (
+    "BAD_REQUEST", "NO_SYNTHESIZABLE_TEXT", "engine_load_failed", "invalid_api_key",
+    "handshake_timeout", "queue_timeout", "worker_timeout", "synthesis_timeout",
+    "worker_draining", "worker_process_failed",
+)
+
+
 def _server_idle(base, key, model):
     models = expect_json(request(base, "/v1/models", key, timeout=3))["models"]
     current = next(m for m in models if m["id"] == model)

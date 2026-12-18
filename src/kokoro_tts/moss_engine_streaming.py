@@ -11,7 +11,9 @@ import logging
 import queue
 import time
 import threading
+from concurrent.futures import wait
 from contextlib import contextmanager
+from contextvars import copy_context
 from typing import Callable
 
 from .audio import encode_audio_segment
@@ -22,8 +24,10 @@ from .moss_runtime.streaming import (
     runtime_supports_frame_streaming,
 )
 from .moss_runtime.audio import split_waveform_for_stream
+from .moss_request_config import iterate_in_moss_context, moss_request_context, moss_request_controls
 from .moss_stream_budget_config_metadata import MOSS_STREAM_BUDGET_CONFIG_BY_KEY
-from .workers.process_worker import EngineProcessClient, EngineProcessTimeoutError, OfflineCommandCancelled
+from .workers.ownership import current_scope
+from .workers.process_worker import EngineProcessClient, OfflineCommandCancelled
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +87,15 @@ def _forward_process_stream(process_iterator, *, model_id: str, cancel_check: Ca
         }
 
 
+def _end_stream_work(stop_event, future):
+    stop_event.set()
+    if not future.cancel() and current_scope() is not None:
+        # An HTTP/WS supervisor (or the parent of this child) can time out
+        # independently. Its owner must not release the prompt or announce
+        # IPC completion while ONNX is still inside the producer thread.
+        wait((future,))
+
+
 class _MossStreamCancelled(Exception):
     """客户端取消 MOSS 流式请求时使用的内部异常。"""
 
@@ -113,6 +126,15 @@ class MossStreamingMixin:
         prompt_audio_path: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
         text_prepared: bool = False,
+        moss_generation: dict | None = None,
+    ):
+        context = moss_request_context(self, self.config, moss_generation)
+        yield from iterate_in_moss_context(context, self._synthesize_stream(
+            text, voice, speed, fmt, prompt_audio_path, cancel_check, text_prepared,
+        ))
+
+    def _synthesize_stream(
+        self, text, voice, speed, fmt, prompt_audio_path, cancel_check, text_prepared,
     ):
         """流式合成。
 
@@ -142,6 +164,7 @@ class MossStreamingMixin:
                 prompt_audio_path=prompt_audio,
                 cancel_check=cancel_check,
                 text_prepared=text_prepared,
+                moss_generation=moss_request_controls(self.config),
             )
             return
 
@@ -202,7 +225,7 @@ class MossStreamingMixin:
             finally:
                 put_item(("done", None))
 
-        future = self._executor.submit(run_stream_worker)
+        future = self._executor.submit(copy_context().run, run_stream_worker)
 
         try:
             while True:
@@ -237,8 +260,7 @@ class MossStreamingMixin:
                 }
                 total_done += 1
         finally:
-            stop_event.set()
-            future.cancel()
+            _end_stream_work(stop_event, future)
 
         yield {"type": "done", "total_segments": len(segments), "total_audio_chunks": total_done}
 
@@ -253,6 +275,7 @@ class MossStreamingMixin:
         prompt_audio_path: str | None,
         cancel_check: Callable[[], bool] | None,
         text_prepared: bool = False,
+        moss_generation: dict | None = None,
     ):
         """通过隔离子进程执行 MOSS 流式推理。
 
@@ -293,6 +316,7 @@ class MossStreamingMixin:
                         "fmt": fmt,
                         "prompt_audio_path": prompt_audio_path,
                         "text_prepared": bool(text_prepared),
+                        **({"moss_generation": moss_generation} if moss_generation is not None else {}),
                         # 跨进程不能传递 cancel_check callable，
                         # 父进程通过 EngineProcessClient.stream(cancel_check=...) 在帧间隙控制取消。
                         "cancel_check": None,
@@ -306,14 +330,16 @@ class MossStreamingMixin:
             )
         except OfflineCommandCancelled:
             return
-        except EngineProcessTimeoutError as exc:
-            if not isinstance(self._process_client, EngineProcessClient):
-                self._mark_process_failure(timeout=stream_timeout, reason="stream_timeout")
+        except TimeoutError as exc:
+            if isinstance(self._process_client, EngineProcessClient):
+                raise
+            self._mark_process_failure(timeout=stream_timeout, reason="stream_timeout")
             yield {"type": "segment_error", "index": 0, "message": str(exc), "model": self.engine_id}
             yield {"type": "done", "total_segments": 0, "total_audio_chunks": 0}
         except Exception as exc:
-            if not isinstance(self._process_client, EngineProcessClient):
-                self._mark_process_failure(timeout=stream_timeout, reason="stream_error")
+            if isinstance(self._process_client, EngineProcessClient):
+                raise
+            self._mark_process_failure(timeout=stream_timeout, reason="stream_error")
             yield {"type": "segment_error", "index": 0, "message": str(exc), "model": self.engine_id}
             yield {"type": "done", "total_segments": 0, "total_audio_chunks": 0}
 

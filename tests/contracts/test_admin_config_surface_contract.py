@@ -121,6 +121,7 @@ def test_schema_payload_matches_checked_in_81_field_snapshot(tmp_path) -> None:
     assert preload["choices"][-2:] == [{"value": g["key"], "label": g["label"]} for g in optional]
     del preload["choices"][-2:]
     expected_fields = [field.copy() for field in SNAPSHOT["schema"]["fields"]]
+    expected_fields[SNAPSHOT["field_order"].index("request_timeout_seconds")].update(default=0.0, min=0)
     prompt_limit_index = SNAPSHOT["field_order"].index("zipvoice_prompt_audio_max_seconds")
     expected_fields[prompt_limit_index]["help"] = (
         "超过此时长的参考录音会被拒绝。想缩短合成等待，可使用少于 3 秒的单人录音。"
@@ -177,7 +178,12 @@ def test_known_default_and_range_divergences_are_frozen_not_repaired(
     assert cpu["default_equal"] and cpu["range_equal"]
     assert current[-1]["key"] == "browser_allowed_origins"
     assert current[-1]["config_default"] == current[-1]["admin_default"] == ""
-    assert current[:-5] == SNAPSHOT["comparisons"]
+    expected = [item.copy() for item in SNAPSHOT["comparisons"]]
+    expected[SNAPSHOT["field_order"].index("request_timeout_seconds")].update(
+        admin_default=0.0, config_default=0.0, admin_range={"min": 0, "max": 3600},
+        env_ranges=[{"env": "KOKORO_REQUEST_TIMEOUT_SECONDS", "min": 0.0, "max": None}],
+    )
+    assert current[:-5] == expected
     assert all(item["default_equal"] and item["range_equal"] for item in current[-5:-1])
     default_divergences = [
         item for item in current if item["default_equal"] is False

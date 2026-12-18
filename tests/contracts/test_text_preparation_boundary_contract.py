@@ -314,6 +314,32 @@ def test_http_and_ws_prepare_zipvoice_text_and_reference_equally(normalization):
         assert ("123.45" in http.condition.prompt_text) is (normalization == "off")
 
 
+@pytest.mark.parametrize("normalization,year", [("legacy", "二零二六年"), ("off", "2026年")])
+def test_ming_keeps_spoken_words_in_http_ws_and_mixed_speech(normalization, year):
+    from fastapi.testclient import TestClient
+
+    from kokoro_tts.config import TTSConfig
+    from kokoro_tts.server import create_app
+    from kokoro_tts.zh_rules import normalize_chinese_rules
+
+    original = "窗外传来鸟叫声。重庆银行行长2026年到访。"
+    expected = original.replace("2026年", year)
+    assert normalize_chinese_rules(original, model="ming-omni") == original
+    assert normalize_chinese_rules("银行行长", model="kokoro") == "银杭杭掌"
+    cfg = TTSConfig(model_source="offline", enabled_models=["kokoro", "ming-omni"])
+    with TestClient(create_app(config=cfg)) as client:
+        state = client.app.state.angevoice
+        common = dict(text=original, voice="", speed=1.0, model_id="ming-omni", text_normalization=normalization)
+        http = state.synthesis.build_request(**common, response_format="wav")
+        stream = state.streaming.build_request(**common, audio_format="pcm_s16le", binary=True)
+        assert http.text == stream.text == expected
+        for mode in ("speech_music", "speech_sound"):
+            params = {"omni_mode": mode, "omni_background": "重庆，120 BPM"}
+            mixed = state.synthesis.build_request(**common, response_format="wav", engine_params=params)
+            assert mixed.text == expected
+            assert mixed.engine_params["omni_background"] == params["omni_background"]
+
+
 @pytest.mark.parametrize("model_id", ["kokoro", "moss"])
 def test_future_red_streaming_service_propagates_prepared_to_generic_tn_engines(model_id):
     engine = _StreamingCaptureEngine()

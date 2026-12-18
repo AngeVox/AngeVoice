@@ -23,6 +23,11 @@ pytestmark = pytest.mark.contract
 DATA_PATH = Path(__file__).parent / "data" / "config_env_surface_2_6_7.json"
 SNAPSHOT = json.loads(DATA_PATH.read_text(encoding="utf-8"))
 PATH_STR_FIELDS = set(SNAPSHOT["path_coercion_fields"])
+FLOAT_SPECS = {
+    **SNAPSHOT["float_env"],
+    "KOKORO_REQUEST_TIMEOUT_SECONDS": {"attr": "request_timeout_seconds", "min": 0.0, "max": None},
+    "ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS": {"attr": "synthesis_idle_timeout_seconds", "min": 1.0, "max": 3600.0},
+}
 CACHE_INT_ENV_NAMES = (
     "KOKORO_CACHE_MAX_ITEMS",
     "KOKORO_CACHE_MAX_BYTES",
@@ -72,7 +77,8 @@ STR_ENV_KEY_ORDER = (
     "MOSS_PROCESS_ISOLATION_PROVIDERS", "MOSS_APPLY_ANGEVOICE_RULES", "MOSS_MIXED_ENGLISH_POLICY",
 )
 FLOAT_ENV_KEY_ORDER = (
-    "KOKORO_DEFAULT_SPEED", "KOKORO_REQUEST_TIMEOUT_SECONDS", "ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS",
+    "KOKORO_DEFAULT_SPEED", "KOKORO_REQUEST_TIMEOUT_SECONDS", "ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS",
+    "ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS",
     "KOKORO_STREAM_CHUNK_SECONDS", "KOKORO_STREAM_PREBUFFER_SECONDS", "ANGEVOICE_MODEL_SWITCH_TIMEOUT_SECONDS",
     "MOSS_PROMPT_AUDIO_MAX_SECONDS", "ZIPVOICE_PROMPT_AUDIO_MAX_SECONDS",
     "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS", "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS", "ZIPVOICE_GUIDANCE_SCALE",
@@ -193,7 +199,7 @@ def test_mapping_tables_match_the_checked_in_surface() -> None:
         env: {"attr": spec.attr, "min": spec.min_value, "max": spec.max_value}
         for env, spec in sorted(config_env.FLOAT_ENV.items())
     } == {
-        **SNAPSHOT["float_env"],
+        **FLOAT_SPECS,
         "COSYVOICE3_PROMPT_AUDIO_MAX_SECONDS": {"attr": "cosyvoice3_prompt_audio_max_seconds", "min": 1.0, "max": 15.0},
         "MING_OMNI_PROMPT_AUDIO_MAX_SECONDS": {"attr": "ming_omni_prompt_audio_max_seconds", "min": 1.0, "max": 8.0},
     }
@@ -355,7 +361,7 @@ def test_cache_integer_declarations_preserve_mapping_content_order_and_owners() 
             config_env.FLOAT_ENV,
             config_env.BOOL_ENV,
         )
-    ) == 163
+    ) == 164
     assert tuple(
         (item.env_name, item.attr, item.min_value, item.max_value)
         for item in config_env_domain.CACHE_INT_DECLARATIONS
@@ -913,7 +919,7 @@ def test_every_integer_mapping_handles_valid_invalid_and_clamped_values(
 
 
 @pytest.mark.parametrize(
-    "env_name,spec", sorted(SNAPSHOT["float_env"].items())
+    "env_name,spec", sorted(FLOAT_SPECS.items())
 )
 def test_every_float_mapping_handles_valid_invalid_and_clamped_values(
     monkeypatch, tmp_path, env_name, spec

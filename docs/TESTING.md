@@ -76,6 +76,18 @@ BASE_URL=http://127.0.0.1:8101 VOICE=zm_010 bash scripts/smoke_test.sh
 
 只检查接口、不加载模型时，在同一命令前加 `SMOKE_MODE=api`。检查其他模型前，请先按[模型安装说明](MODEL_RUNTIME.md)准备实际运行库、权重和音色。打开生成的音频确认能播放；使用显卡时，在管理后台核对实际推理设备。如果是浏览器界面改动，可在桌面和手机宽度分别试用，并检查语言切换、取消、重试和下载。
 
+### 用自己的长文试一次合成
+
+在独立测试实例关闭合成缓存，准备 UTF-8 纯文本和一个尚不存在的输出目录。下面的命令只发送一次合成请求。使用 Kokoro 时无需设置共享音色，其余模型请将 `SHARED_SMOKE_VOICE` 设为已获授权的共享音色 ID。
+
+```bash
+BASE_URL=http://127.0.0.1:8101 OUT_DIR=./document-test \
+  python scripts/speech_matrix.py --models kokoro --diagnose document \
+  --text-file ./sample.txt --client-timeout 2400
+```
+
+`--client-timeout` 只设置本次 HTTP 客户端的网络等待时间（默认 300 秒，可设 1–7200 秒）。服务端和反向代理仍使用各自的时限。脚本保存音频和 `metrics.jsonl`，不生成发布验收报告。请试听开头、中段和结尾并核对原文，音频有效不代表全文都已读完。固定短句和长句的时长范围仅用于原有测试语料。
+
 ## Python 3.11–3.13 推理依赖
 
 按文首顺序安装通用测试依赖，再安装 CPU 版 Torch 相关依赖。这样 Web 依赖仍从默认索引下载。旧版 GPU 镜像使用 TorchAudio 2.6；测试旧版兼容模式时请使用对应镜像。

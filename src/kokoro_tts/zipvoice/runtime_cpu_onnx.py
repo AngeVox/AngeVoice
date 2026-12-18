@@ -13,7 +13,7 @@ from ..audio import normalize_wav_to_pcm16_bytes
 from ..resources.cpu_budget import inference_threads
 from .assets import ZipVoiceAssetManager
 from .pronunciation import create_tokenizer
-from .runtime_common import generation_metrics, generation_settings, prepare_reference, temporary_output, upstream_path
+from .runtime_common import generation_metrics, generation_settings, prepare_reference, progress_option, temporary_output, upstream_path
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +105,7 @@ class ZipVoiceOnnxCpuRuntime:
                     **generation_settings(self.cfg, speed=speed, generation=generation),
                     sampling_rate=self.sample_rate,
                     remove_long_sil=remove_sil,
+                    **progress_option(self.generate_sentence),
                 )
             elapsed = time.perf_counter() - start
             self.last_metrics = generation_metrics(metrics, elapsed=elapsed, steps=steps)

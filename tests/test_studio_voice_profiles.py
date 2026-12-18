@@ -301,7 +301,7 @@ def test_voice_profile_controller_releases_operation_locks_after_an_engine_chang
         import {{ createVoiceProfileController }} from {json.dumps(MODULE.as_uri())};
         {ELEMENT_FIXTURE}
         const run = async kind => {{
-          let selected = 'old';
+          let selected = kind === 'save' ? '' : 'old';
           let engine = 'zipvoice-a';
           let resolveOperation;
           const events = [];
@@ -346,14 +346,14 @@ def test_voice_profile_controller_releases_operation_locks_after_an_engine_chang
         console.log(JSON.stringify({{ save: await run('save'), update: await run('update'), delete: await run('delete') }}));
         """
     )
-    for operation in result.values():
+    for kind, operation in result.items():
         assert operation["returned"] is False
-        assert operation["selected"] == "old"
+        assert operation["selected"] == ("" if kind == "save" else "old")
         assert operation["profiles"] == [["old", "Old", "r1"]]
         assert operation["events"] == []
-        assert operation["saveDisabled"] is False
-        assert operation["updateDisabled"] is False
-        assert operation["deleteDisabled"] is False
+        assert operation["saveDisabled"] is (kind != "save")
+        assert operation["updateDisabled"] is (kind == "save")
+        assert operation["deleteDisabled"] is (kind == "save")
 
 
 def test_voice_profile_save_keeps_the_post_confirmed_profile_when_refresh_fails_or_is_superseded() -> None:
@@ -478,7 +478,7 @@ def test_voice_profile_controller_dispose_invalidates_all_pending_async_entrypoi
         import {{ createVoiceProfileController }} from {json.dumps(MODULE.as_uri())};
         {ELEMENT_FIXTURE}
         const run = async operation => {{
-          let selected = 'voice_a';
+          let selected = operation === 'save' ? '' : 'voice_a';
           const deferred = {{}};
           const wait = name => new Promise(resolve => {{ deferred[name] = resolve; }});
           const events = [];

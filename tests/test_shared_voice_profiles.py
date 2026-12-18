@@ -23,6 +23,23 @@ def wav(seconds=2):
     return out.getvalue()
 
 
+@pytest.mark.parametrize(("model", "limit"), [("cosyvoice3", 15), ("ming-omni", 8), ("zipvoice", 15)])
+def test_reference_limit_matches_catalog_and_validation(tmp_path, model, limit):
+    from kokoro_tts.engines.capabilities import capabilities_for
+    from kokoro_tts.services.voice_profile_service import VoiceProfileService
+
+    cfg = TTSConfig(zipvoice_profiles_dir=tmp_path / "zipvoice")
+    profiles = VoiceProfileService(cfg)
+    key = model.replace("-", "_") + "_prompt_audio_max_seconds"
+    if model != "zipvoice":
+        setattr(cfg, key, 60)
+    assert profiles.reference_max_seconds(model) == capabilities_for(model, cfg).reference_max_seconds == limit
+    setattr(cfg, key, 2)
+    assert capabilities_for(model, cfg).reference_max_seconds == 2
+    with pytest.raises(HTTPException):
+        profiles.validate_reference(model, BytesIO(wav(3)))
+
+
 @pytest.fixture
 def workbench(tmp_path, monkeypatch):
     monkeypatch.setenv("COSYVOICE3_PROFILES_DIR", str(tmp_path / "cosyvoice3"))

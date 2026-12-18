@@ -18,7 +18,9 @@ from ...prompt_audio import validate_clone_reference
 from ...native_seed import MING_OMNI_SEED
 from ...workers.process_worker import EngineProcessClient, OfflineCommandCancelled
 from ...workers.spec import EngineWorkerSpec
-from ..ming_omni_assets import REFERENCE_SECONDS
+from ...workers.watchdog import load_seconds
+from ...reference_limits import reference_limit
+from ..ming_omni_assets import native_stream_enabled
 from ..audiocpp_assets import verify_weights
 from ..audiocpp import AudioCppModel, FloatPCM, mono_pcm_samples
 from ..capabilities import capabilities_for
@@ -76,6 +78,7 @@ class _Worker:
             return {"loaded": False}
         return {"loaded": True, "actual_provider": self.session.actual_provider,
                 "fallback": self.session.actual_provider != self.settings.provider,
+                "synthesis_progress": getattr(self.session, "synthesis_progress", "opaque"),
                 "device": self.session.device_name, "device_index": self.session.device_index}
 
     def _prepare(self, text, style, seed, mode, reference, transcript, background="", snr=10):
@@ -123,6 +126,8 @@ class _Worker:
 
     def synthesize_stream_push(self, *, emit, cancel_check, text, style, seed, mode, reference, transcript,
                                fmt, delivery_mode="native", fallback_from="", background="", snr=10):
+        if cancel_check and cancel_check():
+            return
         text, opts, pcm = self._prepare(text, style, seed, mode, reference, transcript)
         if delivery_mode == "segmented":
             self.session = self.model.get_session(task="clon" if pcm else "tts", mode="offline",
@@ -148,6 +153,10 @@ class _Worker:
 
         def chunk(value):
             nonlocal index
+            # The native callback is void: skip encoding on stop, but do not
+            # pretend this has interrupted audio.cpp's synchronous render.
+            if cancel_check and cancel_check():
+                return
             samples = mono_pcm_samples(value, sample_rate=SAMPLE_RATE)
             data = encode_audio_segment(samples, fmt, SAMPLE_RATE)
             emit({"type": "audio", "index": index, "segment_index": 0,
@@ -155,7 +164,11 @@ class _Worker:
                   "sample_rate": SAMPLE_RATE, "channels": 1, "samples": len(samples)})
             index += 1
 
+        if cancel_check and cancel_check():
+            return
         self.session.render_stream(text, options=opts, on_pcm=chunk, reference=pcm)
+        if cancel_check and cancel_check():
+            return
         emit({"type": "done", "total_audio_chunks": index, "total_segments": 1, "stream_mode": "native"})
 
 
@@ -190,7 +203,7 @@ class MingOmniAdapter:
         return self._worker.is_healthy
 
     def load(self):
-        return self._worker.load(timeout=self.cfg.request_timeout_seconds)
+        return self._worker.load(timeout=load_seconds(self.cfg))
 
     def unload(self, *, force=False):
         self._worker.close(kill=force)
@@ -199,7 +212,7 @@ class MingOmniAdapter:
         return []
 
     def capabilities(self):
-        return capabilities_for(MODEL_ID, self.cfg)
+        return capabilities_for(MODEL_ID, self.cfg, ming_settings=self.settings)
 
     def metadata(self):
         return {**(self._worker.last_metadata if self.is_loaded else {}),
@@ -234,7 +247,7 @@ class MingOmniAdapter:
                 raise HTTPException(status_code=413, detail="参考录音超过大小限制")
             if prompt_audio_id and hashlib.sha256(reference).hexdigest() != prompt_audio_id.rsplit(":", 1)[-1]:
                 raise HTTPException(status_code=409, detail="参考录音已更改，请重试")
-            validate_clone_reference(BytesIO(reference), max_seconds=min(REFERENCE_SECONDS, getattr(self.cfg, "ming_omni_prompt_audio_max_seconds", REFERENCE_SECONDS)))
+            validate_clone_reference(BytesIO(reference), max_seconds=reference_limit(self.cfg, MODEL_ID))
         return reference
 
     def _request_payload(self, text, speed=1.0, *, prompt_audio_path=None, prompt_audio_id="",
@@ -262,7 +275,7 @@ class MingOmniAdapter:
             omni_style=omni_style, omni_seed=omni_seed, cancel_check=cancel_check,
             omni_background=omni_background, omni_snr_db=omni_snr_db)
         timeout = self.cfg.request_timeout_seconds if deadline is None else deadline - monotonic()
-        if timeout <= 0:
+        if deadline is not None and timeout <= 0:
             raise TimeoutError("Ming-Omni synthesis timed out")
         try:
             return self._worker.request("synthesize_array",
@@ -290,7 +303,7 @@ class MingOmniAdapter:
             return self._worker.stream({**payload, "delivery_mode": "segmented", "fallback_from": fallback_from},
                                        timeout=self.cfg.request_timeout_seconds, cancel_check=cancel_check)
 
-        if self.settings.provider != "cuda" or not self.settings.streaming_enabled:
+        if not native_stream_enabled(self.settings):
             yield from segmented()
             return
 
@@ -310,8 +323,8 @@ class MingOmniAdapter:
                     if frame["type"] == "audio":
                         emitted_audio = True
                     yield frame
-        except (EngineError, RuntimeError, TimeoutError):
-            if emitted_audio:
+        except (EngineError, RuntimeError) as exc:
+            if emitted_audio or getattr(exc, "code", "") == "worker_process_failed":
                 raise
             if cancelled():
                 return
