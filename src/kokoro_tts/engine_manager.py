@@ -530,7 +530,7 @@ class EngineManager:
         resolution = self.resolve_enabled_model(model_id)
         target_id = resolution.canonical_id
         effective_provider_hint = self._provider_hint_for_engine(resolution, provider_hint, load)
-        with self._lock:
+        with admitted(self._lock):
             self._ensure_open()
             engine = self._engines.get(target_id)
             retry_drop = target_id in self._pending_rebuild and not self._active_count(target_id)

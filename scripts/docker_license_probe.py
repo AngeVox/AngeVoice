@@ -25,7 +25,7 @@ def python_components():
     for dist in metadata.distributions():
         name = re.sub(r"[-_.]+", "-", dist.name.lower())
         packages[name] = dist.version
-        if name not in {"encodec", "vocos", "piper-phonemize", "espeakng-loader",
+        if name not in {"en-core-web-sm", "encodec", "vocos", "piper-phonemize", "espeakng-loader",
                         "phonemizer-fork", "certifi", "torchcodec"} and not name.startswith("nvidia-"):
             continue
         # Never include the URL (can contain tokens, private repositories or local paths).
@@ -72,6 +72,9 @@ def inventory():
     notices = {Path("/app") / p for p in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",
                                           "licenses/runtime/espeak-ng-COPYING",
                                           "licenses/runtime/espeakng-loader-MIT")}
+    notices.update((Path("/app/ACKNOWLEDGEMENTS.md"), Path("/app/licenses/MOSS-TTS-Nano-LICENSE")))
+    notices.update(Path("/opt/ZipVoice") / name for name in ("LICENSE", "LICENSE.tacotron", "NOTICE"))
+    notices.update(Path("/opt/angevoice/native-licenses").rglob("*"))
     notices.update(Path("/").glob("*LICENSE*"))
     notices.update(Path("/usr/local").glob("cuda*/EULA*"))
     for name, *_ in dpkg:

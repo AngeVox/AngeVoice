@@ -3,6 +3,7 @@
 模型加载、设备参数、推理和可变状态仍由各 runtime 自己管理。"""
 
 from contextlib import contextmanager
+from inspect import signature
 from pathlib import Path
 import tempfile
 import os
@@ -25,6 +26,17 @@ def prepare_reference(cfg, *, prompt_audio_path, prompt_text, num_steps, remove_
     steps = min(32, max(1, int(num_steps or getattr(cfg, "zipvoice_num_steps", 8))))
     remove_sil = bool(getattr(cfg, "zipvoice_remove_long_sil", False) if remove_long_sil is None else remove_long_sil)
     return str(prompt_text).strip(), steps, remove_sil
+
+
+def progress_option(generate):
+    """Keep third-party ZipVoice checkouts without the optional hook compatible."""
+    from ..workers.watchdog import completed_unit
+
+    try:
+        accepts_report = "on_progress" in signature(generate).parameters
+    except (TypeError, ValueError):
+        accepts_report = False
+    return {"on_progress": completed_unit} if accepts_report else {}
 
 
 def generation_defaults(cfg):

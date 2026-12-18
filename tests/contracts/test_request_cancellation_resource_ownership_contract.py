@@ -568,7 +568,7 @@ class TestWebSocketLocalCancellation:
         assert session.phase is WsSessionState.CANCELLING
         assert session.cancel_event.is_set()
         assert session.cancelled_by_client is True
-        assert state.request_cancel_calls == ["public-request", "public-request"]
+        assert state.request_cancel_calls == ["public-request"]
         assert session.queue.get_nowait() == {"type": "cancelled", "request_id": "public-request"}
         assert session.queue.get_nowait() is session.done_marker
         assert session.queue.empty()
@@ -589,15 +589,32 @@ class TestWebSocketLocalCancellation:
 
         assert published == []
 
-    def test_disconnect_delivery_and_fixed_grace_are_not_engine_stop_acknowledgements(self) -> None:
+    def test_disconnect_delivery_is_not_engine_stop_acknowledgement(self) -> None:
         streaming = _source("src/kokoro_tts/ws/streaming.py")
-        cancel = _source("src/kokoro_tts/ws/cancel.py")
         assert "except WebSocketDisconnect" in streaming
         assert "except Exception" in streaming
         assert "self.state.request_cancel(self.request_id)" in streaming
         assert "self.cancel_event.set()" in streaming
-        assert "await asyncio.wait_for(asyncio.shield(self.producer_task), timeout=5.0)" in cancel
-        assert "engine" not in inspect.getsource(TtsWebSocketSession._cancel_background_tasks)
+
+    def test_local_cleanup_keeps_unfinished_producer_owned(self, monkeypatch) -> None:
+        from kokoro_tts.ws import cancel
+
+        monkeypatch.setattr(cancel, "_PRODUCER_GRACE_SECONDS", 0)
+
+        async def exercise():
+            session = TtsWebSocketSession(websocket=_FakeSender(), state=_SessionState())
+            release = asyncio.Event()
+            producer = session.producer_task = asyncio.create_task(release.wait())
+            try:
+                await session._mark_client_cancelled()
+                await asyncio.wait_for(session._cancel_background_tasks(), timeout=1)
+                assert session.producer_task is producer
+                assert not producer.done()
+            finally:
+                release.set()
+                await producer
+
+        asyncio.run(exercise())
 
 
 class TestHttpToWebSocketQueueOwnership:

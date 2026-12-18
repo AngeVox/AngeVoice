@@ -45,6 +45,41 @@ def probe_image(image_id):
     ], input=Path(__file__).with_name("docker_license_probe.py").read_bytes(), timeout=150))
 
 
+def notice_files(root):
+    """Map the packaged attribution files to their checked-in originals."""
+    expected = {"/app/" + name: root / name for name in (
+        "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "ACKNOWLEDGEMENTS.md",
+        "licenses/runtime/espeak-ng-COPYING", "licenses/runtime/espeakng-loader-MIT",
+    )}
+    expected.update({"/opt/ZipVoice/" + name: root / "vendor/ZipVoice" / name
+                     for name in ("LICENSE", "LICENSE.tacotron", "NOTICE")})
+    native = root / "licenses/native"
+    expected.update({"/opt/angevoice/native-licenses/" + p.relative_to(native).as_posix(): p
+                     for p in native.rglob("*") if p.is_file()})
+    require((native / "NOTICE").is_file(), "Missing native notice directory")
+    return expected
+
+
+def check_notices(probe, root=ROOT):
+    notices = probe["notice_sha256"]
+    for path, source in notice_files(root).items():
+        require(notices.get(path) == sha256(source.read_bytes()).hexdigest(), f"Missing or changed notice: {path}")
+    # LICENSE at the pinned OpenMOSS b09d196 revision.
+    require(notices.get("/app/licenses/MOSS-TTS-Nano-LICENSE") ==
+            "1dc6904a1959e039b44569c6a726a611f75287051284de1b6cc0dc7712b14d11",
+            "Missing or changed OpenMOSS license")
+    model = probe["components"]["en-core-web-sm"]
+    pin = (root / "requirements/english-model.lock").read_text(encoding="utf-8").strip()
+    require(pin.endswith("--hash=sha256:" + str(model["archive_sha256"])), "Unexpected English model archive")
+    english_notices = {
+        "LICENSE": "3933c176979b68bc6d0bcc902c7d6c130f1d127f476f17ba5cdba8d99cfd0012",
+        "LICENSES_SOURCES": "20d9dfacd215112251f15341edd1a47b1f98bf393a212f10f194ffdc7ee98a90",
+    }
+    for name, digest in english_notices.items():
+        hashes = {h for path, h in model["file_sha256"].items() if Path(path).name == name}
+        require(hashes == {digest}, f"Missing or changed English model {name}")
+
+
 def check_components(info, lock, probe):
     profile, arch = info["profile"], info["arch"]
     check_native_provenance(probe["native"], lock["native_sha256"], profile, arch)
@@ -53,10 +88,7 @@ def check_components(info, lock, probe):
             "Review FFmpeg build")
     require(info["layer_ffmpeg_versions"] == [ffmpeg["source_version"]],
             "Missing or superseded FFmpeg source in OCI layers")
-    for notice in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",
-                   "licenses/runtime/espeak-ng-COPYING", "licenses/runtime/espeakng-loader-MIT"):
-        require(probe["notice_sha256"].get("/app/" + notice) == sha256((ROOT / notice).read_bytes()).hexdigest(),
-                f"Missing or changed notice: {notice}")
+    check_notices(probe)
     if profile != "cpu":
         require(any(p.startswith(("/NGC-", "/NVIDIA-")) for p in probe["notice_sha256"]),
                 "NVIDIA container license not found; inspect actual base image terms")

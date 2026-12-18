@@ -72,6 +72,7 @@ _WORKER_ENV_EXPORTS = {
     "KOKORO_BATCH_CONCURRENCY": "batch_concurrency",
     "KOKORO_DEFAULT_SPEED": "default_speed",
     "KOKORO_REQUEST_TIMEOUT_SECONDS": "request_timeout_seconds",
+    "ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS": "synthesis_idle_timeout_seconds",
     "ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS": "websocket_stream_idle_timeout_seconds",
     "KOKORO_STREAM_BINARY_ENABLED": "stream_binary_enabled",
     "KOKORO_CACHE_ENABLED": "cache_enabled",

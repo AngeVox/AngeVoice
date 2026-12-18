@@ -13,12 +13,14 @@ import os
 import re
 import threading
 from contextlib import contextmanager
+from contextvars import copy_context
 from pathlib import Path
 from typing import Optional
 
 from .audio import encode_audio_segment, normalize_audio_array, write_wav_bytes
 from .config import TTSConfig, load_config
 from .resources.cpu_budget import inference_threads
+from .workers.watchdog import completed_unit, local_wait_seconds
 from .text.kokoro_pinyin import synthesize_annotated_text, synthesize_plain_text
 from .text.legacy import normalize_text_for_tts
 from .text.polyphone import apply_contextual_readings
@@ -352,7 +354,7 @@ class TTSEngine:
             text = self._clean_text(text, text_prepared=text_prepared)
             if not text:
                 raise ValueError("清理后文本为空")
-            timeout = self.config.request_timeout_seconds
+            timeout = local_wait_seconds(self.config)
 
             def _run():
                 with self._runtime_lock:
@@ -361,10 +363,12 @@ class TTSEngine:
             # 同一加载周期复用推理线程，避免逐请求创建原生线程资源。
             if self._executor is None:
                 self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-            future = self._executor.submit(_run)
+            future = self._executor.submit(copy_context().run, _run)
         try:
             return future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
+            if timeout is None:
+                raise
             future.cancel()
             raise RuntimeError(
                 f"Kokoro 推理超时（{timeout}s）。"
@@ -447,6 +451,7 @@ class TTSEngine:
                 raise
             except Exception as exc:
                 raise RuntimeError(f"Kokoro 第 {i + 1}/{len(segments)} 段合成失败，已丢弃部分音频") from exc
+            completed_unit()
 
         if not all_wavs:
             raise RuntimeError("所有段落合成均失败，无有效音频数据")

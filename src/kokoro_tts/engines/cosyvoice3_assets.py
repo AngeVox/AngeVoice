@@ -10,7 +10,6 @@ from .audiocpp_assets import asset_issue, verify_weights
 from .bundled_native import BundledNativeRuntime
 from .native_weights import HubCheckpoint, HubLocation
 
-REFERENCE_MAX_SECONDS = 15
 WEIGHTS_BYTES = 2_257_658_336
 WEIGHTS_SHA256 = "d13bd731ead92d6d514d5749d9b59ea1b3ae735569fa46978250caaf5c983133"
 WEIGHTS_CHECKPOINT = HubCheckpoint(

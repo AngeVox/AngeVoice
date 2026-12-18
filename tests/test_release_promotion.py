@@ -19,6 +19,23 @@ WORKERS = {
 }
 
 
+def test_candidate_source_and_latest_guard():
+    from scripts.verify_prebuilt import verify_candidate
+
+    lock, _ = fixtures()
+    run = {"path": ".github/workflows/container.yml", "conclusion": "success",
+           "status": "completed", "head_sha": lock["revision"], "event": "push"}
+    verify_candidate(lock, run, ["v2.7.2", "v2.7.3", "v2.8.0-rc1"])
+    for change in ({"head_sha": "b" * 40}, {"path": ".github/workflows/ci.yml"},
+                   {"event": "pull_request"}, {"conclusion": "failure"}, {"status": "in_progress"}):
+        with pytest.raises(ValueError):
+            verify_candidate(lock, {**run, **change}, [])
+    with pytest.raises(ValueError, match="newer"):
+        verify_candidate(lock, run, ["v2.7.10"])
+    with pytest.raises(ValueError, match="stable"):
+        verify_candidate({**lock, "tag": "v2.7.4-rc1"}, run, [])
+
+
 def fixtures():
     lock = {"tag": "v2.7.3", "revision": "a" * 40, "native_sha256": "b" * 64,
             "images": {p: "sha256:" + str(n) * 64 for n, p in enumerate(release.TARGETS, 1)}}
@@ -173,6 +190,18 @@ def test_prebuilt_release_has_no_unapproved_fallback(monkeypatch, tmp_path, caps
     prebuilt.main()
     assert capsys.readouterr().out.strip() == "maxblack777/angevoice-cpu@" + lock["images"]["cpu"]
     monkeypatch.setattr(sys, "argv", ["verify_prebuilt.py", "--check", str(path)])
+    monkeypatch.setenv("CANDIDATE_RUN", "123")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "Example/AngeVoice")
+
+    def api(cmd, **kwargs):
+        assert cmd[:2] == ["gh", "api"]
+        if cmd[2] == "repos/Example/AngeVoice/actions/runs/123":
+            return json.dumps({"path": ".github/workflows/container.yml", "event": "workflow_dispatch",
+                               "status": "completed", "conclusion": "success", "head_sha": lock["revision"]})
+        assert cmd[2].startswith("repos/Example/AngeVoice/releases?") and "--paginate" in cmd
+        return "v2.7.2"
+
+    monkeypatch.setattr(prebuilt.subprocess, "check_output", api)
     prebuilt.main()
     path.write_bytes(data + b" ")
     with pytest.raises(ValueError, match="artifact differs"):

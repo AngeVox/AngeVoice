@@ -144,13 +144,14 @@ def test_cancel_endpoint_marks_request_without_touching_model_runtime(tmp_path):
     state.model_manager.cancel_model_request.assert_not_called()
 
 
-def test_websocket_client_cancel_only_marks_request_state():
+@pytest.mark.parametrize("already_cancelled", [False, True])
+def test_websocket_client_cancel_only_marks_request_state(already_cancelled):
     from kokoro_tts.routes.ws import TtsWebSocketSession
 
     state = MagicMock()
     state.cfg = TTSConfig()
     state.new_request_id.return_value = "av_ws_cancel"
-    state.request_info.return_value = {"model": "kokoro", "status": "running"}
+    state.is_cancelled.return_value = already_cancelled
     state.model_manager.cancel_model_request.return_value = {"soft_cancelled": True}
     websocket = MagicMock()
     websocket.send_json = MagicMock()
@@ -159,7 +160,11 @@ def test_websocket_client_cancel_only_marks_request_state():
     import asyncio
     asyncio.run(session._mark_client_cancelled())
 
-    state.request_cancel.assert_called_once_with("av_ws_cancel")
+    assert session.cancel_event.is_set()
+    if already_cancelled:
+        state.request_cancel.assert_not_called()
+    else:
+        state.request_cancel.assert_called_once_with("av_ws_cancel")
     state.model_manager.cancel_model_request.assert_not_called()
 
 

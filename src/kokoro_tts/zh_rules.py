@@ -7,7 +7,6 @@ import re
 from .text.polyphone import apply_polyphone_overrides, detect_polyphones
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 _SENTENCE_END = "。！？!?"
-_ANY_PUNCT = "。！？!？；;，,、：:"
 
 _LEXICON = {
     "往事",
@@ -34,10 +33,6 @@ def _has_chinese(text: str) -> bool:
 
 def _ends_with_sentence_punctuation(text: str) -> bool:
     return bool(text) and text[-1] in _SENTENCE_END
-
-
-def _contains_pause(text: str) -> bool:
-    return any(ch in _ANY_PUNCT for ch in text)
 
 
 def _fallback_cut(run: str) -> list[str]:

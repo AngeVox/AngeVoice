@@ -9,7 +9,7 @@ import time
 
 from smoke_audio import DURATIONS, MIN_LONG_RATIO, measure_signal, signal_flags
 from smoke_test import CI_PROMPTS, expect_json, request, save_audio
-from speech_lifecycle import settle
+from speech_lifecycle import PUBLIC_ERROR_CODES, settle
 
 
 CORPUS = {
@@ -102,6 +102,13 @@ def run_case(base, key, model, params, text, path, *, stream=False, observe=Fals
             result["status"] = response[0]
         if response[0] != 200:
             result["error"] = "HTTP"
+            try:
+                error = json.loads(response[1])
+            except (ValueError, UnicodeError, RecursionError):
+                error = None
+            detail = error.get("detail") if isinstance(error, dict) else None
+            if isinstance(detail, dict) and detail.get("code") in PUBLIC_ERROR_CODES:
+                result["http_code"] = detail["code"]
     except Exception as exc:
         result["error"] = type(exc).__name__
         if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
@@ -151,9 +158,10 @@ def gate_flags(model, name, result, short):
         flags.append("missing_worker_evidence")
     if (result["rate"], len(result["channels"])) != FORMATS[model]:
         flags.append("wrong_format")
-    low, high = DURATIONS["short" if name == "ws" else name]
-    if not low <= result["seconds"] <= high:
-        flags.append("duration")
+    if name != "document":  # Only the fixed prompts have calibrated lengths.
+        low, high = DURATIONS["short" if name == "ws" else name]
+        if not low <= result["seconds"] <= high:
+            flags.append("duration")
     if name == "short":
         short[model] = result["seconds"]
     elif name == "long" and result["seconds"] < MIN_LONG_RATIO * short.get(model, 0):
@@ -169,6 +177,19 @@ def probes():
             yield model, name, text, params
 
 
+def _document_probe(parser, args):
+    if args.first_timeout is not None or not args.text_file or not 1 <= args.client_timeout <= 7200:
+        parser.error("document requires --text-file and a client timeout of 1..7200s, without --first-timeout")
+    try:
+        text = args.text_file.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError):
+        parser.error("cannot read UTF-8 diagnostic text")
+    if not text:
+        parser.error("empty diagnostic text")
+    model, _, _, params = next(gate_probes(args.models, False))
+    return [(model, "document", text, params)]
+
+
 def parse_plan(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gate", action="store_true", help="require uncached fixed-corpus synthesis")
@@ -176,10 +197,16 @@ def parse_plan(argv):
     parser.add_argument("--stream", action="store_true", help="also require a complete PCM WebSocket probe")
     parser.add_argument("--release-profile", choices=("cpu", "gpu", "legacy-gpu"),
                         help="check worker and stream after each gate case and stop on failure")
-    parser.add_argument("--diagnose", choices=("short", "long", "ws"),
-                        help="repeat one fixed case on one isolated model, never produce gate evidence")
+    parser.add_argument("--diagnose", choices=("short", "long", "ws", "document"),
+                        help="repeat a fixed case or read one document, never produce gate evidence")
+    parser.add_argument("--text-file", type=Path, help="UTF-8 input for --diagnose document")
+    parser.add_argument("--client-timeout", type=int, help="document HTTP socket timeout in seconds (1..7200)")
     parser.add_argument("--first-timeout", type=int, help="diagnostic first attempt only (1..300 seconds)")
     args = parser.parse_args(argv)
+    if args.diagnose != "document" and (args.text_file is not None or args.client_timeout is not None):
+        parser.error("--text-file and --client-timeout require --diagnose document")
+    if args.client_timeout is None:
+        args.client_timeout = 300
     if args.release_profile and not args.gate:
         parser.error("--release-profile requires --gate")
     if args.first_timeout is not None and (not args.diagnose or not 1 <= args.first_timeout <= 300):
@@ -188,6 +215,8 @@ def parse_plan(argv):
         if args.gate or args.stream or args.models not in FORMATS:
             parser.error("--diagnose requires exactly one --models ID and forbids --gate/--stream")
         args.models = [args.models]
+        if args.diagnose == "document":
+            return args, _document_probe(parser, args)
         case = next(c for c in gate_probes(args.models, True) if c[1] == args.diagnose)
         cases = [case, case]
     elif args.gate:
@@ -237,7 +266,7 @@ def main(argv=None):
                 result = {"error": "previous_release_unconfirmed", "attempted": False}
             else:
                 try:
-                    timeout = args.first_timeout if attempt == 1 and args.first_timeout else 300
+                    timeout = args.first_timeout if attempt == 1 and args.first_timeout else args.client_timeout
                     result = run_case(base, key, model, params, text, path, stream=name == "ws",
                                       observe=observe, diagnostic=bool(args.diagnose), timeout=timeout)
                 except Exception as exc:

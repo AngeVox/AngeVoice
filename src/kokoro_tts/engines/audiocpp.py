@@ -8,11 +8,15 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from threading import RLock
+from threading import RLock, get_ident
+
+from ..workers.watchdog import completed_unit
 
 _Handle = c.c_void_p
 _HandleOutput = c.POINTER(_Handle)
 _FloatPointer = c.POINTER(c.c_float)
+_SegmentCallback = c.CFUNCTYPE(c.c_int, c.c_uint64, c.c_void_p)
+_PROGRESS_API = "angevoice_session_run_v1"
 
 
 class AudioCppError(RuntimeError):
@@ -101,6 +105,10 @@ class AudioCppRuntime:
             c.POINTER(c.c_char_p), c.POINTER(c.c_char_p),
         )
         self._bind("session_run", c.c_int, _Handle, _Handle, _HandleOutput)
+        self.synthesis_progress = "opaque"
+        if hasattr(self._api, f"audiocpp_{_PROGRESS_API}"):
+            self._bind(_PROGRESS_API, c.c_int, _Handle, _Handle, _HandleOutput, _SegmentCallback, _Handle)
+            self.synthesis_progress = "native_segments_v1"
         self._bind("request_create", _Handle)
         self._bind("request_set_text", c.c_int, _Handle, c.c_char_p, c.c_char_p)
         self._bind("request_set_option", c.c_int, _Handle, c.c_char_p, c.c_char_p)
@@ -112,6 +120,35 @@ class AudioCppRuntime:
         for kind in ("registry", "model", "session", "request", "result"):
             self._bind(f"{kind}_free", None, _Handle)
         return version
+
+    def run_offline(self, session, request, result):
+        """A v1 callback is borrowed only for this synchronous call, never stored on the session."""
+        if self.synthesis_progress == "opaque":
+            return self.call("session_run", session, request, result)
+        active, owner, expected, failure = True, get_ident(), 1, None
+
+        @_SegmentCallback
+        def notify(sequence, _context):
+            nonlocal expected, failure
+            if not active or failure is not None:
+                return 1
+            try:
+                if get_ident() != owner or sequence != expected:
+                    raise AudioCppError("Invalid native synthesis progress")
+                completed_unit()
+                expected += 1
+                return 0
+            except BaseException as exc:
+                # Never propagate a Python exception through the C callback.
+                failure = exc
+                return 1
+
+        try:
+            self.call(_PROGRESS_API, session, request, result, notify, None)
+        finally:
+            active = False
+            if failure is not None:
+                raise failure
 
     def call(self, name: str, *arguments) -> None:
         status = getattr(self._api, f"audiocpp_{name}")(*arguments)
@@ -246,6 +283,7 @@ class AudioCppSession:
 
         self._model = model
         self._runtime = model.runtime
+        self.synthesis_progress = self._runtime.synthesis_progress
         self._key = (task, mode, provider, threads, device)
         self._handles = ExitStack()
         self._session = _Handle()
@@ -325,7 +363,7 @@ class AudioCppSession:
 
                 result = _Handle()
                 try:
-                    self._runtime.call("session_run", self._session, request, c.byref(result))
+                    self._runtime.run_offline(self._session, request, c.byref(result))
                 except BaseException:
                     if result:
                         self._runtime._api.audiocpp_result_free(result)

@@ -106,12 +106,10 @@ RUN if [ "$INSTALL_ZIPVOICE" = "true" ]; then \
       python3 -c "import sys; sys.path.insert(0, '/opt/ZipVoice'); from zipvoice.bin.infer_zipvoice_onnx import OnnxModel, generate_sentence; from zipvoice.tokenizer.tokenizer import EmiliaTokenizer; from zipvoice.utils.feature import VocosFbank; print('ZipVoice ONNX CPU import smoke check: OK')"; \
     fi
 
-# 构建阶段验证已安装依赖元数据一致性，尽早发现运行时依赖冲突。
-RUN python3 -m pip check
-
 # 预装 spaCy 英文模型（misaki/kokoro 依赖，避免每次启动重新下载）
-RUN python3 -m pip install --no-cache-dir \
-    en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+COPY requirements/english-model.lock /app/requirements/english-model.lock
+RUN python3 -m pip install --no-cache-dir --no-deps --require-hashes -r /app/requirements/english-model.lock
+RUN python3 -m pip check
 
 # 更新基础镜像遗留的系统组件；保守升级不新增包、不切换发行版。
 RUN apt-get update && apt-get upgrade -y --no-install-recommends && \

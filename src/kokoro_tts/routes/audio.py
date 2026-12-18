@@ -17,6 +17,7 @@ from ..http_input import limited_form
 from ..prompt_audio import delete_prompt_audio_path, save_prompt_audio_upload
 from ..validation import is_no_synthesizable_text_error, model_load_failure_detail, no_synthesizable_text_detail
 from ..service_state import ServiceState
+from ..validation import timeout_detail
 
 logger = logging.getLogger(__name__)
 
@@ -160,8 +161,9 @@ def _audio_json_response(
 async def _run_tts_call(callable_, request_id: str):
     try:
         return await callable_()
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="合成超时")
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=timeout_detail(exc, request_id),
+                            headers={"X-Request-ID": request_id}) from exc
     except HTTPException:
         raise
     except ZeroDivisionError as exc:
@@ -319,6 +321,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
                 lambda: state.synthesis.response_threaded(internal_request), request_id
             )
         finally:
+            if prompt_audio_path and state.synthesis.draining.defer_upload(prompt_audio_path, delete_prompt_audio_path):
+                prompt_audio_path = None
             if prompt_audio_path:
                 delete_prompt_audio_path(prompt_audio_path)
         if response_encoding == "base64":

@@ -7,9 +7,11 @@ import logging
 import time
 from contextlib import suppress
 
+from ..services.inference_ownership import interrupt
 from .state import WsSessionState
 
 logger = logging.getLogger("kokoro_tts.routes.ws")
+_PRODUCER_GRACE_SECONDS = 5.0
 
 
 class CancelLifecycleMixin:
@@ -39,7 +41,8 @@ class CancelLifecycleMixin:
             logger.debug("WebSocket 终止帧后收到断开，按正常收尾处理", extra={"request_id": self.request_id})
             return
         self._transition(WsSessionState.CANCELLING, reason="client")
-        self.state.request_cancel(self.request_id)
+        if not self.state.is_cancelled(self.request_id):
+            self.state.request_cancel(self.request_id)
         self.cancel_event.set()
         self.cancelled_by_client = True
         await self._notify_cancelled()
@@ -47,6 +50,18 @@ class CancelLifecycleMixin:
     def _schedule_cancelled_notice(self) -> None:
         """从事件循环线程通知取消，无需预先创建协程。"""
         asyncio.create_task(self._notify_cancelled())
+
+    async def _wait_for_producer(self) -> None:
+        # Keep the slot in the normal queue during a worker's bounded soft
+        # cancellation. A local thread has no IPC deadline and stays isolated.
+        task = self.producer_task
+        await asyncio.wait((task,), timeout=_PRODUCER_GRACE_SECONDS)
+        deadline = self._stream_scope.draining_until if self._stream_scope else None
+        if not task.done() and deadline is not None and not self._stream_timeout:
+            await asyncio.wait((task,), timeout=max(0.0, deadline - time.monotonic()))
+        if not task.done():
+            raise asyncio.TimeoutError()
+        await asyncio.shield(task)
 
     async def _cancel_background_tasks(self) -> None:
         normal_terminal = self.saw_stream_terminal and not self.cancelled_by_client and not self.state.is_cancelled(self.request_id)
@@ -58,16 +73,16 @@ class CancelLifecycleMixin:
                 await self.control_task
         if self.producer_task:
             try:
-                await asyncio.wait_for(asyncio.shield(self.producer_task), timeout=5.0)
+                if self._stream_timeout and self._stream_scope is not None:
+                    await interrupt(self._stream_scope, self.producer_task, self.cfg)
+                await self._wait_for_producer()
             except asyncio.TimeoutError:
                 self.cancel_event.set()
                 logger.warning("WebSocket 音频生产任务仍在收尾，保留占位和参考音频", extra={"request_id": self.request_id})
-                await asyncio.shield(self.producer_task)
             except asyncio.CancelledError:
-                # Cancelling the waiter must not orphan its thread.
+                # Cleanup itself is best-effort. The enclosing session still
+                # transfers unfinished work before releasing its reservation.
                 self.cancel_event.set()
-                with suppress(asyncio.CancelledError):
-                    await asyncio.shield(self.producer_task)
 
     def _finish(self, start: float) -> None:
         elapsed = time.perf_counter() - start

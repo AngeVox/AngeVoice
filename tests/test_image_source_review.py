@@ -32,6 +32,22 @@ def test_matching_distro_source_requires_full_epoch_patch_and_exact_contents(tmp
         stage_files(tmp_path, tmp_path / "bad", valid)
 
 
+def test_missing_or_changed_attribution_fails_before_source_approval():
+    from scripts.stage_image_sources import ROOT, check_notices, notice_files
+
+    notices = {name: sha256(path.read_bytes()).hexdigest() for name, path in notice_files(ROOT).items()}
+    notices["/app/licenses/MOSS-TTS-Nano-LICENSE"] = "0" * 64
+    probe = {"notice_sha256": notices}
+    with pytest.raises(ValueError, match="OpenMOSS"):
+        check_notices(probe)
+    for name in ("/opt/ZipVoice/NOTICE", "/opt/ZipVoice/LICENSE.tacotron",
+                 "/opt/angevoice/native-licenses/ming-omni/adapter/NOTICE"):
+        original = notices.pop(name)
+        with pytest.raises(ValueError, match="Missing or changed notice"):
+            check_notices(probe)
+        notices[name] = original
+
+
 def _layer(files):
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as tar:

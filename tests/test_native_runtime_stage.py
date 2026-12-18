@@ -1,4 +1,5 @@
 """Native bundle contract; fixture headers exercise packaging, not synthesis."""
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -90,6 +91,10 @@ def test_producer_requires_patched_checkout_and_two_distinct_builds(native, tmp_
         native.PINS["cosyvoice3" if argv[2] == str(cosy) else "ming-omni"]
         if "rev-parse" in argv else b""
     ))
+    with pytest.raises(ValueError, match="patched source changes for cosyvoice3"):
+        native.check_sources(cosy, tmp_path, patch)
+    # Model the expected first checkout and keep testing the original Ming patch check.
+    monkeypatch.setitem(native.PINS, "cosyvoice3.diff", hashlib.sha256(b"").hexdigest())
     with pytest.raises(ValueError, match="source changes for ming-omni"):
         native.check_sources(cosy, tmp_path, patch)
     bundle(native, tmp_path)
@@ -124,6 +129,9 @@ def test_native_elf_must_match_one_toolkit(native, tmp_path, monkeypatch, backen
     deps = set(native.CUDA_DEPS[backend])
     monkeypatch.setattr(native.subprocess, "check_output", lambda *a, **kw:
                         symbols + "".join(f"NEEDED [{name}]\n" for name in deps))
+    with pytest.raises(ValueError, match="Missing audio.cpp C API"):
+        native.check_build(lib, "cosyvoice3", backend)
+    symbols += "FUNC GLOBAL DEFAULT 3 audiocpp_angevoice_session_run_v1\n"
     native.check_build(lib, "cosyvoice3", backend)
     deps.add("libcudart.so.12" if backend == "cu118" else "libcudart.so.11.0")
     with pytest.raises(ValueError, match="Unexpected native dependencies"):

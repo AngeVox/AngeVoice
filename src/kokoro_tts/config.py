@@ -35,6 +35,9 @@ from .config_ids import (
     normalize_config_model_id,
 )
 from .model_source_metadata import MODEL_SOURCE_METADATA
+from .reference_limits import (
+    COSYVOICE3_MAX_SECONDS, MING_OMNI_MAX_SECONDS, MOSS_DEFAULT_SECONDS, ZIPVOICE_DEFAULT_SECONDS,
+)
 from .native_seed import COSYVOICE3_SEED, MING_OMNI_SEED
 from .moss_stream_budget_config_metadata import MOSS_STREAM_BUDGET_CONFIG_BY_KEY
 from .rate_limit_config_metadata import RATE_LIMIT_CONFIG_BY_KEY
@@ -131,7 +134,7 @@ class TTSConfig:
     ].default
     queue_status_enabled: bool = True
     metrics_enabled: bool = True
-    request_timeout_seconds: float = 300.0
+    request_timeout_seconds: float = 0.0
     # 流式合成允许更长的无音频帧等待窗口。MOSS 长文本在首帧或分段之间
     # 可能需要数秒到数十秒，不能直接复用普通 HTTP 请求超时。
     websocket_stream_idle_timeout_seconds: float = 120.0
@@ -207,7 +210,7 @@ class TTSConfig:
     moss_prompt_audio_path: Optional[Path] = None
     moss_prompt_upload_max_bytes: int = 20 * 1024 * 1024
     tts_request_max_bytes: int = 2 * 1024 * 1024
-    moss_prompt_audio_max_seconds: float = 8.0
+    moss_prompt_audio_max_seconds: float = MOSS_DEFAULT_SECONDS
     moss_prompt_cache_max_items: int = 8
     moss_max_new_frames: int = 320
     moss_voice_clone_max_text_tokens: int = 56
@@ -280,7 +283,7 @@ class TTSConfig:
     zipvoice_feat_scale: float = 0.1
     zipvoice_remove_long_sil: bool = False
     zipvoice_prompt_upload_max_bytes: int = 20 * 1024 * 1024
-    zipvoice_prompt_audio_max_seconds: float = 15.0
+    zipvoice_prompt_audio_max_seconds: float = ZIPVOICE_DEFAULT_SECONDS
 
     # 限流：默认提供基础入口保护；可信内网可显式配置为 0 关闭。
     rate_limit_qps: float = RATE_LIMIT_CONFIG_BY_KEY["rate_limit_qps"].default
@@ -315,11 +318,12 @@ class TTSConfig:
     restart_after_idle_unload_exit_code: int = 75
 
     browser_allowed_origins: str = ""
-    cosyvoice3_prompt_audio_max_seconds: float = 15.0
-    ming_omni_prompt_audio_max_seconds: float = 8.0
+    cosyvoice3_prompt_audio_max_seconds: float = COSYVOICE3_MAX_SECONDS
+    ming_omni_prompt_audio_max_seconds: float = MING_OMNI_MAX_SECONDS
     cosyvoice3_seed: int = COSYVOICE3_SEED
     ming_omni_seed: int = MING_OMNI_SEED
     cpu_limit_percent: int = 0
+    synthesis_idle_timeout_seconds: float = 600.0
 
     def __post_init__(self) -> None:
         # Only the credential store sets this runtime bit; it is not configuration.

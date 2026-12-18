@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import suppress
+from contextlib import ExitStack
 from threading import Event
 from typing import Any, TYPE_CHECKING
 
@@ -18,6 +18,10 @@ from ..contracts import SynthesisRequest, SynthesisResult
 from ..engines.capabilities import capabilities_for
 from ..validation import validate_model_speed
 from ..workers.ownership import CommandScope, OfflineCommandCancelled, command_scope, current_scope
+from ..workers.watchdog import (
+    AdmissionTimeout, ProgressWindow, completed_unit, idle_seconds, load_seconds, reporting, request_deadline,
+)
+from .inference_ownership import DrainingOwners, admit, interrupt, observe
 from .request_preparation import PreparedSynthesisRequest, RequestPreparation, adapter_kwargs, materialize_reference
 
 if TYPE_CHECKING:
@@ -30,6 +34,7 @@ class SynthesisService:
     def __init__(self, state: "ServiceState"):
         self.state = state
         self.cfg = state.cfg
+        self.draining = DrainingOwners(state.model_manager, getattr(state, "tts_capacity", 1))
 
     def build_request(
         self,
@@ -102,6 +107,8 @@ class SynthesisService:
 
         with self.state.model_manager.borrow(runtime_model_id) as engine, materialize_reference(request) as request:
             check()
+            # Loading is complete; rendering now has its own idle clock.
+            completed_unit()
             if request.condition.is_reference_conditioned and not capabilities_for(request.model_id, self.cfg).voice_clone_supported:
                 raise HTTPException(status_code=400, detail="当前模型不支持参考音频克隆")
             if request.response_format == "pcm":
@@ -134,33 +141,58 @@ class SynthesisService:
         parent_id = getattr(request, "parent_request_id", "")
         return self.state.is_cancelled(request.request_id) or bool(parent_id and self.state.is_cancelled(parent_id))
 
-    async def _run_owned(self, request: SynthesisRequest, deadline: float) -> tuple[tuple[bytes, str], str | None]:
+    async def _run_owned(self, request, deadline, resources):
         stopping = Event()
+        window = ProgressWindow(idle_seconds(self.cfg), deadline, initial=load_seconds(self.cfg))
         scope = CommandScope(deadline, lambda: stopping.is_set() or self._is_cancelled(request),
-                             getattr(request, "worker_receipt", {}))
+                             getattr(request, "worker_receipt", {}), progress=window)
         if request.condition.is_reference_conditioned:
             scope.reference_model = request.model_id
         scope.receipt.clear()
-        with command_scope(scope):
+        with command_scope(scope), reporting(scope.checkpoint):
             task = asyncio.create_task(run_in_threadpool(self.response_bytes, request))
         try:
-            result = await asyncio.shield(task)
+            result = await observe(task, scope)
             scope.check()
             return result, scope.pending_cache_key
-        except (asyncio.CancelledError, TimeoutError):
-            # A cancelled asyncio wrapper does not stop a native thread. Retain the
-            # upload, admission slot and reservation until this exact owner exits.
+        except (asyncio.CancelledError, OfflineCommandCancelled, TimeoutError) as exc:
             stopping.set()
-            with suppress(Exception):
-                await asyncio.shield(task)
+            total_expired = deadline is not None and time.monotonic() >= deadline
+            try:
+                if isinstance(exc, TimeoutError) and not task.done():
+                    await interrupt(scope, task, self.cfg)
+            finally:
+                self.draining.retain(task, request, resources)
+            if total_expired and isinstance(exc, TimeoutError) and not isinstance(exc, AdmissionTimeout):
+                raise TimeoutError("合成请求已过期") from exc
             raise
 
     async def response_threaded(self, request: SynthesisRequest) -> tuple[bytes, str]:
-        with self.state.reserve_request_id(request.request_id):
-            return await self._response_threaded(request)
+        with ExitStack() as resources:
+            resources.enter_context(self.state.reserve_request_id(request.request_id))
+            return await self._response_threaded(request, resources)
 
-    async def _response_threaded(self, request: SynthesisRequest) -> tuple[bytes, str]:
-        deadline = time.monotonic() + self.cfg.request_timeout_seconds
+    def _check_available(self, request):
+        if self.draining.blocks(getattr(request, "runtime_model_id", "") or request.model_id):
+            raise HTTPException(
+                status_code=503, headers={"X-Request-ID": request.request_id},
+                detail={"code": "worker_draining", "message": "上次合成仍在收尾，请稍后重试",
+                        "request_id": request.request_id},
+            )
+
+    async def _acquire_and_render(self, request, deadline, resources):
+        self._check_available(request)
+        slot = await admit(self.state.tts_semaphore, deadline, resources, lambda: self._is_cancelled(request))
+        self._check_available(request)
+        if self._is_cancelled(request):
+            raise OfflineCommandCancelled()
+        self.state.mark_request(request.request_id, "running")
+        result = await self._run_owned(request, deadline, resources)
+        slot.close()
+        return result
+
+    async def _response_threaded(self, request: SynthesisRequest, resources) -> tuple[bytes, str]:
+        deadline = request_deadline(self.cfg)
         published = False
         start = time.perf_counter()
         self.state.inc_stat("requests_total")
@@ -177,12 +209,7 @@ class SynthesisService:
         )
         try:
             try:
-                async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                    async with self.state.tts_semaphore:
-                        if self._is_cancelled(request):
-                            raise OfflineCommandCancelled()
-                        self.state.mark_request(request.request_id, "running")
-                        result, cache_key = await self._run_owned(request, deadline)
+                result, cache_key = await self._acquire_and_render(request, deadline, resources)
             except OfflineCommandCancelled as exc:
                 raise HTTPException(status_code=499, detail="请求已取消") from exc
             self.state.commit_synthesis(request.request_id, parent_id=getattr(request, "parent_request_id", ""),
@@ -227,5 +254,5 @@ class SynthesisService:
             self.state.inc_stat("requests_error")
             status = "timeout" if isinstance(exc, asyncio.TimeoutError) else "error"
             # The worker holds the command lock and owns recovery for its own deadline.
-            self.state.finish_request(request.request_id, status, error=str(exc))
+            self.state.finish_request(request.request_id, status, error=type(exc).__name__)
             raise

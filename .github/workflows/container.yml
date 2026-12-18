@@ -201,6 +201,8 @@ jobs:
           run-id: ${{ inputs.candidate_run }}
       - name: Reproduce and verify the exact archive before writing any tags
         env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
           NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
           APPROVED_IMAGE_LOCK: ${{ vars.ANGEVOICE_PREBUILT_LOCK_JSON }}
           APPROVED_IMAGE_SHA: ${{ vars.ANGEVOICE_PREBUILT_LOCK_SHA256 }}

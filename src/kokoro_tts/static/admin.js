@@ -1,4 +1,5 @@
 import { renderTranslationTemplate, translate as t } from './common/i18n.js';
+import { requestStatuses } from './common/request-status.js';
 import { numericError, recordDraft, savedConfigBaseline } from './admin/config-draft.js';
 import { renderCpuLimit } from './admin/resource-limits.js';
 import { createResourceRefresh } from './admin/resource-refresh.js';
@@ -172,18 +173,7 @@ function currentAdminPresentationCopy() {
     peak: t('presentation.peak'),
     characters: t('presentation.characters'),
     emptyRequests: t('presentation.empty_requests'),
-    requestStatuses: {
-      queued: t('presentation.request_queued'),
-      running: t('presentation.request_running'),
-      streaming: t('presentation.request_streaming'),
-      loading: t('presentation.request_loading'),
-      processing: t('presentation.request_processing'),
-      cancelling: t('presentation.request_cancelling'),
-      cancelled: t('presentation.request_cancelled'),
-      done: t('presentation.request_done'),
-      error: t('presentation.request_error'),
-      timeout: t('presentation.request_timeout'),
-    },
+    requestStatuses: requestStatuses(t),
   };
 }
 
@@ -253,14 +243,6 @@ function renderAdminSubnav() {
     if (!key.startsWith(`${activeAdminTab}.`)) return;
     el.classList.toggle('hidden-panel', key !== activeSubtab[activeAdminTab]);
   });
-}
-
-function shortNumber(value) {
-  const n = Number(value || 0);
-  if (!Number.isFinite(n)) return '-';
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(Math.round(n * 100) / 100);
 }
 
 function renderHealth(models) {
@@ -451,6 +433,7 @@ function currentRemainingAdminMetadataCopy() {
       },
       request_timeout_seconds: {
         label: t('config.field.request_timeout_seconds.label'),
+        help: t('config.field.request_timeout_seconds.help'),
       },
       model_idle_timeout_seconds: {
         label: t('config.field.model_idle_timeout_seconds.label'),

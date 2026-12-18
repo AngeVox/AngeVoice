@@ -2,6 +2,7 @@ import { bindAccessDialog } from './studio/access-dialog.js';
 import { readPreference, savePreference } from './common/preferences.js';
 import { createSharedVoices } from './studio/shared-voices.js';
 import { translate as t } from './common/i18n.js';
+import { requestStatuses } from './common/request-status.js';
 import { selectCatalogModel } from './studio/model-catalog.js';
 import { modelLabel, runtimeProviderLabel } from './studio/model-presentation.js';
 import {
@@ -350,6 +351,12 @@ const USER_ERROR_MESSAGES = {
   INVALID_PINYIN_TAG: descriptor('studio.error.invalid_pinyin_tag'),
   zipvoice_assets_offline: descriptor('error.zipvoice_assets_offline'),
   engine_load_failed: descriptor('studio.error.model_load_failed'),
+  queue_timeout: descriptor('studio.error.queue_timeout'),
+  worker_timeout: descriptor('studio.error.worker_timeout'),
+  synthesis_timeout: descriptor('studio.error.synthesis_timeout'),
+  handshake_timeout: descriptor('studio.error.handshake_timeout'),
+  worker_draining: descriptor('studio.error.worker_draining'),
+  worker_process_failed: descriptor('studio.error.worker_process_failed'),
   FFMPEG_DISABLED: descriptor('studio.error.ffmpeg_disabled'),
   FFMPEG_UNAVAILABLE: descriptor('studio.error.ffmpeg_unavailable'),
   FFMPEG_CONVERSION_FAILED: descriptor('studio.error.ffmpeg_conversion_failed')
@@ -1338,9 +1345,14 @@ function animateNumber(el, value) {
   el.textContent = String(next);
 }
 
-function renderRequests(items = []) {
-  els.requestLog.innerHTML = '';
-  items.slice(-5).reverse().forEach(item => {
+let recentRequests = [];
+
+function renderRequests(items) {
+  // The server returns most recently updated first.
+  recentRequests = items.slice(0, 5);
+  const statuses = requestStatuses(t);
+  els.requestLog.replaceChildren();
+  recentRequests.forEach(item => {
     const row = document.createElement('div');
     row.className = 'request-log-item';
     const detail = document.createElement('span');
@@ -1350,7 +1362,7 @@ function renderRequests(items = []) {
     meta.textContent = `${item.voice || ''} ${item.format || ''}`.trim();
     detail.append(id, document.createElement('br'), meta);
     const status = document.createElement('span');
-    status.textContent = item.status || '-';
+    status.textContent = Object.hasOwn(statuses, item.status) ? statuses[item.status] : (item.status || '-');
     row.append(detail, status);
     els.requestLog.appendChild(row);
   });
@@ -1439,7 +1451,10 @@ async function refreshServiceState() {
     const requestsResp = await apiFetch('/requests');
     if (requestsResp.ok) {
       const data = await requestsResp.json();
-      if (isCurrent()) renderRequests(data.requests || []);
+      if (isCurrent() && Array.isArray(data.requests)) {
+        renderRequests(data.requests);
+        httpSynthesisController?.observeQueue(data.requests);
+      }
     }
   } catch (_) {
     // 队列状态接口可能未启用。
@@ -1470,7 +1485,7 @@ function referenceSnapshot(model, ming) {
   };
 }
 
-function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
+function synthesisInputs(text, voice, speed) {
   const model = currentModel();
   const ming = mingSelection();
   return Object.freeze({
@@ -1482,8 +1497,11 @@ function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
     engineParams: Object.freeze({ ...(ming?.params || engineParameters.collect()) }),
     ...referenceSnapshot(model, ming),
     waking: modelNeedsWake(model),
-    autoplay,
   });
+}
+
+function httpSynthesisSnapshot(text, voice, speed, autoplay = true) {
+  return Object.freeze({ ...synthesisInputs(text, voice, speed), autoplay });
 }
 
 function synthesizeHttp(text, voice, speed, autoplay = true) {
@@ -1537,20 +1555,10 @@ function readPromptAudioFile(file) {
 }
 
 function streamSynthesisSnapshot(text, voice, speed) {
-  const model = currentModel();
-  const ming = mingSelection();
-  // Snapshot captures temporary-clone inputs before asynchronous preparation.
   return Object.freeze({
-    text,
-    model: state.selectedModel,
-    voice: sharedVoices.value || (ming ? '' : voice),
-    speed: Number(speed),
-    textNormalization: currentTextNormalization(),
+    ...synthesisInputs(text, voice, Number(speed)),
     token: state.token,
-    engineParams: Object.freeze({ ...(ming?.params || engineParameters.collect()) }),
-    ...referenceSnapshot(model, ming),
-    waking: modelNeedsWake(model),
-    prebufferSeconds: model?.recommended_prebuffer_seconds,
+    prebufferSeconds: currentModel()?.recommended_prebuffer_seconds,
   });
 }
 
@@ -1626,12 +1634,14 @@ async function readErrorText(response) {
 }
 
 async function stopCurrent() {
+  const interrupted = httpSynthesisController?.active || streamSynthesisController.active;
   audioOutputController.stopPlayback();
   const httpStop = httpSynthesisController?.stop();
   if (httpStop?.completion) void httpStop.completion;
   const streamStop = streamSynthesisController.stop();
   if (streamStop.completion) void streamStop.completion;
-  setTranslatedProgress('studio.synthesis.stopped', null, false, { kind: 'warning' });
+  if (interrupted) setTranslatedProgress('studio.synthesis.stop_requested', null, false, { kind: 'warning' });
+  else setTranslatedProgress('studio.synthesis.stopped', null, false, { kind: 'warning' });
   updateButtons();
 }
 
@@ -1825,6 +1835,7 @@ function bindEvents() {
   bindAccessDialog(els, { save: saveAccessToken, remove: removeAccessToken });
   document.addEventListener('angevoice:locale-changed', () => {
     localizeTransientCopy();
+    renderRequests(recentRequests);
     if (!state.composeTextEdited) {
       els.text.value = t('studio.compose.default_text');
       updateCounter();

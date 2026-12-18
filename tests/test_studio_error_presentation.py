@@ -528,6 +528,12 @@ def test_known_error_map_uses_exact_descriptor_keys_and_raw_pattern_is_compatibl
         "FFMPEG_DISABLED": "studio.error.ffmpeg_disabled",
         "FFMPEG_UNAVAILABLE": "studio.error.ffmpeg_unavailable",
         "FFMPEG_CONVERSION_FAILED": "studio.error.ffmpeg_conversion_failed",
+        "queue_timeout": "studio.error.queue_timeout",
+        "worker_timeout": "studio.error.worker_timeout",
+        "synthesis_timeout": "studio.error.synthesis_timeout",
+        "handshake_timeout": "studio.error.handshake_timeout",
+        "worker_draining": "studio.error.worker_draining",
+        "worker_process_failed": "studio.error.worker_process_failed",
     }
     for code, key in expected_keys.items():
         assert f"{code}: descriptor('{key}')" in app

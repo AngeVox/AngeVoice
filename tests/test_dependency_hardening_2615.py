@@ -133,6 +133,11 @@ def test_piper_phonemize_constraints_are_synchronized_for_zipvoice_installs():
     first = _piper_lines(PIPER_CONSTRAINT_FILES[0])
 
     assert first
+    metadata = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dependencies = metadata["project"]["optional-dependencies"]["zipvoice"]
+    declared = {Requirement(item).url for item in dependencies if item.startswith("piper_phonemize")}
+    assert declared == {Requirement(line).url for line in first}
+    assert all(re.search(r"\.whl#sha256=[a-f0-9]{64}$", url) for url in declared)
     assert all(PIPER_WHEEL_BASE in line for line in first)
     assert all(f"piper_phonemize-{PIPER_VERSION}-" in line for line in first)
     assert not any("==1.1.0" in line or ">=1.1.0" in line for line in first)

@@ -131,6 +131,19 @@ def test_mirror_detection_under_pipefail(tmp_path, daemon, expected):
     assert result.stdout.strip() == expected
 
 
+def test_admin_env_preserves_literal_credentials_and_unrelated_settings(tmp_path):
+    path = tmp_path / "custom.env"
+    path.write_text("KEEP=ok\nexport ANGEVOICE_ADMIN_USERNAME=old\nANGEVOICE_ADMIN_PASSWORD=old\n")
+    command = 'source "$1"; IFS= read -r value; write_admin_env "$2" qa "$value"'
+    subprocess.run(["bash", "-c", command, "_", ROOT / "scripts/install/lib/common.sh", path],
+                   input='a|b&c $HOME "test" \\n # space \n', text=True, check=True)
+    assert path.read_text().splitlines() == [
+        "KEEP=ok", "", "KOKORO_ADMIN_ENABLED=true", 'ANGEVOICE_ADMIN_USERNAME="qa"',
+        r'ANGEVOICE_ADMIN_PASSWORD="a|b&c $$HOME \"test\" \\n # space "',
+    ]
+    assert path.stat().st_mode & 0o077 == 0
+
+
 # Run the real CLI, including relative --dir, discovery, rollback trap and profile selection.
 # Only Docker/network/shortcut destinations are fixtures; mutations are recorded by ID.
 FAKE_DOCKER = r"""#!/usr/bin/env bash
@@ -146,6 +159,7 @@ case "$*" in
       echo 'legacy-id angevoice-legacy-gpu'
     elif [[ "$SCENARIO" == same* ]]; then
       if [[ ! -e "$OPERATIONS.up" ]]; then echo 'old-id angevoice-legacy-gpu'; fi
+      if [[ "$SCENARIO" == same-inactive ]]; then echo 'cpu-id angevoice-cpu'; fi
     else
       echo 'cpu-id angevoice-cpu'
     fi
@@ -156,7 +170,9 @@ case "$*" in
   'inspect '*foreign-id) echo 'true|angevoice-gpu|always|/other-install' ;;
   'inspect '*legacy-id) echo 'true|angevoice-legacy-gpu|always|/other-install' ;;
   'inspect '*cpu-id) echo "true|angevoice-cpu|always|$INSTALLATION/docker/cpu" ;;
-  'inspect '*old-id|'inspect '*new-id) echo "true|angevoice-legacy-gpu|always|$INSTALLATION/docker/legacy-gpu" ;;
+  'inspect '*old-id) [[ "$SCENARIO" == same-inactive ]] && running=false || running=true
+    echo "$running|angevoice-legacy-gpu|always|$INSTALLATION/docker/legacy-gpu" ;;
+  'inspect '*new-id) echo "true|angevoice-legacy-gpu|always|$INSTALLATION/docker/legacy-gpu" ;;
   'compose config --images')
     if [[ "$SCENARIO" == cache ]]; then echo "$repo:v2.7.3@$image"; else echo "$repo:v2.7.3"; fi ;;
   'compose config --format json')
@@ -178,6 +194,7 @@ case "$*" in
     echo changed > "$INSTALLATION/config/runtime-config.json"
     [[ "$SCENARIO" == success || "$SCENARIO" == cache ]] ;;
   'compose --project-directory '*)
+    if [[ "$SCENARIO" == same-inactive ]]; then record restore-inactive-failed; exit 1; fi
     grep -F "$(printf 'sha256:%064d' 1)" "$5" >/dev/null || exit 82
     grep -F '"VALUE": "old$$dollar"' "$5" >/dev/null || exit 83
     ! grep -F '/app/src/' "$5" >/dev/null || exit 84
@@ -196,6 +213,10 @@ esac
     ("stop-failed", ["pull", "verify", "stop cpu-id", "start cpu-id"]),
     ("cleanup-failed", ["pull", "verify", "stop cpu-id", "up", "update --restart=no new-id", "stop new-id"]),
     ("image-failed", ["pull"]), ("missing-libs", ["pull", "verify"]),
+    ("same-inactive", ["pull", "verify", "stop cpu-id", "up", "update --restart=no new-id", "stop new-id",
+                       "start cpu-id", "restore-inactive-failed"]),
+    ("same-auto", ["pull", "verify", "stop old-id", "up", "update --restart=no new-id", "stop new-id",
+                   "restore old image, environment and UI"]),
     ("same-unhealthy", ["pull", "verify", "stop old-id", "up", "update --restart=no new-id", "stop new-id",
                         "restore old image, environment and UI"]),
     ("offline-restart", ["restart cpu-id"]), ("foreign-target", []), ("locked", []),
@@ -222,6 +243,9 @@ def test_install_cli_only_manages_owned_containers(tmp_path, scenario, actions):
     if scenario.startswith("foreign-") and scenario != "foreign-target":
         action = "--" + scenario.split("-")[1]
     cmd = ["bash", script, "--dir", root.name, "--yes", "--profile", "legacy-gpu", action]
+    if scenario == "same-auto":
+        cmd.remove("--profile")
+        cmd.remove("legacy-gpu")
     if scenario == "locked":
         cmd = ["flock", "-n", root, *cmd]
     result = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20)
@@ -231,7 +255,7 @@ def test_install_cli_only_manages_owned_containers(tmp_path, scenario, actions):
     assert (log.read_text().splitlines() if log.exists() else []) == actions
     if scenario not in ("success", "cache", "cleanup-failed"):
         assert runtime.read_text() == "before\n"
-    if scenario == "cleanup-failed":
+    if scenario in ("cleanup-failed", "same-inactive"):
         assert "自动恢复未完成" in result.stdout and list(tmp_path.glob("tmp.*/keep"))
 
 @pytest.mark.parametrize("live,expected", [

@@ -5,6 +5,8 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 import tomllib
 
@@ -27,6 +29,32 @@ def approved_lock():
     return lock
 
 
+def verify_candidate(lock, run, published_tags):
+    require(run["path"] == ".github/workflows/container.yml" and run["event"] in ("push", "workflow_dispatch")
+            and run["head_sha"] == lock["revision"] and run["status"] == "completed"
+            and run["conclusion"] == "success", "Expected a successful candidate run for this workflow and revision")
+    stable = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)")
+    current = stable.fullmatch(lock["tag"])
+    require(current, "Only stable versions may update latest")
+    version = tuple(map(int, current.groups()))
+    for tag in published_tags:
+        match = stable.fullmatch(tag)
+        require(not match or tuple(map(int, match.groups())) <= version,
+                f"Refusing to replace a newer release ({tag}) with {lock['tag']}")
+
+
+def check_run(lock):
+    run_id = os.environ["CANDIDATE_RUN"]
+    require(re.fullmatch("[0-9]+", run_id), "Invalid candidate run ID")
+    repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
+    run = subprocess.check_output(["gh", "api", f"{repo}/actions/runs/{run_id}"], timeout=60)
+    tags = subprocess.check_output([
+        "gh", "api", f"{repo}/releases?per_page=100", "--paginate", "--jq",
+        ".[] | select(.draft == false and .prerelease == false) | .tag_name",
+    ], text=True, timeout=120)
+    verify_candidate(lock, json.loads(run), tags.splitlines())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -44,6 +72,7 @@ def main():
         args.stage.write_bytes(canonical(lock))
     else:
         require(args.check.read_bytes() == canonical(lock), "Candidate artifact differs from approved lock")
+        check_run(lock)
 
 
 if __name__ == "__main__":

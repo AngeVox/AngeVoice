@@ -25,7 +25,6 @@ from .moss import (
     clean_text as moss_clean_text,
     create_runtime as create_moss_runtime,
     ensure_import_path,
-    prepare_prompt_audio,
     get_cuda_vram_snapshot,
     is_memory_allocation_error,
     resolve_prompt_audio_codes_cached,
@@ -41,10 +40,10 @@ from .moss_runtime.audio import (
     silence_array,
     trim_silence_edges,
 )
-from .moss_runtime.prompt import prompt_audio_cache_key
 # MOSS 现在统一使用通用 EngineProcessClient，与 Kokoro/ZipVoice 一致。
 from .workers import EngineProcessClient, EngineWorkerSpec
 from .workers.process_worker import EngineProcessTimeoutError, OfflineCommandCancelled
+from .workers.watchdog import completed_unit, load_seconds, local_wait_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +140,10 @@ class MossNanoEngine(MossStreamingMixin):
     @property
     def is_loaded(self) -> bool:
         return self._loaded and bool(getattr(self._process_client, "is_loaded", True))
+
+    @property
+    def owns_process(self) -> bool:
+        return bool(getattr(self._process_client, "alive", False))
 
     @property
     def is_healthy(self) -> bool:
@@ -271,6 +274,8 @@ class MossNanoEngine(MossStreamingMixin):
         使用统一的 EngineProcessClient（与 Kokoro/ZipVoice 相同的基础设施）。
         具体 runtime factory 由 MOSS owner 通过 EngineWorkerSpec 提供。
         """
+        if self._process_client is not None:
+            self._process_client.close(kill=True)
         self._process_client = EngineProcessClient(
             config=self.config,
             spec=EngineWorkerSpec(
@@ -281,14 +286,17 @@ class MossNanoEngine(MossStreamingMixin):
             logger=logger,
         )
         try:
-            metadata = self._process_client.load(timeout=float(self.config.request_timeout_seconds))
+            metadata = self._process_client.load(timeout=load_seconds(self.config))
         except Exception as exc:
             self._load_error = str(exc)
-            failed_client = self._process_client
-            self._process_client = None
             try:
-                failed_client.close(kill=True)
+                self._process_client.close(kill=True)
+                self._process_client = None
             except Exception as cleanup_exc:
+                if self.owns_process:
+                    self._unhealthy = True
+                else:
+                    self._process_client = None
                 logger.warning("MOSS isolated load cleanup failed (%s)", type(cleanup_exc).__name__)
             raise
         self._runtime = None
@@ -433,10 +441,13 @@ class MossNanoEngine(MossStreamingMixin):
                     ))
                 )
 
+        timeout = local_wait_seconds(self.config)
         future = self._executor.submit(copy_context().run, _run)
         try:
             return future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
+            if timeout is None:
+                raise
             future.cancel()
             self._consecutive_timeouts += 1
             self._unhealthy = True
@@ -538,6 +549,8 @@ class MossNanoEngine(MossStreamingMixin):
                     time.monotonic() - t0,
                     processed.shape[0],
                 )
+                if processed.size:
+                    completed_unit()
                 yield processed
             if emitted < total_segments:
                 silence = self._silence_array(self._segment_pause_seconds())
@@ -665,25 +678,6 @@ class MossNanoEngine(MossStreamingMixin):
             default_voice=self.default_voice,
             prompt_audio_path=prompt_audio_path,
             max_items=int(self.config.moss_prompt_cache_max_items),
-            max_seconds=float(self.config.moss_prompt_audio_max_seconds),
-            sample_rate=self.sample_rate,
-            channels=self.channels,
-            logger=logger,
-        )
-
-    def _prompt_audio_cache_key(self, *, voice: str = "", prompt_audio_path: str | None = None) -> str:
-        return prompt_audio_cache_key(
-            voice=voice,
-            default_voice=self.default_voice,
-            prompt_audio_path=prompt_audio_path,
-            max_seconds=float(self.config.moss_prompt_audio_max_seconds),
-            sample_rate=self.sample_rate,
-            channels=self.channels,
-        )
-
-    def _prepare_prompt_audio(self, prompt_audio_path: str | None) -> tuple[str | None, str | None]:
-        return prepare_prompt_audio(
-            prompt_audio_path,
             max_seconds=float(self.config.moss_prompt_audio_max_seconds),
             sample_rate=self.sample_rate,
             channels=self.channels,

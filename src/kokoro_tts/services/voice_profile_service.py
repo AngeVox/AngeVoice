@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from ..contracts import VoiceCondition, VoiceConditionKind
 from ..engines.capabilities import capabilities_for
-from ..engines.cosyvoice3_assets import REFERENCE_MAX_SECONDS
+from ..reference_limits import reference_limit
 from ..engines.registry import EngineRegistry
 from ..prompt_audio import validate_clone_reference, validate_reference_audio_duration
 from ..reference_profiles import ReferenceAudioChanged, ReferenceVoiceProfileStore
@@ -122,10 +122,7 @@ class VoiceProfileService:
     def reference_max_seconds(self, engine_id: str) -> float:
         if engine_id == SHARED_LIBRARY:
             return SHARED_RECORDING_MAX_SECONDS
-        key = engine_id.strip().lower().replace("-", "_")
-        name = f"{key}_prompt_audio_max_seconds"
-        default = REFERENCE_MAX_SECONDS if engine_id == "cosyvoice3" else 8.0
-        return float(getattr(self.cfg, name, default))
+        return reference_limit(self.cfg, engine_id)
 
     def validate_reference(self, engine_id: str, source: str | Path | BinaryIO) -> float:
         """Apply the model's recording requirements before synthesis or storage."""

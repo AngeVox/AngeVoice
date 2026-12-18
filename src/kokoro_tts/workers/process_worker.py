@@ -25,8 +25,11 @@ from ..contracts.errors import (
     WorkerFailureEnvelope,
 )
 from .spec import EngineWorkerSpec, create_worker_engine
+from .watchdog import FIRST_AUDIO_SECONDS, CommandProgress, child_reporter, idle_seconds, reporting
 from ..resources.cpu_budget import configure_child_pools
-from .ownership import OfflineCommandCancelled, RenderReply, ReportingQueue, admitted, current_scope
+from .ownership import (
+    CommandScope, OfflineCommandCancelled, RenderReply, ReportingQueue, admitted, command_scope, current_scope,
+)
 
 
 @dataclass(frozen=True)
@@ -330,10 +333,12 @@ class EngineProcessClient:
         self, command: str, payload: dict | None = None, *, timeout: float,
         cancel_check: Callable[[], bool] | None = None,
     ) -> object:
-        deadline = time.monotonic() + timeout
+        render = command in {"synthesize", "synthesize_array"}
         scope = current_scope()
+        deadline = time.monotonic() + timeout if timeout or not render else None
         if scope is not None:
-            deadline = min(deadline, scope.deadline)
+            if scope.deadline is not None:
+                deadline = min(deadline, scope.deadline) if deadline is not None else scope.deadline
             # An accepted load may finish and stay hot when only its initiating
             # request was cancelled. Never dispatch synthesis after that cancellation.
             if command != "load":
@@ -341,18 +346,45 @@ class EngineProcessClient:
         with admitted(self._request_lock):
             if cancel_check is not None and cancel_check():
                 raise OfflineCommandCancelled()
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise EngineProcessTimeoutError(f"{self.engine_id} worker 请求超时")
-            if scope is not None and command in {"synthesize", "synthesize_array"}:
-                self._stream_generation += 1
-                payload = {**(payload or {}), "_cancel_generation": self._stream_generation}
-            request_id = self._send(command, payload or {})
-            timeout = deadline - time.monotonic()
-            if cancel_check is None:
-                result = self._wait_for(request_id, timeout=timeout)
-            else:
-                result = self._wait_for(request_id, timeout=timeout, cancel_check=cancel_check)
-            return self._accept_response(command, result)
+            return self._dispatch(command, payload or {}, deadline, cancel_check, render)
+
+    def _dispatch(self, command, payload, deadline, cancel_check, render):
+        options = {}
+        if render and current_scope() is not None:
+            self._stream_generation = getattr(self, "_stream_generation", 0) + 1
+            payload = {**payload, "_cancel_generation": self._stream_generation}
+        if render and hasattr(self, "config"):
+            options["progress"] = CommandProgress(idle_seconds(self.config), deadline)
+        if cancel_check is not None:
+            options["cancel_check"] = cancel_check
+        request_id = self._send(command, payload)
+        timeout = deadline - time.monotonic() if deadline is not None else idle_seconds(self.config)
+        with self._owned_process():
+            result = self._wait_for(request_id, timeout=timeout, **options)
+        return self._accept_response(command, result)
+
+    @contextmanager
+    def _owned_process(self):
+        """A queued caller or a late timeout must never retire another command."""
+        scope = current_scope()
+        owner = getattr(self, "_process", None)
+        if scope is None or owner is None:
+            yield
+            return
+
+        def retire():
+            with self._lifecycle_lock:
+                if scope.retire_active is retire and self._process is owner:
+                    self._close_locked(kill=True)
+
+        scope.retire_active = retire
+        try:
+            yield
+        finally:
+            with self._lifecycle_lock:
+                scope.retire_active = None
 
     def _accept_response(self, command: str, result: WorkerResult) -> object:
         if result.kind == "error":
@@ -389,7 +421,8 @@ class EngineProcessClient:
             stream_payload["_cancel_generation"] = stream_generation
             if not terminate_on_cancel:
                 request_id = self._send("synthesize_stream", stream_payload)
-                yield from self._receive_stream(request_id, stream_generation, timeout, cancel_check, False)
+                with self._owned_process():
+                    yield from self._receive_stream(request_id, stream_generation, timeout, cancel_check, False)
                 return
 
             yield from self._exclusive_stream(stream_payload, stream_generation, timeout, cancel_check)
@@ -401,14 +434,15 @@ class EngineProcessClient:
             owner = self._process
         audio_seen = finished = cancelled = False
         try:
-            for event in self._receive_stream(request_id, generation, timeout, cancel_check, True):
-                if event.get("type") == "cancelled":
-                    cancelled = True
-                    break
-                if event.get("type") == "audio":
-                    audio_seen = True
-                yield event
-            finished = True
+            with self._owned_process():
+                for event in self._receive_stream(request_id, generation, timeout, cancel_check, True):
+                    if event.get("type") == "cancelled":
+                        cancelled = True
+                        break
+                    if event.get("type") == "audio":
+                        audio_seen = True
+                    yield event
+                finished = True
         except GeneratorExit:
             # A consumer can stop between frames, before the next cancel poll.
             cancelled = self._stream_cancelled(cancel_check)
@@ -426,10 +460,18 @@ class EngineProcessClient:
         if cancelled:
             yield {"type": "cancelled"}
 
+    @staticmethod
+    def _stream_drain_deadline(budget):
+        deadline = time.monotonic() + budget
+        scope = current_scope()
+        if scope is not None:
+            scope.draining_until = deadline
+        return deadline
+
     def _drain_cancelled_stream(self, request_id, generation, owner, timeout) -> bool:
         """Only IPC completion (not a final audio frame) releases this generation."""
         _, budget = self._stream_timeouts(timeout)
-        deadline = time.monotonic() + budget
+        deadline = self._stream_drain_deadline(budget)
         try:
             with self._lifecycle_lock:
                 if self._process is not owner or self._stream_generation != generation:
@@ -483,15 +525,19 @@ class EngineProcessClient:
 
     def _stream_timeouts(self, timeout):
         configured_idle = float(getattr(self.config, "engine_process_stream_idle_timeout_seconds", 120.0) or 120.0)
-        idle_timeout = max(5.0, float(timeout), configured_idle)
+        idle_timeout = max(5.0, configured_idle)
         drain_timeout = max(0.1, float(getattr(self.config, "engine_process_stream_drain_seconds", 30.0) or 30.0))
         return idle_timeout, drain_timeout
+
+    @staticmethod
+    def _first_frame_deadline(idle_timeout, timeout):
+        return time.monotonic() + max(idle_timeout, float(timeout) or FIRST_AUDIO_SECONDS)
 
     def _receive_stream(self, request_id, stream_generation, timeout, cancel_check, terminate_on_cancel):
         idle_timeout, drain_timeout = self._stream_timeouts(timeout)
         queue_done_grace = min(5.0, max(0.5, drain_timeout))
         queue_done_hard_limit = idle_timeout
-        deadline = time.monotonic() + idle_timeout
+        deadline = self._first_frame_deadline(idle_timeout, timeout)
         drain_deadline: float | None = None
         completed = False
         try:
@@ -502,7 +548,7 @@ class EngineProcessClient:
                         return
                     self._soft_cancel_worker(stream_generation)
                     if drain_deadline is None:
-                        drain_deadline = time.monotonic() + drain_timeout
+                        drain_deadline = self._stream_drain_deadline(drain_timeout)
                 remaining = deadline - time.monotonic()
                 if drain_deadline is not None:
                     # Draining a cancelled request must not unload the model.
@@ -510,14 +556,13 @@ class EngineProcessClient:
                 if remaining <= 0:
                     if drain_deadline is not None:
                         return
-                    if not terminate_on_cancel:
-                        self.close(kill=True)
-                    raise EngineProcessTimeoutError(f"{self.engine_id} worker 流式输出空闲超时：{idle_timeout}s")
+                    self._stream_timeout(terminate_on_cancel)
                 result = self._poll_stream(request_id, remaining)
                 if result is None:
                     continue
-                deadline = time.monotonic() + idle_timeout
                 if result.kind == "event":
+                    if self._audio_progress(result.payload):
+                        deadline = time.monotonic() + idle_timeout
                     if drain_deadline is None:
                         yield result.payload
                     continue
@@ -530,7 +575,27 @@ class EngineProcessClient:
                 return
         finally:
             if not completed and not terminate_on_cancel:
-                self._soft_cancel_worker(stream_generation)
+                self._finish_abandoned_stream(request_id, stream_generation, drain_deadline, timeout)
+
+    def _stream_timeout(self, exclusive):
+        if not exclusive:
+            self.close(kill=True)
+        raise EngineProcessTimeoutError(f"{self.engine_id} worker 流式输出空闲超时")
+
+    def _finish_abandoned_stream(self, request_id, generation, drain_deadline, timeout):
+        self._soft_cancel_worker(generation)
+        owner = getattr(self, "_process", None)
+        if current_scope() is None or owner is None:
+            return
+        if drain_deadline is None and self._drain_cancelled_stream(request_id, generation, owner, timeout):
+            return
+        with self._lifecycle_lock:
+            if self._process is owner and self._stream_generation == generation:
+                self._close_locked(kill=True)
+
+    @staticmethod
+    def _audio_progress(frame):
+        return isinstance(frame, dict) and frame.get("type") == "audio" and bool(frame.get("data"))
 
     def _drain_stream_tail(
         self,
@@ -592,30 +657,54 @@ class EngineProcessClient:
 
     def _wait_for(
         self, request_id: str, *, timeout: float, cancel_check: Callable[[], bool] | None = None,
+        progress: CommandProgress | None = None,
     ) -> WorkerResult:
-        deadline = time.monotonic() + float(timeout)
+        deadline = progress.window.expires if progress else time.monotonic() + float(timeout)
         cancelled = False
         while True:
             # Non-interruptible calls must drain under the original lock. Only a hard
             # deadline retires the process; ordinary cancellation just drops the result.
-            if not cancelled and cancel_check is not None and cancel_check():
-                cancelled = True
-                if current_scope() is not None:
-                    self._soft_cancel_worker(self._stream_generation)
+            if not cancelled:
+                cancelled, deadline = self._offline_cancel(cancel_check, deadline)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self.close(kill=True)
-                raise EngineProcessTimeoutError(f"{self.engine_id} worker 请求超时：{timeout}s")
+                if cancelled:
+                    raise OfflineCommandCancelled()
+                raise EngineProcessTimeoutError(f"{self.engine_id} worker 请求超时")
             self._raise_if_worker_exited()
             try:
                 raw = self._get_result(timeout=min(0.2, remaining))
             except queue.Empty:
                 continue
             result = _worker_result_from_raw(raw, engine_id=self.engine_id)
-            if result.request_id == request_id:
-                if cancelled:
-                    raise OfflineCommandCancelled()
-                return result
+            if result.request_id != request_id:
+                continue
+            if result.kind == "progress" and progress is not None:
+                if not cancelled:
+                    deadline = self._accept_progress(progress, result.payload)
+                continue
+            if cancelled:
+                raise OfflineCommandCancelled()
+            if time.monotonic() >= deadline:
+                raise EngineProcessTimeoutError(f"{self.engine_id} worker 请求超时")
+            return result
+
+    def _offline_cancel(self, cancel_check, deadline):
+        if cancel_check is None or not cancel_check():
+            return False, deadline
+        if current_scope() is not None:
+            self._soft_cancel_worker(self._stream_generation)
+            deadline = min(deadline, time.monotonic() + self._stream_timeouts(0)[1])
+        return True, deadline
+
+    def _accept_progress(self, progress, payload):
+        try:
+            progress.receive(payload)
+        except TimeoutError as exc:
+            self.close(kill=True)
+            raise EngineProcessTimeoutError(f"{self.engine_id} worker 请求超时") from exc
+        return progress.window.expires
 
     def _raise_if_worker_exited(self) -> None:
         if self._process is not None and not self._process.is_alive():
@@ -710,10 +799,11 @@ def _run_child_stream_phase(current, payload, request_id, result_queue, cancel_f
 
     push = getattr(current, "synthesize_stream_push", None)
     try:
-        if callable(push):
-            push(emit=send_event, cancel_check=worker_cancelled, **payload)
-        else:
-            _forward_child_stream(current, payload, request_id, result_queue, worker_cancelled)
+        with command_scope(CommandScope(None, worker_cancelled)):
+            if callable(push):
+                push(emit=send_event, cancel_check=worker_cancelled, **payload)
+            else:
+                _forward_child_stream(current, payload, request_id, result_queue, worker_cancelled)
         result_queue.put((request_id, "done", None))
     finally:
         if worker_cancelled():
@@ -762,6 +852,19 @@ def _admit_child_command(command, payload, cancel_flag) -> None:
         generation = payload.pop("_cancel_generation", None)
         if generation and generation == cancel_flag.value:
             raise OfflineCommandCancelled()
+
+
+def _render_offline(engine, command, payload, request_id, queue, cancel_flag):
+    generation = payload.get("_cancel_generation")
+
+    def cancelled():
+        return bool(generation and generation == cancel_flag.value)
+
+    _admit_child_command(command, payload, cancel_flag)
+    report = child_reporter(queue, request_id, cancelled)
+    with reporting(report):
+        value = getattr(engine, command)(**payload)
+    queue.put((request_id, "result", value))
 
 
 def _worker_main(config, spec: EngineWorkerSpec,
@@ -821,14 +924,13 @@ def _worker_main(config, spec: EngineWorkerSpec,
         try:
             current = ensure_engine(reference=command == "load" and payload.get("reference") is True)
             failure_code = "engine_runtime_failed"
-            _admit_child_command(command, payload, cancel_flag)
             queue_for_command = ReportingQueue(result_queue, current) if payload.pop("_report_runtime", False) else result_queue
+            if command in {"synthesize", "synthesize_array"}:
+                _render_offline(current, command, payload, request_id, queue_for_command, cancel_flag)
+                continue
+            _admit_child_command(command, payload, cancel_flag)
             if command in {"load", "metadata"}:
                 result_queue.put((request_id, "result", current.metadata()))
-            elif command == "synthesize":
-                queue_for_command.put((request_id, "result", current.synthesize(**payload)))
-            elif command == "synthesize_array":
-                queue_for_command.put((request_id, "result", current.synthesize_array(**payload)))
             elif command == "synthesize_stream":
                 _run_child_stream_phase(current, payload, request_id, queue_for_command, cancel_flag)
             elif command == "get_voices":

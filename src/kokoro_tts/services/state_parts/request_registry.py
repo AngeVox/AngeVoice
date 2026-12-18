@@ -130,12 +130,12 @@ class RequestRegistryMixin:
             for key, _updated_at in sorted(candidates, key=lambda pair: pair[1])[:remove_count]:
                 self.active_requests.pop(key, None)
 
-    def commit_synthesis(self, request_id: str, *, parent_id: str, deadline: float) -> None:
+    def commit_synthesis(self, request_id: str, *, parent_id: str, deadline: float | None) -> None:
         """Cancellation and publishing share one decision point. Never hold this lock for disk I/O."""
         with self.request_lock:
             if request_id in self.cancelled_requests or (parent_id and parent_id in self.cancelled_requests):
                 raise HTTPException(status_code=499, detail="请求已取消")
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("合成请求已过期")
             self._mark_request_locked(request_id, "done")
 

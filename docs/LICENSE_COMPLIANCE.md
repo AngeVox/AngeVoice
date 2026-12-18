@@ -23,6 +23,8 @@ AngeVoice 框架按 [Apache License 2.0](../LICENSE) 发布，版权信息见 [N
 
 **ZipVoice 的两种安装方式有区别。** Docker 构建只保留 Vocos 0.1.0 中把 Mel 频谱还原成声音的代码，不安装 EnCodec。原始 MIT 许可证和改动说明保存在 `vocos-0.1.0+angevoice.mel.1.dist-info/licenses/`。通过 Python 安装 `zipvoice` 可选依赖时，上游 Vocos 0.1.0 会另装 [EnCodec 0.1.1](https://pypi.org/project/encodec/0.1.1/)。该版本的 PyPI 源码包标注为 CC BY-NC 4.0（非商业性使用）。商用或再分发前，请单独核对授权。
 
+镜像内可在 `/opt/angevoice/native-licenses/` 查看 audio.cpp 和相关组件的许可文件，在 `/opt/ZipVoice/` 查看 ZipVoice 的许可证和修改说明。英文模型 `en_core_web_sm` 随附 `LICENSE` 和 `LICENSES_SOURCES`，可通过 `python3 -m pip show -f en-core-web-sm` 查看文件位置。
+
 ## 再分发前检查
 
 1. 保留 `LICENSE`、`NOTICE`、[第三方声明](../THIRD_PARTY_NOTICES.md)、[致谢](../ACKNOWLEDGEMENTS.md)和所分发组件的上游授权文件。按许可要求标注修改。

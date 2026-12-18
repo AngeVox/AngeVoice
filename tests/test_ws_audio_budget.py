@@ -14,6 +14,8 @@ from kokoro_tts.ws.session import TtsWebSocketSession
     (0, [(1, "started"), (121, None), (186, "audio"), (187, "done")], ["started", "audio", "done"]),
     (90, [(95, "started"), (200, "progress"), (301, "audio")], ["started", "error"]),
     (0, [(1, "started"), (20, "audio"), (141, None)], ["started", "audio", "error"]),
+    (90, [(95, "started"), (285, "audio"), (375, "audio"), (430, "done")],
+     ["started", "audio", "audio", "done"]),
     (0, [(1, "started"), (3, "cancelled")], ["started", "cancelled"]),
 ])
 def test_only_audio_switches_to_the_inter_chunk_idle_window(monkeypatch, admitted, events, expected):

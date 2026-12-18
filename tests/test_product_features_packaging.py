@@ -372,8 +372,8 @@ def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default
     for profile in ("cpu", "gpu", "legacy-gpu"):
         assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
     assert "${wizard_admin_password:-admin123}" in compose
-    assert compose.count("${TRIM_PKGVAR}/credentials:/app/credentials") == 3
-    assert compose.count("${TRIM_PKGVAR}/prompts:/app/prompts") == 3
+    assert compose.count("${TRIM_PKGVAR:?Missing fnOS data directory}/credentials:/app/credentials") == 3
+    assert compose.count("${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts") == 3
 
 
 def test_fnos_uses_verified_compose_profiles_and_release_workflow_publishes_source_only():

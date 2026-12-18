@@ -19,6 +19,7 @@ from kokoro_tts.engines.parameters import EngineParameter, EngineParameterSchema
 from kokoro_tts.moss.process_worker import MossProcessClient
 from kokoro_tts.workers import EngineProcessClient, EngineWorkerSpec
 from kokoro_tts.workers.ownership import CommandScope, command_scope
+from kokoro_tts.workers.watchdog import AdmissionTimeout
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,12 +83,13 @@ class _ProbeWorker:
 
 
 @pytest.mark.integration
-def test_moss_worker_uses_single_flight_lock_and_fresh_queue_generation():
+def test_moss_worker_uses_single_flight_lock_and_fresh_queue_generation(monkeypatch):
     with pytest.warns(DeprecationWarning):
         client = MossProcessClient(config=TTSConfig(), spec=EngineWorkerSpec("moss", _ProbeWorker, "cpu"))
 
-    def expired_waiter():
-        with command_scope(CommandScope(time.monotonic() + 0.1, lambda: False)):
+    def expired_waiter(limit):
+        deadline = time.monotonic() + limit if limit is not None else None
+        with command_scope(CommandScope(deadline, lambda: False)):
             client.request("synthesize", timeout=5)
 
     try:
@@ -97,8 +99,16 @@ def test_moss_worker_uses_single_flight_lock_and_fresh_queue_generation():
             first = client._command_queue, client._result_queue, client._cancel_flag
             owner = client.stream({}, timeout=5)
             assert next(owner)["type"] == "audio"
-            with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(TimeoutError, match="已过期"):
-                pool.submit(expired_waiter).result(timeout=3)
+            before = client.pid
+            with ThreadPoolExecutor(max_workers=1) as pool, monkeypatch.context() as patch:
+                for limit, queue_budget, reason in ((0.1, 2, "已过期"), (None, 0.1, "队列超时")):
+                    patch.setattr("kokoro_tts.workers.ownership.ADMISSION_SECONDS", queue_budget)
+                    started = time.monotonic()
+                    with pytest.raises(AdmissionTimeout, match=reason) as error:
+                        pool.submit(expired_waiter, limit).result(timeout=3)
+                    assert 0.09 <= time.monotonic() - started < 1.5
+                    assert error.value.code == "queue_timeout"
+                    assert client.alive and client.pid == before
             assert list(owner) == [{"type": "done"}]
             assert client.request("synthesize", timeout=5) == 1
             client.close()

@@ -69,6 +69,7 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.cpu_limit_percent.help
     config.field.max_concurrent_requests.label
     config.field.request_timeout_seconds.label
+    config.field.request_timeout_seconds.help
     config.field.model_idle_timeout_seconds.label
     config.field.model_idle_check_interval.label
     config.field.model_idle_unload_current.label
@@ -264,6 +265,12 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "studio.error.ffmpeg_conversion_failed",
                     "studio.error.ffmpeg_disabled",
                     "studio.error.ffmpeg_unavailable",
+                    "studio.error.queue_timeout",
+                    "studio.error.worker_timeout",
+                    "studio.error.synthesis_timeout",
+                    "studio.error.handshake_timeout",
+                    "studio.error.worker_draining",
+                    "studio.error.worker_process_failed",
                     "studio.error.generation_failed",
                     "studio.error.model_load_failed",
                     "studio.error.invalid_pinyin_tag",
@@ -309,12 +316,14 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "studio.reference_audio.upload_failed",
                     "studio.reference_audio.upload_failed_detail",
                     "studio.reference_audio.upload_ready",
+                    "studio.synthesis.queued",
                     "studio.synthesis.http.completed",
                     "studio.synthesis.http.generating",
                     "studio.synthesis.http.generating_conditioned",
                     "studio.synthesis.http.prompt_text_required",
                     "studio.synthesis.http.reference_required",
                     "studio.synthesis.stopped",
+                    "studio.synthesis.stop_requested",
                     "profile.confirm_delete",
                     "profile.delete_failed",
                     "profile.delete_missing",
@@ -1128,13 +1137,14 @@ def test_admin_catalog_keys_are_all_referenced_by_admin_production_sources() -> 
         if key.startswith(("config.field.", "config.group.", "config.profile."))
     }
     assert metadata_keys == text_config_metadata_keys | REMAINING_ADMIN_METADATA_KEYS
-    assert len(REMAINING_ADMIN_METADATA_KEYS) == 149
+    assert len(REMAINING_ADMIN_METADATA_KEYS) == 150
     assert text_config_metadata_keys <= report.referenced
     assert REMAINING_ADMIN_METADATA_KEYS <= report.referenced
     assert not report.errors, "\n".join(report.errors)
     assert admin_keys <= report.referenced
     assert report.referenced - admin_keys == {
         "top.api", "top.language", "language.zh", "language.en", "error.zipvoice_assets_offline",
+        "presentation.request_loading",
     }
 
 

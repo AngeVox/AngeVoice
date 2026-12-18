@@ -119,6 +119,10 @@ def inspect_target(lock, profile, container, oci_blobs=None):
 
 def probe(lock, profile, container, out, oci_blobs=None):
     before = inspect_target(lock, profile, container, oci_blobs)
+    # Reuse the installer check on the actual mounted bytes, not just the manifest label.
+    verifier = Path(__file__).parent / "install/lib/verify_image.py"
+    subprocess.run(["docker", "exec", "-i", before[0], "python3", "-IB", "-", profile, lock["tag"]],
+                   input=verifier.read_bytes(), check=True, timeout=120)
     script = Path(__file__).with_name("speech_matrix.py")
     subprocess.run([sys.executable, str(script), "--gate", "--models", ",".join(MODELS), "--stream",
                     "--release-profile", profile],

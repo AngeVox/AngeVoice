@@ -100,7 +100,9 @@ def test_ttsconfig_default_consumes_metadata_without_changing_shape() -> None:
     assert MODEL_SOURCE_METADATA.default == _ttsconfig_default("model_source")
     fields = list(dataclasses.fields(TTSConfig))
     model_source = next(field for field in fields if field.name == "model_source")
-    assert len(fields) == 185
+    assert (len(fields), sum(field.init for field in fields)) == (186, 184)
+    assert fields[-1].name == "synthesis_idle_timeout_seconds"
+    assert fields[-1].init and fields[-1].type is float and fields[-1].default == 600.0
     assert model_source.type is str
     assert model_source.default == "auto"
 

@@ -8,6 +8,25 @@ import pytest
 from scripts import release_audio as audio, release_images as release
 
 
+def test_corrupt_native_files_stop_release_before_synthesis(monkeypatch, tmp_path):
+    import subprocess
+
+    monkeypatch.setattr(audio, "inspect_target", lambda *a: ("candidate",))
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        assert cmd[:4] == ["docker", "exec", "-i", "candidate"]
+        assert cmd[-2:] == ["legacy-gpu", "v2.7.3"]
+        assert kwargs["check"] and kwargs["input"]
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(audio.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        audio.probe({"tag": "v2.7.3"}, "legacy-gpu", "candidate", tmp_path)
+    assert len(calls) == 1
+
+
 def blob(root, value):
     raw = release.canonical(value)
     name = sha256(raw).hexdigest()

@@ -32,7 +32,7 @@ bash scripts/install.sh
 
 Online installs default to `/opt/angevoice`. A local checkout installs in place. Use `AngeVoice` to open the management menu or run `bash scripts/install.sh --status` in the installation directory. Stopping, restarting or uninstalling containers keeps your data.
 
-**Recreate or update?** From the original directory, `bash scripts/install.sh --reinstall` recreates containers from the current checkout without fetching source updates. For a Git branch tracking an upstream, [back up your data and settings](docs/DEPLOYMENT_PROFILES.md#持久化目录), then run `bash scripts/install.sh --dir . --reinstall` to fetch and fast-forward. Select your existing mode. [Update and recovery details](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
+**Recreate or update?** From the original directory, `bash scripts/install.sh --reinstall` recreates containers from the current checkout without fetching source updates. For a Git branch tracking an upstream, [back up your data and settings](docs/DEPLOYMENT_PROFILES.md#持久化目录), then run `bash scripts/install.sh --dir . --reinstall` to fetch and fast-forward. The installer keeps the current mode by default. To switch, specify `--profile cpu`, `--profile gpu` or `--profile legacy-gpu`. [Update and recovery details](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
 
 If you prefer manual Compose, choose one of these directories instead of using the installer.
 
@@ -95,7 +95,11 @@ To cap container memory, set `ANGEVOICE_MEMORY_LIMIT` in your Compose `.env` fil
 
 **On CPU-only machines, turn off live playback for CosyVoice 3 and Ming-Omni.** Generate the whole clip before playing or downloading it. Use Kokoro for interactive speech. [Synthesis speed by device](docs/NATIVE_TTS_BENCHMARK.md)
 
-CosyVoice 3 and Ming-Omni read and verify the entire weight file on each model load, even with GPU acceleration. For faster cold starts, store weights on a local SSD and mount the directory into the container. For frequent use, enable startup preload and increase the idle timeout to keep the model in memory longer.
+If long requests still time out after an upgrade, check **Admin → Settings → Service & Files → Synthesis Time Limit**. Set it to `0` and save to remove the overall limit for non-streaming requests. The default wait for progress is 600 seconds (`ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS`). Older or custom runtime libraries that cannot report progress must finish each call within that time. Queueing, model loading, streaming and your proxy have separate limits.
+
+If you see `worker_draining`, the previous request is still finishing. Try again later. Switching models only helps if another synthesis slot is available.
+
+CosyVoice 3 and Ming-Omni read and verify the entire weight file on each model load, even with GPU acceleration. For faster cold starts, store weights on a local SSD and mount the directory into the container. For frequent use, enable startup preload and increase the idle time before the model is unloaded.
 
 The fnOS wizard prefers ModelScope by default. In a standard Docker installation, Kokoro and MOSS default to `ANGEVOICE_MODEL_SOURCE=auto`: probe Hugging Face and ModelScope reachability first, then use country detection when reachability does not determine a preferred provider. Setting `huggingface` or `modelscope` selects a preferred source; configured fallback repositories may still be tried if it fails. CosyVoice 3 and Ming-Omni also support both sources. See [weight downloads](docs/MODEL_RUNTIME.md#按需下载权重).
 
@@ -137,7 +141,7 @@ JSON
 | `/ws/v1/tts` | Initial JSON uses `text`; JSON/base64 or binary audio |
 | `/v1/voice-profiles` | Generic saved voice management |
 
-Temporary cloning with ZipVoice, CosyVoice 3 or Ming-Omni requires `prompt_text` matching the recording. MP3, OGG Opus and M4A require enabled FFmpeg conversion; WebSockets use PCM/WAV chunks. See [API reference](docs/API_REFERENCE.md) and [reader integration](docs/ANGE_READER_BACKEND_ADAPTER.md).
+Temporary cloning with ZipVoice, CosyVoice 3 or Ming-Omni requires `prompt_text` matching the recording. MP3, OGG Opus and M4A require enabled FFmpeg conversion; WebSockets use PCM/WAV chunks. A `progress` message with `stage: "queued"` means your request is waiting for a slot. You can send `{"type":"cancel"}` while waiting. See [API reference](docs/API_REFERENCE.md) and [reader integration](docs/ANGE_READER_BACKEND_ADAPTER.md).
 
 To correct a Mandarin reading in Kokoro or ZipVoice, replace the character with a lowercase pinyin syllable and its tone number, such as `<chang2>` for cháng or `<zhang3>` for zhǎng. Put each syllable in its own pair of angle brackets. [Examples](docs/MODEL_RUNTIME.md#手动指定读音)
 

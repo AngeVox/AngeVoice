@@ -155,12 +155,12 @@ class EngineRegistry:
             return MingOmniAdapter(cfg, self.ming_omni_settings)
         raise HTTPException(status_code=404, detail=f"Unknown model: {model_id}")
 
-    @staticmethod
     def capabilities_for(
+        self,
         spec: EngineSpec | str,
         cfg: TTSConfig,
         *,
         provider: str | None = None,
     ) -> EngineCapabilities:
         """保留原查询入口；声明由独立能力模块统一提供。"""
-        return capabilities_for(spec, cfg, provider=provider)
+        return capabilities_for(spec, cfg, provider=provider, ming_settings=self.ming_omni_settings)

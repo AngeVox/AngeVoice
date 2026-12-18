@@ -340,12 +340,6 @@ _REGEX_OVERRIDES = (
 )
 
 
-
-def _is_moss_model(model: str) -> bool:
-    """Check if model identifier refers to a MOSS engine."""
-    return str(model or "").lower().startswith("moss")
-
-
 def _uses_kokoro_polyphone_proxy(model: str) -> bool:
     raw = str(model or "kokoro").strip().lower()
     return not raw or raw.startswith("kokoro")

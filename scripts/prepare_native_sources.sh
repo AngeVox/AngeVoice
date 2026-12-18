@@ -24,5 +24,17 @@ curl --fail --silent --show-error --location --proto '=https' --proto-redir '=ht
   echo 'f80da8e47772faa90e503958f7e83eb1a1454b68c524fc12535d7e2bb3fe0265  model_specs/ming_omni_tts.json' | sha256sum -c -
 )
 git -C "$root/ming-omni" apply --check "$root/audio.cpp.patch"
-git -C "$root/ming-omni" apply "$root/audio.cpp.patch"
+# Keep the original Ming patch separately verifiable from the local extension.
+git -C "$root/ming-omni" apply --index "$root/audio.cpp.patch"
 cp -- "$root/model_specs/ming_omni_tts.json" "$root/ming-omni/model_specs/"
+
+progress_dir=$(realpath -e "$(dirname -- "$0")/native-progress")
+(
+  cd "$progress_dir"
+  echo 'd4919d497635fce6099667cfe25fb6ae3a1bec81dc82260647b06fa6e489aa76  cosyvoice3-v1.patch' | sha256sum -c -
+  echo '7e11f8209dbfa1fbda05863a50df2837833732d12688d52245b976aa199a50d1  ming-omni-v1.patch' | sha256sum -c -
+)
+for family in cosyvoice3 ming-omni; do
+  git -C "$root/$family" apply --check "$progress_dir/$family-v1.patch"
+  git -C "$root/$family" apply "$progress_dir/$family-v1.patch"
+done

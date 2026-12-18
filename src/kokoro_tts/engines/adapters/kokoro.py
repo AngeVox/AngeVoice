@@ -50,6 +50,10 @@ class KokoroAdapter:
         return bool(self._worker.is_loaded if self._worker is not None else self._engine.is_loaded)
 
     @property
+    def owns_process(self) -> bool:
+        return bool(self._worker is not None and self._worker.alive)
+
+    @property
     def is_healthy(self) -> bool:
         if self._worker is not None:
             return self._worker.is_healthy

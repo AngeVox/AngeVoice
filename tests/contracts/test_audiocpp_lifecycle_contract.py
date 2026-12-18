@@ -122,6 +122,7 @@ def test_model_reuses_weights_for_task_sessions_and_releases_handles_in_order(mo
     clone = model.get_session(task="clon", provider="cpu", threads=4)
     assert model.get_session(task="clon", provider="cpu", threads=4) is clone
 
+    assert clone.synthesis_progress == "opaque"
     result = clone.render("你好", options={"seed": "42"})
     assert result.sample_rate == 24000
     assert result.channels == 1
@@ -151,6 +152,49 @@ def test_model_reuses_weights_for_task_sessions_and_releases_handles_in_order(mo
     assert names.index("session_free") < names.index("model_free") < names.index("registry_free")
     with pytest.raises(audiocpp.AudioCppError, match="model is closed"):
         model.get_session(task="clon", provider="cpu", threads=4)
+
+
+def test_native_progress_is_synchronous_request_scoped_and_fails_closed(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kokoro_tts.workers.watchdog import reporting
+
+    fake, library, weights = _install_fake_library(monkeypatch, tmp_path)
+    callbacks, units = [], []
+
+    def run(session, request, output, callback, context):
+        callbacks.append(callback)
+        if len(callbacks) == 1:
+            assert callback(1, context) == callback(2, context) == 0
+        elif len(callbacks) == 2:
+            assert callbacks[0](3, context) != 0  # ended invocation
+            assert callback(1, context) == 0
+            assert callback(1, context) != 0  # duplicate
+        elif len(callbacks) == 3:
+            with ThreadPoolExecutor(1) as pool:
+                assert pool.submit(callback, 1, context).result() != 0
+        else:
+            assert callback(1, context) != 0
+        return fake.session_run(session, request, output)
+
+    fake._install("angevoice_session_run_v1", run)
+    model = audiocpp.AudioCppModel(library, weights, family="cosyvoice3")
+    try:
+        session = model.get_session(task="clon", provider="cpu", threads=1)
+        assert session.synthesis_progress == "native_segments_v1"
+        with reporting(lambda: units.append(len(callbacks))):
+            assert session.render("第一句。第二句。", options={}).frames == 4
+            for _ in range(2):
+                with pytest.raises(audiocpp.AudioCppError, match="Invalid native synthesis progress"):
+                    session.render("测试。", options={})
+        with reporting(lambda: (_ for _ in ()).throw(InterruptedError())):
+            with pytest.raises(InterruptedError):
+                session.render("取消。", options={})
+        assert units == [1, 1, 2]
+        for name in ("result_free", "request_free"):
+            assert sum(event[0] == name for event in fake.events) == 4
+    finally:
+        model.close()
 
 
 def test_closing_one_session_allows_a_fresh_session_without_reloading_model(monkeypatch, tmp_path):

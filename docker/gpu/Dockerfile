@@ -117,10 +117,10 @@ RUN --mount=type=tmpfs,target=/tmp/vocos-mel \
     fi
 
 # 预装 spaCy 英文模型（misaki/kokoro 依赖，避免每次启动重新下载）。
+COPY requirements/english-model.lock /app/requirements/english-model.lock
 RUN --mount=type=cache,id=angevoice-pip,target=/root/.cache/pip,sharing=locked \
     --mount=type=secret,id=pip_config,target=/etc/pip.conf,required=false \
-    python3 -m pip install \
-    en_core_web_sm@https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+    python3 -m pip install --no-deps --require-hashes -r /app/requirements/english-model.lock
 
 COPY README_EN.md ./
 COPY licenses/ licenses/

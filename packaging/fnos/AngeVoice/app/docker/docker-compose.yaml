@@ -47,12 +47,12 @@ services:
       ANGEVOICE_API_KEY_FILE: "/app/credentials/.angevoice-api-key"
       ANGEVOICE_RUNTIME_CONFIG_FILE: "/app/config/runtime-config.json"
     volumes:
-      - "${TRIM_PKGVAR}/models:/app/models"
-      - "${TRIM_PKGVAR}/prompts:/app/prompts"
-      - "${TRIM_PKGVAR}/outputs:/app/outputs"
-      - "${TRIM_PKGVAR}/credentials:/app/credentials"
-      - "${TRIM_PKGVAR}/config:/app/config"
-      - "${TRIM_PKGVAR}/logs:/app/logs"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/models:/app/models"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/outputs:/app/outputs"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/credentials:/app/credentials"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/config:/app/config"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/logs:/app/logs"
     healthcheck:
       # 探测命令由各版本镜像的 HEALTHCHECK 提供。
       interval: 30s
@@ -109,12 +109,12 @@ services:
       NVIDIA_VISIBLE_DEVICES: "all"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
     volumes:
-      - "${TRIM_PKGVAR}/models:/app/models"
-      - "${TRIM_PKGVAR}/prompts:/app/prompts"
-      - "${TRIM_PKGVAR}/outputs:/app/outputs"
-      - "${TRIM_PKGVAR}/credentials:/app/credentials"
-      - "${TRIM_PKGVAR}/config:/app/config"
-      - "${TRIM_PKGVAR}/logs:/app/logs"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/models:/app/models"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/outputs:/app/outputs"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/credentials:/app/credentials"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/config:/app/config"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/logs:/app/logs"
     deploy:
       resources:
         reservations:
@@ -151,7 +151,6 @@ services:
       ANGEVOICE_FFMPEG_TIMEOUT_SECONDS: "30"
       ANGEVOICE_DEPLOYMENT_PROFILE: "legacy-gpu"
       KOKORO_DEVICE: "cuda"
-      KOKORO_REQUEST_TIMEOUT_SECONDS: "600"
       KOKORO_SEGMENT_LENGTH: "100"
       ANGEVOICE_ENABLED_MODELS: "${wizard_enabled_models:-kokoro,moss,zipvoice,cosyvoice3,ming-omni}"
       ANGEVOICE_DEFAULT_MODEL: "kokoro"
@@ -177,12 +176,12 @@ services:
       NVIDIA_VISIBLE_DEVICES: "all"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
     volumes:
-      - "${TRIM_PKGVAR}/models:/app/models"
-      - "${TRIM_PKGVAR}/prompts:/app/prompts"
-      - "${TRIM_PKGVAR}/outputs:/app/outputs"
-      - "${TRIM_PKGVAR}/credentials:/app/credentials"
-      - "${TRIM_PKGVAR}/config:/app/config"
-      - "${TRIM_PKGVAR}/logs:/app/logs"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/models:/app/models"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/outputs:/app/outputs"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/credentials:/app/credentials"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/config:/app/config"
+      - "${TRIM_PKGVAR:?Missing fnOS data directory}/logs:/app/logs"
     deploy:
       resources:
         reservations:

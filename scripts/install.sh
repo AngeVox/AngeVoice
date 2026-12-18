@@ -55,7 +55,7 @@ usage() {
   --dir PATH          指定安装目录；安装时若已有 Git 跟踪分支，尝试快进更新
   --repo URL          仓库地址，默认官方 GitHub
   --profile NAME      cpu | gpu | legacy-gpu | auto，默认 auto
-  --yes               非交互模式，使用推荐配置
+  --yes               非交互模式，已有安装默认沿用原模式
   --menu              显示管理菜单
   --status            显示当前容器和访问地址
   --restart           重启已安装画像
@@ -159,7 +159,7 @@ owned_instances() {
     profile="$(profile_for_container_name "$name")"
     [[ -n "$profile" ]] || continue
     details="$(docker inspect --type container --format \
-      '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.HostConfig.RestartPolicy.Name}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")" || return 1
+      '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.HostConfig.RestartPolicy.Name}}{{if and (eq .HostConfig.RestartPolicy.Name "on-failure") .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")" || return 1
     IFS='|' read -r running service policy owner <<< "$details"
     if [[ "$service" != "$name" || ! "$owner" -ef "$INSTALL_DIR/docker/$profile" ]]; then
       [[ "$profile" != "$target" ]] || fail "同名容器 $name 不属于本安装目录，已中止。"
@@ -269,6 +269,7 @@ prepare_model_dirs() {
 }
 
 prepare_config() {
+  local admin_user admin_pass
   cd "$INSTALL_DIR"
   if [[ ! -f docker/angevoice.env ]]; then
     fail "缺少 docker/angevoice.env，请确认仓库完整。"
@@ -280,14 +281,10 @@ prepare_config() {
     if [[ "$ans" =~ ^[Yy]$ ]]; then
       read -r -p "后台用户名（支持中文）[admin]: " admin_user
       admin_user="${admin_user:-admin}"
-      read -r -s -p "后台密码: " admin_pass; echo
+      IFS= read -r -s -p "后台密码: " admin_pass; echo
       [[ -n "$admin_pass" ]] || fail "后台密码不能为空。"
       local local_admin_env="docker/angevoice.local.env"
-      [[ -f "$local_admin_env" ]] || cp docker/angevoice.local.env.example "$local_admin_env"
-      chmod 600 "$local_admin_env" 2>/dev/null || true
-      set_env_value "$local_admin_env" KOKORO_ADMIN_ENABLED true
-      set_env_value "$local_admin_env" ANGEVOICE_ADMIN_USERNAME "$admin_user"
-      set_env_value "$local_admin_env" ANGEVOICE_ADMIN_PASSWORD "$admin_pass"
+      write_admin_env "$local_admin_env" "$admin_user" "$admin_pass" || fail "无法保存登录配置。"
       log "自定义管理员凭据已写入本地覆盖文件 $local_admin_env（已忽略版本控制）；后台持久化改密后可删除其中密码行。"
     fi
   fi
@@ -416,7 +413,11 @@ main() {
   done
   check_network
   local profile
-  profile="$(recommend_profile)"
+  if [[ "$PROFILE" == auto ]]; then
+    profile="$(detect_active_profile)"
+  else
+    profile="$PROFILE"
+  fi
   if [[ "$NON_INTERACTIVE" != "true" ]]; then
     local gpu_name
     gpu_name="$(detect_gpu_name || true)"
@@ -428,7 +429,7 @@ main() {
     else
       log "未检测到 NVIDIA GPU。"
     fi
-    read -r -p "使用画像 [$profile]，可输入 cpu/gpu/legacy-gpu 覆盖: " chosen
+    read -r -p "运行模式 [$profile]，可输入 cpu/gpu/legacy-gpu 切换: " chosen
     profile="${chosen:-$profile}"
   fi
   compose_dir_for_profile "$profile" >/dev/null

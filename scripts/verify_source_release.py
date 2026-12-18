@@ -21,8 +21,12 @@ def check_config(path, profile, tag, state=None, *, images=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "wizard_", "TRIM_"))}
     if state:
         env.update(TRIM_PKGVAR=str(state), COMPOSE_PROFILES=profile)
+        # Docker Desktop may invoke the Windows Compose CLI from WSL.
+        if "WSL_DISTRO_NAME" in env:
+            env["WSLENV"] = "TRIM_PKGVAR:COMPOSE_PROFILES"
     raw = subprocess.check_output(
-        ["docker", "compose", "-f", path.name, "config", "--format", "json"], cwd=path.parent, env=env,
+        ["docker", "compose", "-f", path.name, "config", "--no-path-resolution", "--format", "json"],
+        cwd=path.parent, env=env,
     )
     services = json.loads(raw)["services"]
     name = "angevoice-" + profile
@@ -34,12 +38,24 @@ def check_config(path, profile, tag, state=None, *, images=None):
         raise ValueError(f"{profile}: unpinned image or developer build")
     if service.get("restart") != "unless-stopped":
         raise ValueError(f"{profile}: wrong supervisor restart policy")
-    mounts = {mount["target"] for mount in service["volumes"]}
-    if mounts != {"/app/" + x for x in ("models", "prompts", "outputs", "credentials", "config", "logs")}:
-        raise ValueError(f"{profile}: mismatched persistence or mounted frontend")
+    base = state if state else Path("../..")
+    folders = ("models", "prompts", "outputs", "credentials", "config", "logs")
+    expected_mounts = {f"/app/{folder}": base / folder for folder in folders}
+    mounts = service["volumes"]
+    actual = {m["target"]: Path(m["source"]) for m in mounts if m["type"] == "bind" and not m.get("read_only")}
+    if len(mounts) != len(expected_mounts) or actual != expected_mounts:
+        raise ValueError(f"{profile}: incorrect persistent data bindings")
     settings = service["environment"]
     if settings.get("ANGEVOICE_ENABLED_MODELS") != CATALOG or settings.get("ANGEVOICE_DEPLOYMENT_PROFILE") != profile:
         raise ValueError(f"{profile}: wrong deployment profile or model list")
+    device = "cpu" if profile == "cpu" else "cuda"
+    for key in ("KOKORO_DEVICE", "MOSS_EXECUTION_PROVIDER", "ZIPVOICE_EXECUTION_PROVIDER"):
+        if settings.get(key) != device:
+            raise ValueError(f"{profile}: expected {key}={device}")
+    if settings.get("ANGEVOICE_CPU_LIMIT_PERCENT") != "80":
+        raise ValueError(f"{profile}: unexpected default CPU target")
+    if settings.get("KOKORO_REQUEST_TIMEOUT_SECONDS", "0") != "0":
+        raise ValueError(f"{profile}: unexpected default synthesis deadline")
     print("Verified", "FPK" if state else "ZIP", profile, service["image"], flush=True)
 
 

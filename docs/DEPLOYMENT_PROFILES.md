@@ -24,6 +24,8 @@
 
 没有关联上游的 Git 检出仍使用本地版本。正式安装不回退到本地构建。已下载带摘要的发行包且 Docker 已缓存相同摘要的镜像时，可断网使用；只有版本名的本地镜像不作为可信缓存。离线合成还需提前准备模型权重。
 
+重装或升级时，默认沿用当前运行模式。需要切换时，明确指定 `--profile cpu`、`--profile gpu` 或 `--profile legacy-gpu`。没有可沿用的模式时，安装器会根据硬件推荐模式。
+
 安装器先核对镜像和运行库，再停旧容器。新容器启动失败时，尝试按旧镜像 ID、环境、配套前端和运行配置恢复。工作树可能已快进，不会硬重置文件。切换成功后，旧容器不再自动启动。若自动恢复失败，不要同时启动两套服务。妥善保管提示中的临时目录，里面可能包含密钥；恢复后清理。预加载或凭据异常见[故障恢复](RECOVERY.md)。
 
 ## 选择运行模式
@@ -42,12 +44,13 @@
 
 ## 默认值与覆盖
 
-Compose 先读取 `docker/angevoice.env`，再读取可选的 `docker/angevoice.local.env`。各模式的 Compose `environment` 会覆盖同名的 `env_file` 设置，例如设备、超时和播放缓冲。管理后台已保存的设置优先于环境变量。fnOS 使用应用包内的配置。
+Compose 先读取 `docker/angevoice.env`，再读取可选的 `docker/angevoice.local.env`。各模式的 Compose `environment` 会覆盖同名的 `env_file` 设置，例如设备和播放缓冲。管理后台已保存的设置优先于环境变量。fnOS 使用应用包内的配置。
 
 - 三种模式默认开放 Kokoro、MOSS、ZipVoice、CosyVoice 3 和 Ming-Omni，每次处理一个合成请求，模型按需加载。
 - 升级后只看到部分模型？检查 `docker/angevoice.local.env` 中的 `ANGEVOICE_ENABLED_MODELS`。旧名单会覆盖默认值。要恢复全部模型，可删除这一项，或将它设为 `kokoro,moss,zipvoice,cosyvoice3,ming-omni`，再用原安装方式重建容器。首次使用 CosyVoice 3 或 Ming-Omni 前请[准备权重](MODEL_RUNTIME.md#按需下载权重)。
 - 如果旧版 GPU 安装只备份了 ZipVoice 的 CPU 文件，请先[准备 CUDA 权重](TROUBLESHOOTING.md#zipvoice-离线迁移)，或[让 MOSS 或 ZipVoice 继续使用 CPU](../docker/legacy-gpu/README.md)。
-- 模型进程有 5 秒的关闭宽限。WebSocket 从排队到首个音频包共用一次预算，取请求超时与流式空闲窗口的较大值。进度消息不会重置计时；有了音频后才按空闲窗口（默认 120 秒）等待下一包。普通停止不会主动卸载所有模型，但中止独立进程中的任务可能导致下次生成重新加载。
+- 生成整段音频时，默认不限制总用时。升级后若仍有时限，检查「管理后台 → 设置 → 服务与文件 → 合成总时限」以及本地环境文件和 Compose 覆盖文件中的 `KOKORO_REQUEST_TIMEOUT_SECONDS`。已保存的正数仍有效。要取消总时限，在后台填 `0` 并点「保存全部更改」。如果只改了环境文件或 Compose 配置，请用原安装方式重建容器。
+- 排队、加载模型、等待合成进度和流式音频仍有[各自的时限](API_REFERENCE.md#合成超时)。模型进程有 5 秒的关闭宽限。中止独立进程中的任务后，下次生成可能需要重新加载模型。
 - MOSS 浏览器预缓冲：程序/共用 ENV 与 fnOS 为 0.75 秒，标准/legacy Compose 覆盖为 3.0 秒。
 
 MOSS 听感调优见 [音频质量](MOSS_AUDIO_QUALITY.md)，完整字段见 [API 参考](API_REFERENCE.md)。

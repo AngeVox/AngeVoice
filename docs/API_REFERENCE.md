@@ -450,6 +450,32 @@ curl -X POST "$BASE_URL/api/tts" \
   --output voice.ogg
 ```
 
+## 合成超时
+
+`/v1/audio/speech` 和 `/api/tts` 默认不限制整段合成的总用时。排队、加载模型和等待合成进度仍有各自的时限。
+
+| 环境变量 | 默认值（秒） | 作用 |
+|---|---|---|
+| `KOKORO_REQUEST_TIMEOUT_SECONDS` | `0` | 所有模型通用。正数限制从排队到合成完成的总用时。设为 `0` 取消这项限制。 |
+| `ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS` | `600` | 合成开始后，连续多久收不到新进度才超时。可设为 1 到 3600 秒。与闲置时自动卸载模型的设置无关。 |
+
+例如，连续合成 15 分钟，只要期间不断有新进度，就不会因为超过 10 分钟而中止。如果使用的旧版或自备运行库无法报告中间进度，单次调用仍需在等待时限内返回。
+
+单条合成超时时，服务返回 HTTP 504。读取 `detail.code` 区分原因，按 `detail.request_id` 或响应头 `X-Request-ID` 查找对应请求。
+
+| `detail.code` | 原因 | 建议 |
+|---|---|---|
+| `queue_timeout` | 排队时间过长 | 等其他任务完成再试。 |
+| `worker_timeout` | 模型未能及时加载或返回新进度 | 先试短句，检查模型文件和可用内存。 |
+| `synthesis_timeout` | 到达设置的总时限 | 缩短文本，或在「管理后台 → 设置 → 服务与文件」调整「合成总时限」。 |
+
+遇到 HTTP 503 或 WebSocket 错误 `worker_draining`，说明上次合成仍在收尾。此时同一模型暂不可用。如果所有合成名额都被收尾任务占用，切换模型也需要等待。请稍后重试，避免连续提交。
+
+WebSocket 排队最多 300 秒。排队超过 2 秒时，服务会发送带有 `request_id` 的 `progress` 消息。`stage: "queued"` 表示正在排队，`stage: "waiting_audio"` 表示正在等待音频。两种消息都不会延长等待时间。排队时也可以发送 `{"type":"cancel"}` 停止请求。
+
+- 默认情况下，排队结束后才开始计算等待首个音频包的时间，取 300 秒和流式空闲时间中较长的一项。
+- 如果 `KOKORO_REQUEST_TIMEOUT_SECONDS` 为正数，排队和首包共用一次时限，取该值和流式空闲时间中较长的一项。
+
 ## WebSocket 流式合成
 
 连接地址：
@@ -823,7 +849,7 @@ curl "$BASE_URL/admin/api/diagnostics/bundle" \
 | `MOSS_OUTPUT_EDGE_FADE_MS` | `1.5` | MOSS 片段边缘淡入淡出毫秒数，减少爆音但避免过度抹平辅音 |
 | `MOSS_APPLY_ANGEVOICE_RULES` | `auto` | MOSS 文本规则：`auto` 中文为主走完整规则，中英文/技术文本保守处理；`true` 强制完整规则；`false` 仅温和清理 |
 | `MOSS_VRAM_SNAPSHOT_TTL_SECONDS` | `10` | MOSS 显存快照缓存 TTL（秒），避免流式过程中频繁 torch.cuda/nvidia-smi 查询造成同步卡顿；0=每次查询 |
-| `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | WebSocket 首个音频包后等待下一包的空闲窗口（秒）；排队与首包共用请求超时和本窗口中较长的一项 |
+| `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | WebSocket 收到首个音频包后，等待下一包的最长时间（秒）。[排队与首包时限](#合成超时) |
 | `ANGEVOICE_ENGINE_PROCESS_STREAM_DRAIN_SECONDS` | `30` | 隔离 Worker 取消流式请求后的排空等待窗口 |
 | `ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | 隔离 Worker 流式等待下一帧的空闲窗口，避免慢帧被误判为卡死 |
 

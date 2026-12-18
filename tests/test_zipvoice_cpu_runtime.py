@@ -932,18 +932,18 @@ def test_zipvoice_saved_profile_wins_over_stale_uploaded_reference_and_prompt_te
         audio_bytes=b"RIFF-saved",
     )
     try:
-        resolved = state._zipvoice_prompt_context(
+        resolved = state.voice_profiles.resolve_condition(
             "zipvoice",
             "voice_saved",
-            "/tmp/stale-upload.wav",
-            "stale-audio-id",
-            "页面残留的临时参考文本",
+            prompt_audio_path="/tmp/stale-upload.wav",
+            prompt_audio_id="stale-audio-id",
+            prompt_text="页面残留的临时参考文本",
         )
-        assert Path(resolved[0]).read_bytes() == b"RIFF-saved"
-        assert file_sha256(Path(resolved[0])) == resolved[1].rsplit(":", 1)[-1]
-        assert resolved[1].startswith("profile:voice_saved:")
-        assert resolved[2] == "保存音色自己的参考文本"
-        assert resolved[3]
+        assert Path(resolved.prompt_audio_path).read_bytes() == b"RIFF-saved"
+        assert file_sha256(Path(resolved.prompt_audio_path)) == resolved.prompt_audio_id.rsplit(":", 1)[-1]
+        assert resolved.prompt_audio_id.startswith("profile:voice_saved:")
+        assert resolved.prompt_text == "保存音色自己的参考文本"
+        assert resolved.revision
     finally:
         manager.stop_idle_timer()
 

@@ -543,6 +543,7 @@ def generate_sentence(
     feat_scale: float = 0.1,
     sampling_rate: int = 24000,
     remove_long_sil: bool = False,
+    on_progress=None,  # AngeVoice: completed model batches, not a timer.
 ):
     """
     Generate waveform of a text based on a given prompt waveform and its transcription,
@@ -649,6 +650,8 @@ def generate_sentence(
         # Postprocess predicted features
         pred_features = pred_features.permute(0, 2, 1) / feat_scale  # (B, C, T)
         chunked_features.append(pred_features)
+        if on_progress is not None:
+            on_progress()
 
     # Start vocoder processing
     chunked_wavs = []
@@ -660,6 +663,8 @@ def generate_sentence(
         if prompt_rms < target_rms:
             wav = wav * prompt_rms / target_rms
         chunked_wavs.append(wav)
+        if on_progress is not None:
+            on_progress()
 
     # Finish model generation
     t = (dt.datetime.now() - start_t).total_seconds()

@@ -52,6 +52,7 @@ def build_diagnostics_bundle(state) -> bytes:
         "enabled_models": list(cfg.enabled_models),
         "default_model": cfg.default_model,
         "request_timeout_seconds": cfg.request_timeout_seconds,
+        "synthesis_idle_timeout_seconds": cfg.synthesis_idle_timeout_seconds,
         "max_concurrent_requests": cfg.max_concurrent_requests,
         "model_idle_timeout_seconds": cfg.model_idle_timeout_seconds,
         "stream_enabled": cfg.stream_enabled,

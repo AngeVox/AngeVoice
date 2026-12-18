@@ -91,7 +91,7 @@ Docker 和飞牛默认启用五个模型，第一次试听用 Kokoro。CosyVoice
 
 **用显卡还是 CPU？** 标准 GPU（CUDA 12.6）和 Legacy GPU（CUDA 11.8）默认都让五个模型使用显卡。MOSS 和 ZipVoice 在显卡不可用时可自动改用 CPU。CosyVoice 3 和 Ming-Omni 也支持 CPU，但为减小镜像体积，两种 GPU 镜像都没再放入这两套 CPU 运行库，因此不会自动切到 CPU。想用 CPU 合成，请选 **CPU 镜像**。生成后可在管理后台查看[实际运行设备](docs/MODEL_RUNTIME.md#查看正在使用-cpu-还是-gpu)。
 
-**只用 CPU 时，CosyVoice 3 和 Ming-Omni 建议关闭「边生成边播放」，等整段生成后再收听或下载**。需要快速对话时先试 Kokoro。[模型选择与使用](docs/MODEL_RUNTIME.md) · [不同设备的合成速度](docs/NATIVE_TTS_BENCHMARK.md)
+**只用 CPU 时，CosyVoice 3 和 Ming-Omni 建议关闭「边生成边播放」，等整段生成后再收听或下载**。需要快速对话时先试 Kokoro。[模型选择与使用](docs/MODEL_RUNTIME.md) · [不同设备的合成速度](docs/NATIVE_TTS_BENCHMARK.md) · [长文本合成超时](docs/TROUBLESHOOTING.md#长文本生成到一半就超时)
 
 容器内存上限默认是 0（不另设上限）。需要限制内存时，在飞牛向导里填 GiB 数，或在 [Docker 部署设置](docs/DEPLOYMENT_PROFILES.md#容器内存上限)里设置 `ANGEVOICE_MEMORY_LIMIT`，然后重建容器。上限要能容纳模型加载时的峰值。
 

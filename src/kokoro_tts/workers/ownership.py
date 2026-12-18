@@ -12,6 +12,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .watchdog import ADMISSION_SECONDS, AdmissionTimeout, ProgressWindow, bounded
+
 
 class OfflineCommandCancelled(RuntimeError):
     """The owner cancelled an isolated engine command."""
@@ -19,17 +21,39 @@ class OfflineCommandCancelled(RuntimeError):
 
 @dataclass
 class CommandScope:
-    deadline: float
+    deadline: float | None
     cancelled: Callable[[], bool]
     receipt: dict = field(default_factory=dict)
     pending_cache_key: str | None = None
     # Only the requested engine may use this hint, never a rollback target.
     reference_model: str | None = None
+    # Set only while this submission owns the matching process command.
+    retire_active: Callable[[], None] | None = field(default=None, repr=False)
+    progress: ProgressWindow | None = field(default=None, repr=False)
+    waiting_until: float | None = None
+    # Absolute IPC deadline, only set while a cancelled stream awaits its worker.
+    draining_until: float | None = None
+
+    def checkpoint(self):
+        # A process owner must drain cancellation under its lock; a local
+        # producer can stop at the segment boundary itself.
+        if self.retire_active is None:
+            self.check()
+        self.progress.advance()
+
+    def check_admission(self, end: float) -> None:
+        # Expiring in the queue never grants ownership of the current worker.
+        if self.cancelled():
+            raise OfflineCommandCancelled()
+        if time.monotonic() >= end:
+            if end == self.deadline:
+                raise AdmissionTimeout("等待模型执行队列时合成请求已过期")
+            raise AdmissionTimeout("等待模型执行队列超时")
 
     def check(self) -> None:
         if self.cancelled():
             raise OfflineCommandCancelled()
-        if self.deadline <= time.monotonic():
+        if self.deadline is not None and self.deadline <= time.monotonic():
             raise TimeoutError("合成请求已过期")
 
 
@@ -55,10 +79,17 @@ def admitted(lock):
             yield
         return
     scope.check()
-    while not lock.acquire(timeout=0.05):
-        scope.check()
+    start = time.monotonic()
+    end = scope.waiting_until = bounded(ADMISSION_SECONDS, scope.deadline)
     try:
-        scope.check()
+        while not lock.acquire(timeout=max(0.0, min(0.05, end - time.monotonic()))):
+            scope.check_admission(end)
+    finally:
+        if scope.progress is not None:
+            scope.progress.exclude_wait(time.monotonic() - start)
+        scope.waiting_until = None
+    try:
+        scope.check_admission(end)
         yield
     finally:
         lock.release()

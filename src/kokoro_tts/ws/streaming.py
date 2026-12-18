@@ -13,11 +13,33 @@ from contextlib import suppress
 from fastapi import HTTPException
 from starlette.websockets import WebSocketDisconnect
 
-from ..validation import model_load_failure_detail, websocket_error_frame_from_http
+from ..validation import model_load_failure_detail, timeout_detail, websocket_error_frame_from_http
+from ..workers.watchdog import FIRST_AUDIO_SECONDS, AdmissionTimeout, StallTimeout
 from .errors import WebSocketPayloadInvalid, WebSocketPayloadTooLarge
 from .state import WsSessionState
 
 logger = logging.getLogger("kokoro_tts.routes.ws")
+
+
+def _after_cleanup(frames, cancelled):
+    """Do not publish success before the producer and its IPC transport finish."""
+    done = None
+    for frame in frames:
+        if cancelled():
+            continue
+        kind = frame.get("type") if isinstance(frame, dict) else None
+        if kind == "audio" and not frame.get("data"):
+            yield {"type": "error", "message": "流式音频帧无效"}
+            return
+        if kind in {"cancelled", "error", "segment_error"}:
+            yield frame
+            return
+        if kind == "done":
+            done = frame
+        else:
+            yield frame
+    if done is not None:
+        yield done
 
 
 class StreamingLoopMixin:
@@ -93,7 +115,7 @@ class StreamingLoopMixin:
         try:
             cancel_check = self._is_stream_cancelled
             frames = self.state.streaming.iter_frames(request, cancel_check=cancel_check)
-            for chunk in frames:
+            for chunk in _after_cleanup(frames, cancel_check):
                 if isinstance(chunk, dict):
                     last_chunk_type = str(chunk.get("type") or "")
                     if last_chunk_type in {"done", "cancelled", "error", "segment_error"}:
@@ -113,6 +135,11 @@ class StreamingLoopMixin:
                         extra={"request_id": self.request_id},
                     )
                     break
+        except TimeoutError as exc:
+            produced_terminal = True
+            if not self.cancel_event.is_set():
+                with suppress(Exception):
+                    self._thread_put({"type": "error", **timeout_detail(exc, self.request_id)})
         except HTTPException as exc:
             logger.warning("WebSocket 音频生产任务返回参数错误", extra={"request_id": self.request_id})
             if not self.cancel_event.is_set():
@@ -174,16 +201,18 @@ class StreamingLoopMixin:
         stream_timeout = float(getattr(self.cfg, "websocket_stream_idle_timeout_seconds", 120.0) or 120.0)
         return max(5.0, stream_timeout)
 
-    async def _send_waiting_notice(self, *, elapsed: float) -> bool:
+    _notice_interval = 2.0
+
+    async def _send_waiting_notice(self, *, elapsed: float, stage: str = "waiting_audio") -> bool:
         """模型暂时没有输出时发送轻量进度帧，避免连接被误判空闲。"""
         try:
-            await self.websocket.send_json({
+            await asyncio.wait_for(self.websocket.send_json({
                 "type": "progress",
-                "stage": "waiting_audio",
-                "message": "模型正在生成音频，请稍候",
+                "stage": stage,
+                "message": "正在排队，请稍候" if stage == "queued" else "模型正在生成音频，请稍候",
                 "elapsed_seconds": round(float(elapsed), 1),
                 "request_id": self.request_id,
-            })
+            }), timeout=5.0)
             return True
         except Exception:
             self._transition(WsSessionState.CANCELLING, reason="send-progress-failed")
@@ -194,7 +223,7 @@ class StreamingLoopMixin:
             return False
 
     def _first_audio_budget(self) -> float:
-        return max(self._stream_idle_timeout(), float(self.cfg.request_timeout_seconds))
+        return max(self._stream_idle_timeout(), float(self.cfg.request_timeout_seconds or FIRST_AUDIO_SECONDS))
 
     async def _next_frame(self, deadline: float):
         # A cancelled session already has a terminal notice queued; don't
@@ -203,28 +232,34 @@ class StreamingLoopMixin:
         poll = 1.0 if self.cancelled_by_client else min(1.0, remaining)
         chunk = await asyncio.wait_for(self.queue.get(), timeout=poll)
         kind = chunk.get("type") if isinstance(chunk, dict) else None
-        if kind in {"started", "progress", "audio"} and time.monotonic() >= deadline:
+        if kind in {"started", "progress", "audio", "done"} and time.monotonic() >= deadline:
             raise asyncio.TimeoutError
         return kind, chunk
+
+    def _expiry_detail(self):
+        scope = getattr(self, "_stream_scope", None)
+        exc = AdmissionTimeout() if scope and scope.waiting_until is not None else StallTimeout()
+        return timeout_detail(exc, self.request_id)
 
     async def _send_loop(self, *, binary: bool) -> None:
         idle_timeout = self._stream_idle_timeout()
         wait_timeout = self._first_audio_budget()
         deadline = self._first_audio_deadline or time.monotonic() + wait_timeout
         last_notice = 0.0
-        notice_interval = 2.0
         while True:
             try:
                 kind, chunk = await self._next_frame(deadline)
             except asyncio.TimeoutError:
                 now = time.monotonic()
                 if now >= deadline:
-                    message = f"流式合成等待音频超时（{wait_timeout:.0f}s）"
-                    self._record_stream_error(message)
+                    self._stream_timeout = True
+                    self.cancel_event.set()
+                    detail = self._expiry_detail()
+                    self._record_stream_error(detail["message"])
                     with suppress(Exception):
-                        await self.websocket.send_json({"type": "error", "message": message, "request_id": self.request_id})
+                        await asyncio.wait_for(self.websocket.send_json({"type": "error", **detail}), timeout=5.0)
                     break
-                if now - last_notice >= notice_interval:
+                if now - last_notice >= self._notice_interval:
                     last_notice = now
                     if not await self._send_waiting_notice(elapsed=now - (deadline - wait_timeout)):
                         break
@@ -247,7 +282,7 @@ class StreamingLoopMixin:
                 break
             self._observe_stream_frame(chunk)
             try:
-                if not await self._send_stream_frame(chunk, binary=binary):
+                if not await asyncio.wait_for(self._send_stream_frame(chunk, binary=binary), timeout=idle_timeout):
                     break
             except Exception:
                 self._transition(WsSessionState.CANCELLING, reason="send-failed")
