@@ -970,8 +970,28 @@ WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句�
 
 - `omni_mode` 默认是 `speech`，朗读 `text`。可用 `omni_style` 描述音色（最多 240 字），或提供最长 8 秒的参考录音和对应的 `prompt_text` 克隆声音，两者选一种。语速保持 1。
 - `music` 或 `sound` 用 `text` 描述音乐或音效，最多 240 字，省略音色和录音。
-- `speech_music` 或 `speech_sound` 用 `text` 填正文（最多 240 字），在 `engine_params.omni_background` 填背景描述（最多 160 字）。`omni_snr_db` 为 −10 至 30 的整数，默认 10，越小背景通常越明显。
+- `speech_music` 或 `speech_sound` 用 `text` 填正文（最多 240 字），在 `engine_params.omni_background` 填背景描述（最多 160 字）。也可以提供参考录音或选择保存的音色，只用它保留音色，不必填写录音对应的文字。`omni_snr_db` 为 −10 至 30 的整数，默认 10，数值越小通常越突出背景。模型会同时生成人声和背景，实际音量比例可能不同，有时只能听到人声。
 - `omni_seed` 初始默认为 42。只在纯语音任务使用 WebSocket，带音乐或音效时使用 HTTP 等待完整音频。
+
+**单独生成音效时**，可以直接在 `text` 填英文，例如 `Birds chirping outside an open window`。想保留原文，又想试试另一种英文描述，可以把英文填入 `engine_params.omni_sound_english`（最多 240 字）。填了就用这段生成，留空就用 `text`。API 不翻译文本。Ming 的独立音效没有使用中文数据训练，直接输入中文可能生成杂音、音乐或无关声音。工作台中可点击「转成英文」，先匹配内置的常见场景，再尝试浏览器已安装的本地翻译功能。请核对英文后再生成。没有匹配或翻译不可用时，可自行填写英文。
+
+**单独生成音乐时**，只传 `text` 也可以。想指定乐器或氛围时，可以这样写：
+
+```json
+{
+  "model": "ming-omni",
+  "text": "电子舞曲",
+  "engine_params": {
+    "omni_mode": "music",
+    "omni_music_mood": "轻快",
+    "omni_music_instrument": "架子鼓",
+    "omni_music_theme": "节日",
+    "omni_music_duration_seconds": 20
+  }
+}
+```
+
+这些参数都可省略。曲风默认取 `text`；另填 `omni_music_genre` 时，以它为准。曲风、氛围、乐器、主题每项最多 120 字，可以用中文。目标时长可填 1 至 30 秒，生成结果不一定刚好等长。上述独立音效和音乐参数不用于带背景的人声。
 
 ### 调整 CosyVoice 3 和 Ming-Omni 的随机种子
 

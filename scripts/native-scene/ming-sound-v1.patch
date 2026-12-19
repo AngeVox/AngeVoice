@@ -1,0 +1,225 @@
+diff --git a/include/audiocpp.h b/include/audiocpp.h
+index cc3df13..e3af574 100644
+--- a/include/audiocpp.h
++++ b/include/audiocpp.h
+@@ -315,6 +315,7 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run(audiocpp_session * session,
+
+ /* Ming runtime only: 1 supports reference scenes without acoustic history or reference RNG draws. */
+ AUDIOCPP_API int audiocpp_angevoice_ming_scene_speaker_only_v1(void);
++AUDIOCPP_API int audiocpp_angevoice_ming_sound_sampling_v1(void);
+
+ /* AngeVoice extension. Called synchronously on the calling thread after each
+  * non-empty decoded audio segment, starting at 1. Return nonzero to abort.
+diff --git a/include/engine/framework/sampling/torch_random.h b/include/engine/framework/sampling/torch_random.h
+index db2374b..2e69db8 100644
+--- a/include/engine/framework/sampling/torch_random.h
++++ b/include/engine/framework/sampling/torch_random.h
+@@ -67,6 +67,11 @@ void fill_torch_cuda_tensor_iterator_randn(
+     uint64_t seed, uint64_t offset_blocks, const TorchCudaSamplingPolicy & policy,
+     TorchRandnPrecision precision = TorchRandnPrecision::Float32);
+
++// Independent FP32 draws with one TensorIterator counter advance per batch.
++std::vector<float> generate_torch_cuda_tensor_iterator_randn_batches(
++    size_t count, size_t batches, uint64_t seed, uint64_t offset_blocks,
++    const TorchCudaSamplingPolicy & policy);
++
+ std::vector<float> generate_torch_cuda_tensor_iterator_randn(
+     size_t count,
+     uint64_t seed,
+diff --git a/include/engine/models/ming3_tts/generator.h b/include/engine/models/ming3_tts/generator.h
+index 511f8f8..0ed6cad 100644
+--- a/include/engine/models/ming3_tts/generator.h
++++ b/include/engine/models/ming3_tts/generator.h
+@@ -18,6 +18,7 @@ struct MingGenerationOptions {
+     float cfg = 2.0f;
+     float sigma = 0.25f;
+     float temperature = 0.0f;
++    bool standalone_sound = false;
+ };
+
+ class MingGenerator {
+diff --git a/src/capi/audiocpp.cpp b/src/capi/audiocpp.cpp
+index 5965605..15bddfd 100644
+--- a/src/capi/audiocpp.cpp
++++ b/src/capi/audiocpp.cpp
+@@ -790,6 +790,7 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
+ }
+
+ int audiocpp_angevoice_ming_scene_speaker_only_v1(void) { return 1; }
++int audiocpp_angevoice_ming_sound_sampling_v1(void) { return 1; }
+
+ audiocpp_status audiocpp_angevoice_session_run_v1(
+     audiocpp_session * session, const audiocpp_request * request,
+diff --git a/src/framework/sampling/torch_random.cpp b/src/framework/sampling/torch_random.cpp
+index d92a002..1a20f8a 100644
+--- a/src/framework/sampling/torch_random.cpp
++++ b/src/framework/sampling/torch_random.cpp
+@@ -295,6 +295,26 @@ void fill_torch_cuda_tensor_iterator_randn(
+     }
+ }
+
++std::vector<float> generate_torch_cuda_tensor_iterator_randn_batches(
++    size_t count, size_t batches, uint64_t seed, uint64_t offset_blocks,
++    const TorchCudaSamplingPolicy & policy) {
++    if (!count || !batches || batches > 65535 || count > std::vector<float>().max_size() / batches)
++        throw std::invalid_argument("Invalid TensorIterator randn batch shape");
++    std::vector<float> output(count * batches);
++#ifdef ENGINE_HAS_CUDA_TORCH_RANDOM
++    if (policy.cuda_fast_path) {
++        detail::fill_torch_cuda_tensor_iterator_randn_cuda(output.data(), count, seed, offset_blocks,
++            policy, TorchRandnPrecision::Float32, batches);
++        return output;
++    }
++#endif
++    const auto advance = torch_cuda_tensor_iterator_offset_blocks(count, policy);
++    for (size_t i = 0; i < batches; ++i)
++        fill_torch_cuda_tensor_iterator_randn(output.data() + i * count, count, seed,
++            offset_blocks + i * advance, policy, TorchRandnPrecision::Float32);
++    return output;
++}
++
+ std::vector<float> generate_torch_cuda_tensor_iterator_randn(
+     size_t count,
+     uint64_t seed,
+diff --git a/src/framework/sampling/torch_random_cuda_runtime.cu b/src/framework/sampling/torch_random_cuda_runtime.cu
+index 76d0a96..95017f3 100644
+--- a/src/framework/sampling/torch_random_cuda_runtime.cu
++++ b/src/framework/sampling/torch_random_cuda_runtime.cu
+@@ -100,6 +100,9 @@ __global__ void fill_tensor_iterator_randn_kernel(
+     uint64_t stride,
+     uint64_t loop_count,
+     int precision) {
++    // Each row starts at sequence zero, just like a separate randn_like call.
++    output += static_cast<uint64_t>(blockIdx.y) * total;
++    offset_blocks += static_cast<uint64_t>(blockIdx.y) * loop_count;
+     constexpr uint64_t unroll_factor = 4;
+     const uint64_t sequence = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+     if (sequence >= stride) {
+@@ -585,7 +588,8 @@ void fill_torch_cuda_tensor_iterator_randn_cuda(
+     uint64_t seed,
+     uint64_t offset_blocks,
+     const TorchCudaSamplingPolicy & policy,
+-    TorchRandnPrecision precision) {
++    TorchRandnPrecision precision,
++    size_t batches) {
+     if (policy.multiprocessor_count <= 0 || policy.max_threads_per_multiprocessor <= 0) {
+         throw std::invalid_argument("torch CUDA TensorIterator randn fast path requires CUDA device properties");
+     }
+@@ -597,9 +601,9 @@ void fill_torch_cuda_tensor_iterator_randn_cuda(
+
+     check_cuda(cudaSetDevice(policy.cuda_device_index), "cudaSetDevice");
+     float * device_output = nullptr;
+-    check_cuda(cudaMalloc(&device_output, count * sizeof(float)), "cudaMalloc torch random output");
++    check_cuda(cudaMalloc(&device_output, count * batches * sizeof(float)), "cudaMalloc torch random output");
+     try {
+-        fill_tensor_iterator_randn_kernel<<<blocks, threads>>>(
++        fill_tensor_iterator_randn_kernel<<<dim3(blocks, static_cast<unsigned>(batches)), threads>>>(
+             device_output,
+             total,
+             seed,
+@@ -608,7 +612,7 @@ void fill_torch_cuda_tensor_iterator_randn_cuda(
+             loop_count,
+             static_cast<int>(precision));
+         check_cuda(cudaGetLastError(), "fill_tensor_iterator_randn_kernel");
+-        check_cuda(cudaMemcpy(output, device_output, count * sizeof(float), cudaMemcpyDeviceToHost), "cudaMemcpy torch random output");
++        check_cuda(cudaMemcpy(output, device_output, count * batches * sizeof(float), cudaMemcpyDeviceToHost), "cudaMemcpy torch random output");
+     } catch (...) {
+         cudaFree(device_output);
+         throw;
+diff --git a/src/framework/sampling/torch_random_cuda_runtime.h b/src/framework/sampling/torch_random_cuda_runtime.h
+index 2a94768..ee08cf0 100644
+--- a/src/framework/sampling/torch_random_cuda_runtime.h
++++ b/src/framework/sampling/torch_random_cuda_runtime.h
+@@ -61,6 +61,7 @@ void fill_torch_cuda_tensor_iterator_randn_cuda(
+     uint64_t seed,
+     uint64_t offset_blocks,
+     const TorchCudaSamplingPolicy & policy,
+-    TorchRandnPrecision precision);
++    TorchRandnPrecision precision,
++    size_t batches = 1);
+
+ }  // namespace engine::sampling::detail
+diff --git a/src/models/ming3_tts/generator.cpp b/src/models/ming3_tts/generator.cpp
+index 8ff4df4..cf96fe7 100644
+--- a/src/models/ming3_tts/generator.cpp
++++ b/src/models/ming3_tts/generator.cpp
+@@ -19,6 +19,29 @@
+
+ namespace engine::models::ming3_tts {
+
++namespace {
++constexpr size_t flow_steps = 10;
++
++void draw_sound_noise(size_t width, size_t channels, uint64_t seed, uint64_t & offset,
++    const sampling::TorchCudaSamplingPolicy & policy, std::vector<float> & initial, std::vector<float> & shifts) {
++    // Official solver saves y1 BEFORE the last shift. Draw initial + nine useful
++    // shifts together, reserving the discarded tenth draw for the next patch.
++    const auto draws = sampling::generate_torch_cuda_tensor_iterator_randn_batches(
++        width, flow_steps, seed, offset, policy);
++    offset += (flow_steps + 1) * sampling::torch_cuda_tensor_iterator_offset_blocks(width, policy);
++    initial.resize(width);
++    shifts.assign(flow_steps * width, 0.0f);
++    const size_t frames = width / channels;
++    for (size_t batch = 0; batch < flow_steps; ++batch) {
++        auto * dst = batch == 0 ? initial.data() : shifts.data() + (batch - 1) * width;
++        const auto * src = draws.data() + batch * width;
++        for (size_t frame = 0; frame < frames; ++frame)
++            for (size_t channel = 0; channel < channels; ++channel)
++                dst[frame * channels + channel] = src[channel * frames + frame];
++    }
++}
++}  // namespace
++
+ struct MingGenerator::Impl {
+     Impl(std::shared_ptr<const assets::TensorSource> source, const MingConfig & config,
+          core::ExecutionContext & execution, core::AttentionPreference attention)
+@@ -220,19 +243,24 @@ struct MingGenerator::Impl {
+         bool stopped = false;
+         float last_stop = 0.0f;
+         for (int64_t step = 0; step < budget; ++step) {
+-            auto noise = sampling::generate_torch_cuda_tensor_iterator_randn(patch_width_, options.seed, offset,
+-                policy, omni_ ? sampling::TorchRandnPrecision::Float32 : sampling::TorchRandnPrecision::BFloat16);
+-            offset += sampling::torch_cuda_tensor_iterator_offset_blocks(patch_width_, policy);
+-            if (omni_) {
+-                const auto channels_first = noise;
+-                const auto frames = patch_width_ / latent_dim_;
+-                for (int64_t frame = 0; frame < frames; ++frame)
+-                    for (int64_t channel = 0; channel < latent_dim_; ++channel)
+-                        noise[frame * latent_dim_ + channel] = channels_first[channel * frames + frame];
++            std::vector<float> noise, sde_noise;
++            if (omni_ && options.standalone_sound) {
++                draw_sound_noise(patch_width_, latent_dim_, options.seed, offset, policy, noise, sde_noise);
++            } else {
++                noise = sampling::generate_torch_cuda_tensor_iterator_randn(patch_width_, options.seed, offset,
++                    policy, omni_ ? sampling::TorchRandnPrecision::Float32 : sampling::TorchRandnPrecision::BFloat16);
++                offset += sampling::torch_cuda_tensor_iterator_offset_blocks(patch_width_, policy);
++                if (omni_) {
++                    const auto channels_first = noise;
++                    const auto frames = patch_width_ / latent_dim_;
++                    for (int64_t frame = 0; frame < frames; ++frame)
++                        for (int64_t channel = 0; channel < latent_dim_; ++channel)
++                            noise[frame * latent_dim_ + channel] = channels_first[channel * frames + frame];
++                }
++                sde_noise = sampling::generate_torch_cuda_tensor_iterator_randn(10 * patch_width_, options.seed, offset,
++                    policy, sampling::TorchRandnPrecision::BFloat16);
++                offset += sampling::torch_cuda_tensor_iterator_offset_blocks(10 * patch_width_, policy);
+             }
+-            const auto sde_noise = sampling::generate_torch_cuda_tensor_iterator_randn(10 * patch_width_, options.seed, offset,
+-                policy, sampling::TorchRandnPrecision::BFloat16);
+-            offset += sampling::torch_cuda_tensor_iterator_offset_blocks(10 * patch_width_, policy);
+             auto patch = flow_.sample(state.hidden, history, noise, sde_noise, options.cfg, options.sigma, options.temperature);
+             latents.insert(latents.end(), patch.begin(), patch.end());
+             if (on_patch) on_patch(patch);
+diff --git a/src/models/ming3_tts/session.cpp b/src/models/ming3_tts/session.cpp
+index e7f160e..e3a7be2 100644
+--- a/src/models/ming3_tts/session.cpp
++++ b/src/models/ming3_tts/session.cpp
+@@ -150,6 +150,8 @@ private:
+             prompt_options.controls.emplace("style", style);
+             prompt_options.omni_caption = true;
+         }
++        sampling.standalone_sound = omni && prompt_options.omni_audio_task == "sound" &&
++            !prompt_options.omni_caption && !(request.voice && request.voice->speaker && request.voice->speaker->audio);
+         const bool scene_speaker_only = runtime::parse_bool_option(
+             runtime::find_option(opts, {"omni_scene_speaker_only"}).value_or("false"),
+             "omni_scene_speaker_only");

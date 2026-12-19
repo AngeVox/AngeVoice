@@ -24,6 +24,7 @@ from ..contracts.errors import (
     OfflineAssetError,
     WorkerFailureEnvelope,
 )
+from .phase_timings import phase_span
 from .spec import EngineWorkerSpec, create_worker_engine
 from .watchdog import FIRST_AUDIO_SECONDS, CommandProgress, child_reporter, idle_seconds, reporting
 from ..resources.cpu_budget import configure_child_pools
@@ -203,7 +204,8 @@ class EngineProcessClient:
                 name=f"angevoice-{self.engine_id}-worker",
                 daemon=True,
             )
-            self._process.start()
+            with phase_span(self.engine_id, "parent_spawn"):
+                self._process.start()
             # Spawn has transferred its descriptors. Only the child produces
             # results: keeping the parent's writer open suppresses EOF when the
             # child exits partway through a frame, even with Queue.get(timeout).
@@ -309,7 +311,8 @@ class EngineProcessClient:
     def load(self, *, timeout: float) -> dict:
         scope = current_scope()
         reference = scope is not None and scope.reference_model == self.engine_id
-        value = self.request("load", {"reference": True} if reference else {}, timeout=timeout)
+        with phase_span(self.engine_id, "parent_load"):
+            value = self.request("load", {"reference": True} if reference else {}, timeout=timeout)
         return dict(value) if isinstance(value, dict) else {}
 
     def _render_reply(self, result: WorkerResult) -> WorkerResult:
@@ -869,18 +872,21 @@ def _render_offline(engine, command, payload, request_id, queue, cancel_flag):
 
 def _worker_main(config, spec: EngineWorkerSpec,
                  command_queue, result_queue, cancel_flag) -> None:
-    configure_child_pools(config)
     engine_id = spec.engine_id
+    with phase_span(engine_id, "child_pools"):
+        configure_child_pools(config)
     engine = None
 
     def ensure_engine(*, reference: bool):
         nonlocal engine
         if engine is None:
-            candidate = create_worker_engine(config, spec)
+            with phase_span(engine_id, "child_factory"):
+                candidate = create_worker_engine(config, spec)
             try:
                 # A reference-aware engine can avoid opening a throwaway preset session.
                 load = getattr(candidate, "load_reference", candidate.load) if reference else candidate.load
-                load()
+                with phase_span(engine_id, "child_load"):
+                    load()
             except BaseException:
                 try:
                     candidate.unload()
@@ -926,7 +932,8 @@ def _worker_main(config, spec: EngineWorkerSpec,
             failure_code = "engine_runtime_failed"
             queue_for_command = ReportingQueue(result_queue, current) if payload.pop("_report_runtime", False) else result_queue
             if command in {"synthesize", "synthesize_array"}:
-                _render_offline(current, command, payload, request_id, queue_for_command, cancel_flag)
+                with phase_span(engine_id, "child_render"):
+                    _render_offline(current, command, payload, request_id, queue_for_command, cancel_flag)
                 continue
             _admit_child_command(command, payload, cancel_flag)
             if command in {"load", "metadata"}:

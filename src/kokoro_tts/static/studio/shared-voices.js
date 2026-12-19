@@ -24,6 +24,9 @@ export function createSharedVoices(options) {
   let scope = '';
   let sources = [];
   let entries = [];
+  const duplicateNames = new Set();
+  const displayName = item => item.profile.name || item.profile.voice_id;
+  const nameKey = item => item.source.id + ':' + displayName(item);
   let selected = null;
   let generation = 0;
   let loading = false;
@@ -48,7 +51,9 @@ export function createSharedVoices(options) {
   function label({ source, profile }, withDuration = true) {
     const owner = source === library ? translate('profile.shared') : (source.name || source.id);
     const duration = withDuration && profile.duration_seconds ? ' · ' + Number(profile.duration_seconds).toFixed(1) + ' s' : '';
-    return owner + ' · ' + (profile.name || profile.voice_id) + duration;
+    const item = { source, profile };
+    const id = duplicateNames.has(nameKey(item)) ? ' · ' + profile.voice_id : '';
+    return owner + ' · ' + displayName(item) + id + duration;
   }
 
   const tooLong = () => limit > 0 && selected?.profile.duration_seconds > limit;
@@ -94,6 +99,13 @@ export function createSharedVoices(options) {
   }
 
   function renderOptions() {
+    duplicateNames.clear();
+    const names = new Set();
+    for (const entry of entries) {
+      const name = nameKey(entry);
+      if (names.has(name)) duplicateNames.add(name);
+      names.add(name);
+    }
     localeLabel = translate('profile.shared');
     const placeholder = entries.length || failed ? translate('profile.shared_none') : translate('profile.shared_empty');
     select.replaceChildren(new Option(placeholder, ''), ...entries.map(item => new Option(label(item), key(item))));

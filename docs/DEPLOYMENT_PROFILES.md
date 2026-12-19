@@ -42,6 +42,8 @@
 
 在 Studio 选择需要的模型。实际使用的设备以及回退到 CPU 的原因可在管理后台查看。[模型选择与使用](MODEL_RUNTIME.md)
 
+如果你在 Windows 上通过 Docker Desktop（WSL 2）运行，模型目录放在 Windows 盘符下时，第一次使用大模型可能要等更久。新部署可以把模型目录放在 WSL 的 Linux 文件系统里，再从 WSL 启动 Compose。已有安装请先备份，不用为了提速关闭权重校验。[Docker 的 WSL 文件存放建议](https://docs.docker.com/desktop/features/wsl/best-practices/#performance)
+
 ## 默认值与覆盖
 
 Compose 先读取 `docker/angevoice.env`，再读取可选的 `docker/angevoice.local.env`。各模式的 Compose `environment` 会覆盖同名的 `env_file` 设置，例如设备和播放缓冲。管理后台已保存的设置优先于环境变量。fnOS 使用应用包内的配置。

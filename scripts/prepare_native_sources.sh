@@ -38,3 +38,14 @@ for family in cosyvoice3 ming-omni; do
   git -C "$root/$family" apply --check "$progress_dir/$family-v1.patch"
   git -C "$root/$family" apply "$progress_dir/$family-v1.patch"
 done
+
+scene_dir=$(realpath -e "$(dirname -- "$0")/native-scene")
+(cd "$scene_dir" && echo 'afdbbb5ee2794a1d751ae58e3c6b4bc0fcd89aec3530c0daa451e43873501624  ming-omni-v1.patch' | sha256sum -c -)
+git -C "$root/ming-omni" apply --check "$scene_dir/ming-omni-v1.patch"
+git -C "$root/ming-omni" apply "$scene_dir/ming-omni-v1.patch"
+(cd "$scene_dir" && echo '5ee405ef2da5f777baf311970fbadeb5ee532a8420379f2287395a59d8b9a42e  ming-sound-v1.patch' | sha256sum -c -)
+git -C "$root/ming-omni" apply --check "$scene_dir/ming-sound-v1.patch"
+git -C "$root/ming-omni" apply "$scene_dir/ming-sound-v1.patch"
+# Copy the prepared spec, not the downloaded upstream version, into the bundle.
+cp -- "$root/ming-omni/model_specs/ming_omni_tts.json" "$root/model_specs/"
+(cd "$root" && echo '47dfb8b341ecb48fc72bd7782cdaf078411108266b82113a24089e6bcc8b528d  model_specs/ming_omni_tts.json' | sha256sum -c -)

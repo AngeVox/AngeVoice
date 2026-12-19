@@ -169,3 +169,70 @@ def test_disabled_stream_cannot_advertise_binary_audio(workbench):
     response = client.get("/v1/tts/capabilities?include_voices=false", headers=auth)
     models = response.json()["models"]
     assert models and all(not m["supports_stream"] and not m["supports_binary_stream"] for m in models)
+
+
+def test_shared_ming_scene_reaches_worker_and_partitions_cache(workbench, monkeypatch):
+    import json
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    import numpy as np
+    from kokoro_tts.engines.adapters.ming_omni import _Worker
+
+    client, auth, state = workbench
+    saved = client.post("/v1/voice-profiles/shared", headers=auth,
+                        data={"voice_id": "scene", "name": "QA", "prompt_text": "参考文本。"},
+                        files={"reference_audio": ("ref.wav", wav(), "audio/wav")})
+    assert saved.status_code == 200
+    adapter = state.model_manager.get_engine("ming-omni", load=False)
+    monkeypatch.setattr(state.model_manager, "borrow", lambda _: nullcontext(adapter))
+    worker = _Worker(adapter.settings, adapter.cfg)
+    captions = []
+
+    def render(operation, payload, **kwargs):
+        assert operation == "synthesize_array"
+        assert payload["mode"] == "speech_sound"
+        _, opts, pcm = worker._prepare(**payload)
+        assert pcm is not None
+        captions.append(json.loads(opts["omni_caption_json"])["audio_sequence"][0]["BGM"])
+        return np.zeros(44100, dtype=np.float32)
+
+    monkeypatch.setattr(adapter, "_worker", Mock(request=render))
+    for background, snr, hit in [("酒吧嘈杂声。", 0, False), ("酒吧嘈杂声。", 0, True),
+                                 ("雨声", 0, False), ("雨声", -10, False)]:
+        data = dict(model="ming-omni", voice="profile:shared:scene", text="你好。", speed="1",
+                    response_format="wav", omni_mode="speech_sound", omni_seed="42",
+                    omni_background=background, omni_snr_db=str(snr))
+        response = client.post("/api/tts", headers=auth, files={k: (None, v) for k, v in data.items()})
+        assert response.status_code == 200, response.text[:250]
+        row = state.request_info(response.headers["x-request-id"])
+        assert row["cache_hit"] is hit and row["background_requested"] is True
+        assert row["omni_mode"] == "speech_sound" and row["omni_snr_db"] == snr
+        assert background not in str(row)
+    assert [(c["ENV"], c["SNR"]) for c in captions] == [("酒吧嘈杂声。", 0), ("雨声", 0), ("雨声", -10)]
+
+
+def test_clone_worker_reads_only_the_validated_snapshot(tmp_path):
+    import hashlib
+    from kokoro_tts.prompt_audio import read_clone_reference
+
+    path = tmp_path / "reference.wav"
+    data = wav(8)
+    path.write_bytes(data)
+    identity = "profile:shared:qa:" + hashlib.sha256(data).hexdigest()
+
+    def read(limit=len(data)):
+        return read_clone_reference(path, identity, max_bytes=limit, max_seconds=8)
+
+    assert read() == data
+    with pytest.raises(HTTPException) as oversized:
+        read(len(data) - 1)
+    assert oversized.value.status_code == 413
+    path.write_bytes(wav(2))
+    with pytest.raises(HTTPException) as changed:
+        read()
+    assert changed.value.status_code == 409
+    path.unlink()
+    with pytest.raises(HTTPException) as removed:
+        read()
+    assert removed.value.status_code == 409

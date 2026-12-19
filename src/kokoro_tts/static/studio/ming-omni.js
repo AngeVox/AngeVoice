@@ -1,3 +1,5 @@
+import { bindSoundConversion } from './sound-conversion.js';
+import { createMingPromptFields } from './ming-prompt-fields.js';
 import { modelParameterSchema, modelSupportsVoiceClone } from './model-capabilities.js';
 
 // Request mode selection is independent from the transport and model cache.
@@ -16,7 +18,7 @@ export function mingOmniSelection(task, bg, background, style, seed, balance = 1
   }
   if (task === "read" && String(style || "").trim()) params.omni_style = String(style).trim();
   return { params, transport: mode === "speech" ? "streamable" : "offline",
-           clone: task === "clone", narration, mixed: mix, task,
+           clone: task === "clone", requiresTranscript: task === "clone" && !mix, narration, mixed: mix, task,
            textLimit: mode === "speech" ? Infinity : 240 };
 }
 
@@ -25,6 +27,8 @@ export function mingOmniSelection(task, bg, background, style, seed, balance = 1
 const taskFields = new Set(['omni_mode', 'omni_background', 'omni_style', 'omni_snr_db']);
 
 export function createOmniControls(els, engineParameters, t) {
+  const conversion = bindSoundConversion(els.form, els.text, t);
+  const prompts = createMingPromptFields(els.form, t);
   let task = null;
   let mixing = false;
   let style = false;
@@ -36,7 +40,7 @@ export function createOmniControls(els, engineParameters, t) {
     const selected = mingOmniSelection(task, mixing ? els.mingBackgroundType.value : 'none',
       els.mingBackground.value, style ? els.mingStyle.value : '', values.omni_seed, els.mingBalance.value);
     if (!balance) delete selected.params.omni_snr_db;
-    return { ...selected, params: { ...values, ...selected.params } };
+    return { ...selected, params: { ...values, ...selected.params, ...prompts.collect() } };
   }
 
   function sync(model) {
@@ -55,7 +59,10 @@ export function createOmniControls(els, engineParameters, t) {
     const first = buttons.find(button => options[button.value]);
     task = (buttons.find(button => button.checked && options[button.value]) || first)?.value;
     els.mingControls.hidden = els.mingOptions.hidden = !task;
-    engineParameters.render(task ? { ...model, parameter_schema: fields.filter(x => !taskFields.has(x.key)) } : model);
+    prompts.render(task, fields);
+    if (task !== "sound") conversion.invalidate();
+    const genericFields = fields.filter(x => !prompts.owns(x.key) && (!task || !taskFields.has(x.key)));
+    engineParameters.render({ ...model, parameter_schema: genericFields });
     if (!task) return null;
     for (const button of buttons) {
       button.disabled = button.parentElement.hidden = !options[button.value];
@@ -99,5 +106,5 @@ export function createOmniControls(els, engineParameters, t) {
     els.text.dataset.i18nAriaLabel = promptKey;
     return selected;
   }
-  return { selection, render };
+  return { selection, render, validate: prompts.validate, sourceChanged: conversion.sourceChanged, converting: conversion.pending };
 }

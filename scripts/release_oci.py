@@ -52,6 +52,16 @@ def _check_run(cid, config, profile):
         "MING_OMNI_STREAMING_ENABLED=true", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
         "MOSS_AUTO_FALLBACK_CPU=false", "ZIPVOICE_AUTO_FALLBACK_CPU=false", "ZIPVOICE_DOWNLOAD_ENABLED=false",
     ]
+    # Match the deployed worker topology. In-process renders lack worker receipts.
+    options.extend((
+        "KOKORO_PROCESS_ISOLATION_ENABLED=true", "ZIPVOICE_PROCESS_ISOLATION_ENABLED=true",
+        "MOSS_PROCESS_ISOLATION_ENABLED=true", "MOSS_PROCESS_ISOLATION_PROVIDERS=cpu,cuda",
+    ))
+    if profile in ("gpu", "legacy-gpu"):
+        options.extend((
+            "KOKORO_DEVICE=cuda", "MOSS_EXECUTION_PROVIDER=cuda", "MOSS_CUDA_ENABLED=true",
+            "ZIPVOICE_EXECUTION_PROVIDER=cuda", "ZIPVOICE_CUDA_ENABLED=true",
+        ))
     expected = " ".join(map(json.dumps, base))
     allowed = " ".join(map(json.dumps, options))
     fmt = (

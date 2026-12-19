@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from functools import partial
 from io import BytesIO
-from pathlib import Path
 from time import monotonic
 
 from fastapi import HTTPException
 
 from ...audio import encode_audio_segment
 from ...resources.cpu_budget import inference_threads
-from ...prompt_audio import validate_clone_reference
+from ...prompt_audio import read_clone_reference
 from ...native_seed import COSYVOICE3_SEED
 from ...workers.process_worker import OfflineCommandCancelled, EngineProcessClient
 from ...workers.spec import EngineWorkerSpec
@@ -171,24 +169,14 @@ class CosyVoice3Adapter:
         return []
 
     def _read_reference(self, prompt_audio_path, prompt_audio_id, prompt_text, cancel_check):
-        if not prompt_audio_path or not prompt_text:
+        if not prompt_audio_path or not (prompt_text or "").strip():
             raise HTTPException(status_code=400, detail="CosyVoice 3 需要参考录音和对应的朗读文本")
         if cancel_check is not None and cancel_check():
             raise HTTPException(status_code=499, detail="请求已取消")
-        # A profile may be replaced while this request is waiting for the model.
-        try:
-            limit = self.cfg.voice_upload_max_bytes
-            with Path(prompt_audio_path).open("rb") as handle:
-                reference = handle.read(limit + 1)
-            if len(reference) > limit:
-                raise HTTPException(status_code=413, detail="参考录音超过大小限制")
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=409, detail="参考录音已更改，请重试") from exc
-        if prompt_audio_id and hashlib.sha256(reference).hexdigest() != prompt_audio_id.rsplit(":", 1)[-1]:
-            raise HTTPException(status_code=409, detail="参考录音已更改，请重试")
-
-        validate_clone_reference(BytesIO(reference), max_seconds=reference_limit(self.cfg, self.public_id))
-        return reference
+        return read_clone_reference(
+            prompt_audio_path, prompt_audio_id, max_bytes=self.cfg.voice_upload_max_bytes,
+            max_seconds=reference_limit(self.cfg, self.public_id),
+        )
 
     def synthesize_array(
         self, text, voice="", speed=1.0, *, prompt_audio_path=None, prompt_audio_id="",

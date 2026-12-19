@@ -30,6 +30,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _completion_metadata(
+    request: SynthesisRequest, elapsed: float, size: int, cache_hit: bool | None,
+) -> dict[str, Any]:
+    """Allowlist diagnostics without copying prompts or recording data into history."""
+    fields: dict[str, Any] = {"elapsed_seconds": round(elapsed, 3), "bytes": size}
+    if cache_hit is not None:
+        fields["cache_hit"] = cache_hit
+    controls = request.engine_params
+    if "omni_mode" in controls:
+        fields["omni_mode"] = controls["omni_mode"]
+        if controls.get("omni_background"):
+            fields["background_requested"] = True
+            fields["omni_snr_db"] = controls.get("omni_snr_db", 10)
+    return fields
+
+
 class SynthesisService:
     def __init__(self, state: "ServiceState"):
         self.state = state
@@ -90,6 +106,17 @@ class SynthesisService:
         check()
         runtime_model_id = getattr(request, "runtime_model_id", "") or request.model_id
         prompt_key = self.state.prompt_audio_cache_id(request.model_id, request.condition.cache_audio_id)
+        cache_params = request.engine_params
+        cache_transcript = request.condition.prompt_text
+        if (
+            request.model_id == "ming-omni"
+            and request.condition.is_reference_conditioned
+            and cache_params.get("omni_mode") in {"speech_sound", "speech_music"}
+        ):
+            # These scenes use speaker identity only. Do not reuse pre-change audio or
+            # give the ignored transcript a different cache entry.
+            cache_params = {**cache_params, "_ming_reference_recipe": "speaker_only_v1"}
+            cache_transcript = ""
         key = self.state.cache_key(
             runtime_model_id,
             request.text,
@@ -97,9 +124,9 @@ class SynthesisService:
             request.speed,
             request.response_format,
             prompt_key,
-            request.condition.prompt_text,
+            cache_transcript,
             request.condition.revision,
-            request.engine_params,
+            cache_params,
         )
         cached = self.state.cache_get(key)
         if cached is not None:
@@ -133,9 +160,12 @@ class SynthesisService:
 
     def response_bytes(self, request: SynthesisRequest) -> tuple[bytes, str]:
         scope = current_scope()
-        return self.response_result(
+        result = self.response_result(
             request, cancel_check=scope.cancelled if scope else None, deadline=scope.deadline if scope else None,
-        ).as_response_tuple()
+        )
+        if scope is not None:
+            scope.cache_hit = result.metadata.get("cache_hit")
+        return result.as_response_tuple()
 
     def _is_cancelled(self, request: SynthesisRequest) -> bool:
         parent_id = getattr(request, "parent_request_id", "")
@@ -154,7 +184,7 @@ class SynthesisService:
         try:
             result = await observe(task, scope)
             scope.check()
-            return result, scope.pending_cache_key
+            return result, scope.pending_cache_key, scope.cache_hit
         except (asyncio.CancelledError, OfflineCommandCancelled, TimeoutError) as exc:
             stopping.set()
             total_expired = deadline is not None and time.monotonic() >= deadline
@@ -209,7 +239,7 @@ class SynthesisService:
         )
         try:
             try:
-                result, cache_key = await self._acquire_and_render(request, deadline, resources)
+                result, cache_key, cache_hit = await self._acquire_and_render(request, deadline, resources)
             except OfflineCommandCancelled as exc:
                 raise HTTPException(status_code=499, detail="请求已取消") from exc
             self.state.commit_synthesis(request.request_id, parent_id=getattr(request, "parent_request_id", ""),
@@ -218,7 +248,7 @@ class SynthesisService:
             if cache_key is not None:
                 self.state.cache_set(cache_key, result, text=request.text)
             elapsed = time.perf_counter() - start
-            done_extra = {"elapsed_seconds": round(elapsed, 3), "bytes": len(result[0])}
+            done_extra = _completion_metadata(request, elapsed, len(result[0]), cache_hit)
             if self.cfg.save_outputs:
                 try:
                     saved_path = await run_in_threadpool(

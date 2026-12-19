@@ -7,6 +7,7 @@ from typing import Any, Mapping
 
 from fastapi import HTTPException
 
+from .ming_asset_prompts import ASSET_KEYS, MUSIC_DURATION, MUSIC_FIELDS, SOUND_ENGLISH, asset_controls
 from ..native_seed import COSYVOICE3_SEED, MING_OMNI_SEED, SEED_MAX
 
 
@@ -70,6 +71,12 @@ class EngineParameterSchema:
                                 default=10, minimum=-10, maximum=30, strict_integer=True),
                 EngineParameter("omni_style", "string", "音色描述", "不上传参考音频时，描述语音音色。",
                                 max_length=240, advanced=False),
+                EngineParameter(SOUND_ENGLISH, "string", "英文音效描述", "仅独立音效可用，填写后代替原描述；不会自动翻译。",
+                                max_length=240, advanced=False),
+                *(EngineParameter(key, "string", label, "仅用于独立音乐，可用中文填写。",
+                                  max_length=120, advanced=False) for key, _, label in MUSIC_FIELDS),
+                EngineParameter(MUSIC_DURATION, "integer", "目标时长（秒）", "仅用于独立音乐，不保证精确时长。",
+                                minimum=1, maximum=30, strict_integer=True, advanced=False),
                 EngineParameter("omni_seed", "integer", "随机种子", "固定随机种子方便对比生成效果。",
                                 default=MING_OMNI_SEED, minimum=0, maximum=SEED_MAX, strict_integer=True,
                                 default_config_key="ming_omni_seed"),
@@ -198,4 +205,14 @@ class EngineParameterSchema:
                 parsed[key] = self._parse_string(value, spec)
             elif spec.value_type == "enum":
                 parsed[key] = self._parse_enum(value, spec)
+        return self._model_values(model_id, parsed)
+
+    @staticmethod
+    def _model_values(model_id, parsed):
+        if model_id == "ming-omni":
+            try:
+                asset_controls(parsed.get("omni_mode", "speech"), parsed)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            parsed = {k: v for k, v in parsed.items() if k not in ASSET_KEYS or v != ""}
         return parsed

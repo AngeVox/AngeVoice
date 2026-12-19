@@ -33,6 +33,7 @@ class CommandScope:
     waiting_until: float | None = None
     # Absolute IPC deadline, only set while a cancelled stream awaits its worker.
     draining_until: float | None = None
+    cache_hit: bool | None = None
 
     def checkpoint(self):
         # A process owner must drain cancellation under its lock; a local

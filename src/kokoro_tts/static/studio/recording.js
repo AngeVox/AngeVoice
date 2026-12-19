@@ -76,6 +76,7 @@ export function createReferenceRecorderController({
     if (!target) return;
     if (target.processor) target.processor.onaudioprocess = null;
     for (const track of target.stream?.getTracks() || []) {
+      if (target.onEnded) track.removeEventListener?.('ended', target.onEnded);
       try { track.stop(); } catch (_) { /* already released */ }
     }
     for (const node of [target.processor, target.source, target.silentGain]) {
@@ -176,15 +177,29 @@ export function createReferenceRecorderController({
       pending.processor = pending.context.createScriptProcessor(4096, 1, 1);
       pending.silentGain = pending.context.createGain();
       pending.silentGain.gain.value = 0;
-      const session = {
-        ...pending,
+      const session = Object.assign(pending, {
         chunks: [],
         sampleRate: pending.context.sampleRate,
         totalFrames: 0,
         maxFrames: Math.floor(pending.context.sampleRate * limit),
         autoStopping: false,
+      });
+      // Revoked permission or a disconnected device can end the track without
+      // a Stop click. Never replace a good reference with a partial recording.
+      session.onEnded = () => {
+        if (recorder !== session) return;
+        void stop({ discard: true });
+        onStatus(descriptor('studio.record.microphone_unavailable'), false);
+        onProgress(descriptor('studio.record.device_failed'), true);
       };
       recorder = session;
+      for (const track of session.stream.getTracks()) {
+        if (track.readyState === 'ended') {
+          session.onEnded();
+          return false;
+        }
+        track.addEventListener?.('ended', session.onEnded, { once: true });
+      }
       pending.processor.onaudioprocess = event => {
         if (recorder !== session) return;
         const active = session;

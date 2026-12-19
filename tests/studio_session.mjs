@@ -42,6 +42,7 @@ if (scenario === 'profiles') {
     reference_max_seconds: 7,
   });
   Object.assign(models[3], models[2], {id: 'cosyvoice3'});
+  models[4].speed_supported = false;
 }
 if (scenario === 'providers') {
   Object.assign(models[0], {provider: 'cuda', actual_provider: 'cpu', fallback: true});
@@ -107,7 +108,11 @@ Object.assign(globalThis, {
       }
     }
     if (scenario === 'shared-limit' && url === '/v1/voice-profiles?engine=shared') {
-      return Response.json({profiles: [{voice_id: 'long', duration_seconds: 9}]});
+      return Response.json({profiles: [
+        {voice_id: 'long', name: 'Alex', duration_seconds: 9},
+        {voice_id: 'second', name: 'Alex', duration_seconds: 9},
+        {voice_id: 'unique', name: 'Jo', duration_seconds: 4},
+      ]});
     }
     return Response.json({profiles: []});
   },
@@ -123,6 +128,14 @@ if (scenario === 'blocked') {
   });
 } else if (scenario === 'quota') {
   localStorage.setItem = () => { throw new DOMException('Storage full', 'QuotaExceededError'); };
+}
+
+if (scenario === 'profiles') {
+  globalThis.isSecureContext = true;
+  globalThis.AudioContext = class {};
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { mediaDevices: { getUserMedia: () => new Promise(() => {}) } },
+  });
 }
 
 const {applyLocale, translate: t} = await import('../src/kokoro_tts/static/common/i18n.js');
@@ -159,6 +172,15 @@ if (scenario === 'profiles') {
   model.value = 'cosyvoice3';
   model.dispatchEvent(new Event('change'));
   await settle();
+  el('speed').value = '1.3';
+  model.value = models[4].id;
+  model.dispatchEvent(new Event('change'));
+  assert.equal(el('speed').disabled, true);
+  assert.equal(el('speed-value').textContent, '1.0');
+  model.value = 'cosyvoice3';
+  model.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(el('speed').value, '1.3');
   model.value = 'zipvoice';
   model.dispatchEvent(new Event('change'));
   await settle();
@@ -170,6 +192,14 @@ if (scenario === 'profiles') {
   el('prompt-audio').dispatchEvent(new Event('change'));
   el('zipvoice-profile-id').value = 'demo';
   name.value = 'Original';
+  await click('record-reference-btn');
+  el('tts-form').dispatchEvent(new Event('submit'));
+  await click('preview-btn');
+  await click('zipvoice-save-profile');
+  assert.deepEqual(sent, {});
+  assert.equal(writes.length, 0);
+  assert.equal(el('progress-track').textContent, t('studio.record.finish_first'));
+  await click('stop-record-reference-btn');
   await click('zipvoice-save-profile');
   assert.equal(writes[0][3].get('reference_audio').name, 'ref.wav');
   assert.equal(writes[0][3].get('prompt_text'), 'Hello.');
@@ -330,6 +360,9 @@ if (scenario === 'profiles') {
   el('shared-open').dispatchEvent(new Event('click'));
   await settle();
   const picker = el('shared-voice');
+  assert.match(picker.options[1].textContent, /Alex · long/);
+  assert.match(picker.options[2].textContent, /Alex · second/);
+  assert.doesNotMatch(picker.options[3].textContent, /unique/);
   picker.value = 'profile:shared:long';
   picker.dispatchEvent(new Event('change'));
   model.value = models[2].id;

@@ -168,3 +168,19 @@ def test_optional_avx2_pair_is_pinned_and_never_partially_staged(native, tmp_pat
     manifest.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="Separate"):
         native.stage(tmp_path, tmp_path / "partial", native.digest(manifest), "cpu", "amd64")
+
+
+def test_rejects_ming_binary_with_only_progress_symbol(native, tmp_path, monkeypatch):
+    lib = tmp_path / native.LIB
+    lib.write_bytes(b"ming_omni_tts\0")
+    info = "".join(f"FUNC GLOBAL DEFAULT 1 audiocpp_{symbol}\n" for symbol in
+                   ("abi_version", "session_run", "angevoice_session_run_v1"))
+    info += "NEEDED [libc.so.6]\n"
+    monkeypatch.setattr(native.subprocess, "check_output", lambda *a, **kw: info)
+    with pytest.raises(ValueError, match="Missing Ming scene C API"):
+        native.check_build(lib, "ming-omni", "cpu")
+    info += "FUNC GLOBAL DEFAULT 1 audiocpp_angevoice_ming_scene_speaker_only_v1\n"
+    with pytest.raises(ValueError, match="Missing Ming sound sampler"):
+        native.check_build(lib, "ming-omni", "cpu")
+    info += "FUNC GLOBAL DEFAULT 1 audiocpp_angevoice_ming_sound_sampling_v1\n"
+    native.check_build(lib, "ming-omni", "cpu")

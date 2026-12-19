@@ -15,6 +15,11 @@ The source distribution includes scripts/native-progress/cosyvoice3-v1.patch
 and scripts/native-progress/ming-omni-v1.patch. These patches add an optional
 callback that runs synchronously for each decoded offline audio segment with
 PCM samples. It does not deliver audio or signal that synthesis is complete.
+scripts/native-scene/ming-omni-v1.patch adds speaker-only conditioning for
+reference-backed Ming scenes. Ordinary voice cloning keeps its acoustic history.
+scripts/native-scene/ming-sound-v1.patch changes the noise sequence and
+final solver output for standalone Ming-Omni sound effects only.
+Cached clone references account for the random seed and generator offset.
 The original copyright and license notices are unchanged.
 The Legacy GPU build changes the CMake CUDA Toolkit requirement from 12.0
 to 11.8 in a temporary source copy. See scripts/build_native_cuda.sh.

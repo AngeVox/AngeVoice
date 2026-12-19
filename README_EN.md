@@ -42,6 +42,8 @@ If you prefer manual Compose, choose one of these directories instead of using t
 | GPU | `docker/gpu` | `8101` | x86-64 with an NVIDIA GPU |
 | Legacy GPU | `docker/legacy-gpu` | `8102` | x86-64 when the standard GPU image is incompatible with the driver or runtime. |
 
+Both GPU images target multiple NVIDIA generations. Compatibility depends on the model, driver and runtime. See the [GPU build targets](docs/DEPENDENCY_SECURITY.md#nvidia-显卡兼容范围).
+
 On ARM64, select `cpu` even if the installer detects NVIDIA hardware. Example for CPU mode:
 
 ```bash
@@ -85,7 +87,9 @@ Before upgrading or switching modes, back up **models, prompts, outputs, credent
 | `moss` | Preset voices and reference-audio cloning | Clear single-speaker recording; mixed-language quality remains limited |
 | `zipvoice` | Reference cloning and long text | Recording plus its transcript, or a saved Voice Profile |
 | `cosyvoice3` (weights on demand) | Clone a voice with sentence-by-sentence playback | Recording plus its transcript, or a saved Voice Profile |
-| `ming-omni` (weights on demand) | Read aloud, clone a voice, create music or sound effects, or add background audio | [Runtime included in release images; weights are downloaded as needed](docs/MODEL_RUNTIME.md#使用-ming-omni). For cloning, supply up to 8 seconds of speech and its transcript. |
+| `ming-omni` (weights on demand) | Read aloud, clone a voice, create music or sound effects, or try speech with background audio (experimental) | [Runtime included in release images; weights are downloaded as needed](docs/MODEL_RUNTIME.md#使用-ming-omni). Use up to 8 seconds of speech. Include the transcript for ordinary cloning. It is optional for scenes with background audio. |
+
+Use English for standalone Ming-Omni sound effects. Chinese prompts may produce noise or unrelated audio. Select **Convert to English** in Studio to try a built-in phrase or an installed browser translator. Review the English field before generating.
 
 Docker and fnOS enable all five models by default. Kokoro is selected first. Release images include the CosyVoice 3 and Ming-Omni runtimes and the Ming model specification. Download weights only for the models you use. [Model setup](docs/MODEL_RUNTIME.md)
 

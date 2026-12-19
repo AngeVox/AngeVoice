@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import time
+from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
 
@@ -181,6 +182,21 @@ def validate_reference_audio_duration(source: str | Path | BinaryIO, *, max_seco
             detail=f"参考录音最长支持 {float(max_seconds):g} 秒，当前 {duration:.2f} 秒。请裁剪后重试。",
         )
     return duration
+
+
+def read_clone_reference(path: str | Path, audio_id: str, *, max_bytes: int, max_seconds: float) -> bytes:
+    """Check the exact bytes sent to a worker, even after a queued profile change."""
+    try:
+        with Path(path).open("rb") as handle:
+            content = handle.read(max_bytes + 1)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=409, detail="参考录音已更改，请重试") from exc
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail="参考录音超过大小限制")
+    if audio_id and hashlib.sha256(content).hexdigest() != audio_id.rsplit(":", 1)[-1]:
+        raise HTTPException(status_code=409, detail="参考录音已更改，请重试")
+    validate_clone_reference(BytesIO(content), max_seconds=max_seconds)
+    return content
 
 
 def validate_clone_reference(source: str | Path | BinaryIO, *, max_seconds: float) -> float:

@@ -42,6 +42,8 @@ bash scripts/install.sh
 | GPU | `docker/gpu` | `8101` | x86-64 设备有 NVIDIA 显卡时优先选 |
 | 旧显卡兼容模式 | `docker/legacy-gpu` | `8102` | x86-64 标准 GPU 模式因驱动或运行库不兼容而无法使用时再选 |
 
+两种 GPU 镜像均支持多代 NVIDIA 显卡。可用范围随模型、驱动及运行库而异，详见[显卡兼容范围](docs/DEPENDENCY_SECURITY.md#nvidia-显卡兼容范围)。
+
 ARM64 请手动选 `cpu`，即使检测到 NVIDIA 显卡也是如此。下面以 CPU 为例：
 
 ```bash
@@ -85,7 +87,9 @@ angevoice serve --host 127.0.0.1 --port 8100
 | `moss` | 预置音色与参考音频克隆 | 清晰单人录音；中英混合仍有已知质量限制 |
 | `zipvoice` | 参考克隆与长文本 | 录音及对应文本，或已保存音色 |
 | `cosyvoice3`（权重按需下载） | 克隆音色，支持分句播放 | 录音及对应文本，或已保存音色 |
-| `ming-omni`（权重按需下载） | 朗读、克隆、生成音乐和音效，或给人声加背景 | [按任务选择输入内容](docs/MODEL_RUNTIME.md#使用-ming-omni)，正式镜像已内置运行库 |
+| `ming-omni`（权重按需下载） | 朗读、克隆、生成音乐和音效，或尝试生成带背景的人声（实验性） | [按任务选择输入内容](docs/MODEL_RUNTIME.md#使用-ming-omni)，正式镜像已内置运行库 |
+
+Ming-Omni 独立音效建议用英文描述。中文输入可能生成杂音或无关声音，可在工作台点「转成英文」并核对结果。
 
 Docker 和飞牛默认启用五个模型，第一次试听用 Kokoro。CosyVoice 3 和 Ming-Omni 的运行库已随镜像安装，只需下载你要用的模型权重。
 

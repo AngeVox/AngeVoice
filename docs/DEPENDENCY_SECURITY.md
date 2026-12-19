@@ -31,6 +31,17 @@ TorchAudio 2.11 支持 Torch 2.13，音频读写使用 TorchCodec 和 FFmpeg。�
 
 资料：[TorchAudio 官方矩阵](https://docs.pytorch.org/audio/stable/installation.html)、[TorchCodec 兼容表](https://github.com/meta-pytorch/torchcodec#compatibility-with-torch-versions)、[ONNX Runtime CUDA 依赖](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)、[setuptools 更新](https://setuptools.pypa.io/en/stable/history.html#v83-0-0)。
 
+## NVIDIA 显卡兼容范围
+
+Legacy 适合仍需 CUDA 11.8 的旧显卡和驱动环境。两种 GPU 镜像均面向 x86-64 主机，实际支持还取决于显卡、驱动和所选模型。
+
+| 2.7.3 运行库 | 标准 GPU | Legacy GPU |
+|---|---|---|
+| CosyVoice 3 和 Ming-Omni 的 audio.cpp 原生编译目标 | SM 50、52、60、61、70、75、80、86、89、90 | 同标准 GPU |
+| PyTorch 声明的编译目标 | SM 50、60、70、75、80、86、90 | SM 37、50、60、70、75、80、86、90 |
+
+编译目标只反映对应组件的构建范围。MOSS 还依赖 ONNX Runtime 的 CUDA 支持。即使其中一项支持某张显卡，也不能据此推断五个模型全部可用。请在目标设备上检查各模型生成时的实际设备及回退状态。
+
 ## Python 与模型资产风险
 
 下表列出仍值得关注的上游安全公告。使用前请以已安装的包版本和当前公告为准。
