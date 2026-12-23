@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
-from .engines.native_weights import checkpoint_download_links
+from .engines.native_weights import checkpoint_download_links, prepare_weights
 from .kokoro_assets import has_valid_kokoro_local_assets
 from .model_sources import (
     ensure_kokoro_model_dir,
@@ -36,6 +37,8 @@ class ModelAssetService:
 
     def __init__(self, cfg):
         self.cfg = cfg
+        self._download_lock = Lock()
+        self._downloads: dict[str, str] = {}
         cuda_manifest = Path(__file__).with_name("zipvoice") / "assets_manifest_cuda.json"
         requested = str(getattr(cfg, "zipvoice_execution_provider", "cpu") or "cpu").strip().lower()
         self.zipvoice = ZipVoiceAssetManager(cfg, manifest_path=cuda_manifest if requested == "cuda" else None)
@@ -85,6 +88,34 @@ class ModelAssetService:
             "models": models,
         }
 
+    def download_status(self) -> dict[str, str]:
+        with self._download_lock:
+            return self._downloads.copy()
+
+    def queue_download(self, model_id, models, registry, schedule) -> bool:
+        """Only install an absent, configured checkpoint for an enabled model."""
+        guide = self.setup_guides(models, registry).get(model_id, {})
+        if not guide.get("can_download"):
+            return False
+        settings = registry.native_settings_for(model_id)
+        with self._download_lock:
+            if self._downloads.get(model_id) == "running":
+                return True
+            self._downloads[model_id] = "running"
+        schedule(self._download, model_id, settings)
+        return True
+
+    def _download(self, model_id, settings):
+        try:
+            prepare_weights(settings.weights_checkpoint, settings.weights, config=self.cfg)
+        except Exception:
+            logger.exception("Could not install model weights for %s", model_id)
+            result = "failed"
+        else:
+            result = "complete"
+        with self._download_lock:
+            self._downloads[model_id] = result
+
     def setup_guides(self, models, registry) -> dict[str, dict[str, Any]]:
         guides = {}
         for model in models:
@@ -107,6 +138,7 @@ class ModelAssetService:
                 if self.cfg.model_source == "offline":
                     guide["offline"] = True
                 else:
+                    guide["can_download"] = True
                     guide["prepare_command"] = f"angevoice prepare-weights {model_id}"
             guides[model_id] = guide
         return guides

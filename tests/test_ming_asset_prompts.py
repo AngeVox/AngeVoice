@@ -27,7 +27,8 @@ def routes(tmp_path, monkeypatch):
             renders.append((text, dict(options)))
             return FloatPCM(np.ones(20, dtype=np.float32).tobytes(), 44100, 1)
         worker.model = SimpleNamespace(
-            runtime=SimpleNamespace(supports_ming_scene_speaker_only=lambda: True),
+            runtime=SimpleNamespace(supports_ming_scene_speaker_only=lambda: True,
+                                    supports_ming_music_budget=lambda: True),
             get_session=lambda **kw: SimpleNamespace(render=render),
         )
         def request(cmd, payload, **kw):
@@ -62,7 +63,7 @@ def test_structured_music_form_and_original_json(routes):
                   omni_music_theme="节日", omni_music_duration_seconds="20")
     assert client.post("/api/tts", data={**base, **fields}).status_code == 200
     assert renders[-1][0] == " Genre: 电子舞曲. Mood: 自信 / 坚定. Instrument: 架子鼓. Theme: 节日. Duration: 20s."
-    assert renders[-1][1]["max_tokens"] == "400"
+    assert renders[-1][1]["max_tokens"] == "63"
     assert client.post("/api/tts", data={**base, "omni_music_mood": "放松"}).status_code == 200
     assert renders[-1][0] == " Genre: 摇滚. Mood: 放松. Instrument:  Theme:  Duration: 30s."
 
@@ -106,3 +107,35 @@ def test_reference_scene_http_does_not_require_or_cache_by_transcript(routes):
     assert call("speech", "应该保留的参考文字").status_code == 200
     assert renders[-1][1]["reference_text"] == "应该保留的参考文字"
     assert "omni_scene_speaker_only" not in renders[-1][1]
+
+
+@pytest.mark.parametrize("seconds,steps", [(1, 4), (8, 25), (10, 32), (20, 63), (30, 94), (None, 94)])
+@pytest.mark.parametrize("modern", [True, False])
+def test_music_budget_and_fade(seconds, steps, modern):
+    duration = seconds or 30
+    limit = duration * 44100
+    raw = np.full(steps * 14112 if modern else 31 * 44100, 0.5, dtype=np.float32)
+    raw[limit:] = 2.0  # excess peaks must not attenuate the retained audio
+
+    def render(text, *, options, reference):
+        assert options["max_tokens"] == (str(steps) if modern else "400")
+        assert f"Duration: {duration}s." in text
+        return FloatPCM(raw.tobytes(), 44100, 1)
+
+    worker = _Worker(SimpleNamespace(provider="cpu"), TTSConfig())
+    worker.model = SimpleNamespace(
+        runtime=SimpleNamespace(supports_ming_music_budget=lambda: modern),
+        get_session=lambda **_: SimpleNamespace(render=render),
+    )
+    samples = worker.synthesize_array(text="Classical", style="", seed=1895, mode="music",
+        reference=None, transcript="", asset_options={"omni_music_duration_seconds": seconds} if seconds else {})
+    assert len(samples) == limit and samples[-1] == 0
+    assert np.all(samples[:-4410] == 0.5)
+    assert np.all(np.diff(samples[-4410:]) < 0)
+
+
+def test_short_music_is_not_padded_or_faded():
+    from kokoro_tts.engines.adapters.ming_omni import _finish_music
+
+    samples = np.full(44100 - 1, 0.25, dtype=np.float32)
+    assert _finish_music(samples, {"omni_music_duration_seconds": 1}) is samples

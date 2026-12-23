@@ -31,6 +31,7 @@ const healthLabel = new Element();
 el('health-pill').querySelector = () => healthLabel;
 const storage = new Map([['angevoice.locale.v1', 'zh-CN']]);
 const scenario = process.argv[2];
+const restored = '文'.repeat(999) + '𠀀尾';
 const protectedCatalog = scenario === 'protected-catalog';
 const models = Array.from({length: 6}, (_, i) => ({
   id: 'fixture-' + i, available: i !== 1, loaded: true, modes: ['preset_voice'], voices: ['zf_test'],
@@ -43,9 +44,25 @@ if (scenario === 'profiles') {
   });
   Object.assign(models[3], models[2], {id: 'cosyvoice3'});
   models[4].speed_supported = false;
+  Object.assign(models[5], {
+    id: 'ming-omni', modes: ['voice_clone', 'background_mix', 'voice_design'],
+    reference_max_seconds: 8, parameter_schema: [
+      {key: 'omni_mode', choices: ['speech', 'speech_sound']}, {key: 'omni_background'},
+    ],
+  });
+  const tasks = ['read', 'clone'].map(value => Object.assign(new Element(), {
+    value, name: 'ming-task', parentElement: new Element(), checked: value === 'clone',
+  }));
+  el('ming-omni-controls').querySelectorAll = () => tasks;
+  const summary = new Element();
+  el('ming-scene').querySelector = () => summary;
+  el('ming-background-type').value = 'none';
 }
 if (scenario === 'providers') {
   Object.assign(models[0], {provider: 'cuda', actual_provider: 'cpu', fallback: true});
+}
+if (scenario === 'model') {
+  Object.assign(models.at(-1), {id: 'moss', voices: ['Junhao', 'Yunfei'], modes: ['preset_voice', 'voice_clone']});
 }
 if (scenario === 'logout') models[0].modes.push('voice_clone');
 if (scenario === 'shared-limit') {
@@ -68,7 +85,9 @@ Object.assign(globalThis, {
   window: globalThis, location: new URL('http://studio.invalid/'),
   addEventListener() {}, setTimeout() {}, setInterval(fn) { poll = fn; },
   localStorage: { getItem: key => storage.get(key), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
-  sessionStorage: { getItem() {}, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem(key) {
+    if (scenario === 'model' && key === 'angevoice.composeDraft.v1') return restored;
+  }, setItem() {}, removeItem() {} },
   Option: class extends Element { constructor(text, value) { super(); this.textContent = text; this.value = value; } },
   async fetch(url, options) {
     requests.push(url);
@@ -91,6 +110,10 @@ Object.assign(globalThis, {
     }
     if (url === '/api/tts') {
       sent.http = options.body.get('model');
+      if (scenario === 'model') sent.upload = options.body.has('prompt_audio');
+      if (scenario === 'profiles') {
+        sent.reference = options.body.has('prompt_audio') || options.body.has('prompt_text');
+      }
       return Response.json({}, {status: 503}); // do not play audio
     }
     if (scenario === 'profiles') {
@@ -118,7 +141,11 @@ Object.assign(globalThis, {
   },
   WebSocket: class {
     constructor() { queueMicrotask(() => this.onopen()); }
-    send(body) { sent.ws = JSON.parse(body).model; }
+    send(body) {
+      const data = JSON.parse(body);
+      sent.ws = data.model;
+      if (scenario === 'model') sent.streamingVoice = data.voice;
+    }
   },
 });
 
@@ -149,6 +176,11 @@ function submitAccess() {
 }
 if (scenario === 'profiles') {
   const click = async id => { el(id).dispatchEvent(new Event('click')); await settle(); };
+  function changeInForm(target) {
+    const event = new Event('change');
+    Object.defineProperty(event, 'target', {value: target});
+    el('tts-form').dispatchEvent(event);
+  }
   const name = el('zipvoice-profile-name'), remove = el('zipvoice-delete-profile');
   assert.equal(el('model-guide').textContent, t('guide.preset'));
   const voices = models[0].voices;
@@ -162,6 +194,20 @@ if (scenario === 'profiles') {
   assert.equal(el('voice-field').hidden, false);
   assert.equal(el('voice-panel').hidden, false);
   assert.equal(el('voice').value, voices[0]);
+  model.value = 'ming-omni';
+  model.dispatchEvent(new Event('change'));
+  await settle();
+  await click('record-reference-btn');
+  assert.equal(el('stop-record-reference-btn').disabled, false);
+  el('ming-background-type').value = 'sound';
+  changeInForm(el('ming-background-type'));
+  assert.equal(el('ming-background-field').hidden, false);
+  assert.equal(el('stop-record-reference-btn').disabled, false);
+  const [read, clone] = el('ming-omni-controls').querySelectorAll('input');
+  clone.checked = false;
+  read.checked = true;
+  changeInForm(read);
+  assert.equal(el('stop-record-reference-btn').disabled, true);
   model.value = models[2].id;
   model.dispatchEvent(new Event('change'));
   await settle();
@@ -190,6 +236,19 @@ if (scenario === 'profiles') {
   assert.equal(el('prompt-text').value, 'Hello.');
   el('prompt-audio').files = [Object.assign(new Blob(['audio']), {name: 'ref.wav'})];
   el('prompt-audio').dispatchEvent(new Event('change'));
+  model.value = models[0].id;
+  model.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(el('clear-prompt-audio').disabled, false);
+  el('stream-toggle').checked = false;
+  el('tts-form').dispatchEvent(new Event('submit'));
+  await settle();
+  assert.deepEqual(sent, {http: models[0].id, reference: false});
+  delete sent.http;
+  delete sent.reference;
+  model.value = 'zipvoice';
+  model.dispatchEvent(new Event('change'));
+  await settle();
   el('zipvoice-profile-id').value = 'demo';
   name.value = 'Original';
   await click('record-reference-btn');
@@ -413,6 +472,16 @@ if (scenario === 'profiles') {
     assert.notEqual(el('generate-btn').textContent, before);
     assert.equal(el('generate-btn').textContent, t('action.generate'));
   }
+  if (scenario === 'model') {
+    assert.equal(text.value, restored);
+    el('tts-form').dispatchEvent(new Event('submit'));
+    await settle();
+    assert.deepEqual(sent, {});
+    assert.equal(el('progress-track').textContent, t('studio.compose.too_long', {limit: 1000}));
+    text.value = restored.slice(0, -1);
+    text.dispatchEvent(new Event('input'));
+    assert.equal(el('char-count').textContent, '1000');
+  }
   const choice = models.at(-1).id;
   model.value = choice;
   model.dispatchEvent(new Event('change'));
@@ -420,11 +489,28 @@ if (scenario === 'profiles') {
   await poll();
   assert.equal(model.options[0].textContent, models[0].name);
   assert.equal(model.value, choice);
+  if (scenario === 'model') {
+    const file = Object.assign(new Blob(['wav']), {name: 'my.wav'});
+    el('prompt-audio').files = [file];
+    el('prompt-audio').dispatchEvent(new Event('change'));
+    await poll();
+    assert.equal(el('voice').value, '');
+    el('stream-toggle').checked = false;
+    el('tts-form').dispatchEvent(new Event('submit'));
+    await settle();
+    assert.equal(sent.upload, true);
+    el('voice').value = 'Yunfei';
+    el('voice').dispatchEvent(new Event('change'));
+    await poll();
+    assert.equal(el('voice').value, 'Yunfei');
+  }
   for (const stream of [false, true]) {
     el('stream-toggle').checked = stream;
     el('tts-form').dispatchEvent(new Event('submit'));
     await settle();
   }
-  assert.deepEqual(sent, {http: choice, ws: choice});
+  if (scenario === 'model') {
+    assert.deepEqual(sent, {http: choice, upload: false, ws: choice, streamingVoice: 'Yunfei'});
+  } else assert.deepEqual(sent, {http: choice, ws: choice});
   assert(!requests.some(url => new URL(url, location).pathname === '/v1/models/switch'));
 }

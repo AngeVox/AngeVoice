@@ -497,3 +497,33 @@ def test_admin_undo_after_failed_readback_uses_the_acknowledged_value():
     )
     assert result["undo"] == "80" and result["before"] == 80
     assert result["errors"] == ["error.config_integer_range"] * 3 + [""]
+
+
+def test_native_weight_action_is_distinct_from_manual_download():
+    result = _node(
+        f"""
+        import {{ modelsHtml }} from {json.dumps(MODULE.as_uri())};
+        {COPY}
+        const labels = {{...copy, assetSetup: {{
+          install:'Save on server', running:'In progress', destination:'Stored on server',
+          failed:'Retry', download:()=> 'Manual', providers:{{huggingface:'HF'}},
+          steps:{{}}, offline:'Offline'
+        }}}};
+        const model = {{id:'ming-omni', available:false, availability_reason:'missing_weights',
+                        asset_repair_supported:false}};
+        function card(state, offline=false) {{
+          return modelsHtml({{
+            models:[model], asset_setup:{{'ming-omni':{{can_download:!offline,offline}}}},
+            asset_downloads:{{'ming-omni':state}},
+            asset_distribution:{{'ming-omni':{{weight_sources:{{huggingface:'https://huggingface.co/test'}}}}}}
+          }},labels);
+        }}
+        console.log(JSON.stringify({{ready:card(),running:card('running'),failed:card('failed'),offline:card('',true)}}));
+        """
+    )
+    assert 'data-asset-download="ming-omni"' in result["ready"]
+    assert result["ready"].index("Save on server") < result["ready"].index("Manual")
+    assert 'href="https://huggingface.co/test"' in result["ready"]
+    assert 'type="button" disabled' in result["running"] and "In progress" in result["running"]
+    assert "Retry" in result["failed"]
+    assert "data-asset-download" not in result["offline"] and "Manual" in result["offline"]

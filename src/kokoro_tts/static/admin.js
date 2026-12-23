@@ -82,6 +82,10 @@ function currentAdminPresentationCopy() {
       zipvoice_assets_offline: t('error.zipvoice_assets_offline'),
     },
     assetSetup: {
+      install: t('action.install_weights'),
+      running: t('presentation.weight_running'),
+      destination: t('presentation.weight_destination'),
+      failed: t('presentation.weight_failed'),
       steps: {
         invalid_provider: ({provider_env}) => t('presentation.asset_setup_provider', {name: provider_env}),
         cpu_only_profile: ({provider_env}) => t('presentation.asset_setup_cpu', {name: provider_env}),
@@ -188,6 +192,7 @@ async function api(path, options = {}) {
       const payload = JSON.parse(body);
       const detail = payload.detail;
       switch (detail?.code) {
+        case 'weight_download_unavailable': message = t('error.weight_unavailable'); break;
         case 'zipvoice_assets_offline': message = t('error.zipvoice_assets_offline'); break;
         case 'browser_origin_forbidden': message = t('error.browser_origin_forbidden'); break;
         case 'invalid_config_value': message = t('error.invalid_config_value'); break;
@@ -1090,6 +1095,7 @@ const statusRefresh = createResourceRefresh({
   load: signal => api('/admin/api/status', {signal}),
   apply(status) {
     lastData = status;
+    watchDownloads(status.asset_downloads);
     syncPreloadModels();
     renderMetrics(status);
     renderModels(status);
@@ -1190,6 +1196,35 @@ async function checkAsset(modelId) {
       : issue || t('toast.asset_check_missing', { model: modelId }),
     !asset.ready,
   );
+}
+
+let downloadTimer;
+function watchDownloads(states = {}) {
+  clearTimeout(downloadTimer);
+  const active = Object.keys(states).filter(id => states[id] === 'running');
+  if (!active.length) return;
+  downloadTimer = setTimeout(async () => {
+    try {
+      const next = await api('/admin/api/assets/downloads');
+      if (active.some(id => next[id] !== 'running')) {
+        await statusRefresh.refresh();
+      } else {
+        watchDownloads(next);
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }, 5000);
+}
+
+async function installWeights(modelId, button) {
+  button.disabled = true;
+  try {
+    await api(`/admin/api/assets/${encodeURIComponent(modelId)}/download`, {method: 'POST'});
+  } finally {
+    button.disabled = false;
+    await statusRefresh.refresh();
+  }
 }
 
 async function repairAsset(modelId) {
@@ -1305,6 +1340,7 @@ document.addEventListener('click', async event => {
     if (unloadId) await unloadModel(unloadId, false);
     if (forceUnloadId) await unloadModel(forceUnloadId, true);
     if (assetCheckId) await checkAsset(assetCheckId);
+    if (target.dataset.assetDownload) await installWeights(target.dataset.assetDownload, target);
     if (assetRepairId) await repairAsset(assetRepairId);
     if (group) {
       activeGroup = group;

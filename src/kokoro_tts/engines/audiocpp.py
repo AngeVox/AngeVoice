@@ -126,6 +126,10 @@ class AudioCppRuntime:
         symbol = "angevoice_ming_scene_speaker_only_v1"
         return hasattr(self._api, f"audiocpp_{symbol}") and self._bind(symbol, c.c_int)() == 1
 
+    def supports_ming_music_budget(self) -> bool:
+        symbol = "angevoice_ming_music_budget_v1"
+        return hasattr(self._api, f"audiocpp_{symbol}") and self._bind(symbol, c.c_int)() == 1
+
     def run_offline(self, session, request, result):
         """A v1 callback is borrowed only for this synchronous call, never stored on the session."""
         if self.synthesis_progress == "opaque":

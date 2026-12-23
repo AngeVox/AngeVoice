@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import HTMLResponse, Response
@@ -126,6 +126,7 @@ def create_admin_router(state: ServiceState) -> APIRouter:
         return {
             "current_model": state.model_manager.current_model_id,
             "models": models,
+            "asset_downloads": model_assets.download_status(),
             "asset_setup": model_assets.setup_guides(models, state.model_manager.registry),
             "asset_distribution": model_assets.weight_distribution(models, state.model_manager.registry),
             "cache_items": state.cache_size(),
@@ -287,6 +288,17 @@ def create_admin_router(state: ServiceState) -> APIRouter:
             media_type="application/zip",
             headers={"Content-Disposition": 'attachment; filename="angevoice-diagnostics.zip"'},
         )
+
+    @router.get("/admin/api/assets/downloads")
+    def download_status(_=Depends(verify_admin)):
+        return model_assets.download_status()
+
+    @router.post("/admin/api/assets/{model_id}/download", status_code=202)
+    def download_weights(model_id: str, tasks: BackgroundTasks, _=Depends(verify_admin)):
+        manager = state.model_manager
+        if not model_assets.queue_download(model_id, manager.list_models(), manager.registry, tasks.add_task):
+            raise HTTPException(status_code=409, detail={"code": "weight_download_unavailable"})
+        return {"model": model_id, "status": "running"}
 
     async def _repair_assets(model_id: str, *, force: bool = False) -> dict:
         try:

@@ -369,3 +369,81 @@ def test_admin_storage_failure_does_not_enable_bootstrap(tmp_path, monkeypatch):
         recovered = client.get("/admin/api/security", headers=basic("saved-operator", "QA-Persisted-123"))
         assert recovered.status_code == 200
         assert recovered.json()["admin_auth_source"] == "persisted_hash"
+
+def test_admin_downloads_install_verified_native_weights(monkeypatch, tmp_path):
+    import hashlib
+    from dataclasses import replace
+    from kokoro_tts.engines import cosyvoice3_assets, native_weights
+    from kokoro_tts.engines.ming_omni_assets import MingOmniSettings
+
+    monkeypatch.setenv("ANGEVOICE_ADMIN_PASSWORD", "Fixture-Pass-2026")
+    monkeypatch.setenv("ANGEVOICE_NATIVE_PROVIDER", "cuda")
+    monkeypatch.setenv("ANGEVOICE_NATIVE_ROOT", str(tmp_path / "runtime"))
+    monkeypatch.setenv("ANGEVOICE_MODELS_ROOT", str(tmp_path / "models"))
+    payload = b"QA checkpoint"
+    monkeypatch.setattr(cosyvoice3_assets, "WEIGHTS_BYTES", len(payload))
+    targets = {}
+    for key, cls in [("cosyvoice3", cosyvoice3_assets.CosyVoice3Settings), ("ming-omni", MingOmniSettings)]:
+        monkeypatch.setattr(cls, "weights_checkpoint", replace(
+            cls.weights_checkpoint, size=len(payload), sha256=hashlib.sha256(payload).hexdigest()))
+        settings = cls.from_env()
+        targets[key] = settings.weights
+        for path in (settings.library, getattr(settings, "spec", None)):
+            if path:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"test")
+
+    attempts = []
+    def fetch(source, location, *, staging, candidate):
+        attempts.append(source)
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_bytes(payload if valid else b"damaged")
+
+    monkeypatch.setattr(native_weights, "_fetch_checkpoint", fetch)
+    monkeypatch.setattr(native_weights, "resolve_model_source", lambda config, **kw: "modelscope")
+    cfg = TTSConfig(admin_enabled=True, enabled_models=["kokoro", *targets], default_model="kokoro",
+                    model_idle_timeout_seconds=0, admin_credentials_file=tmp_path / "credentials.json",
+                    runtime_config_file=tmp_path / "config.json")
+    headers = basic("admin", "Fixture-Pass-2026")
+    with TestClient(create_app(config=cfg, engine=fake_engine())) as client:
+        status = "/admin/api/assets/downloads"
+        assert client.get(status).status_code == 401
+        assert client.post("/admin/api/assets/kokoro/download", headers=headers).status_code == 409
+        for key, target in targets.items():
+            url = f"/admin/api/assets/{key}/download"
+            assert client.post(url).status_code == 401
+            cfg.model_source = "offline"
+            assert client.post(url, headers=headers).status_code == 409
+            cfg.model_source = "modelscope"
+            guide = client.get("/admin/api/status", headers=headers).json()["asset_setup"][key]
+            assert guide["can_download"] and not target.exists()
+            valid = False
+            assert client.post(url, headers=headers).status_code == 202
+            assert client.get(status, headers=headers).json()[key] == "failed"
+            assert not target.exists()
+            valid = True
+            assert client.post(url, headers=headers).status_code == 202
+            assert attempts[-1] == "modelscope"
+            assert client.get(status, headers=headers).json()[key] == "complete"
+            assert target.read_bytes() == payload
+            models = client.get("/admin/api/status", headers=headers).json()["models"]
+            assert next(m for m in models if m["id"] == key)["available"]
+            before = len(attempts)
+            assert client.post(url, headers=headers).status_code == 409
+            assert len(attempts) == before
+
+
+def test_weight_download_coalesces_while_in_progress(monkeypatch, tmp_path):
+    from kokoro_tts.model_assets import ModelAssetService
+    from kokoro_tts.engines.ming_omni_assets import MingOmniSettings
+
+    monkeypatch.setenv("MING_OMNI_WEIGHTS", str(tmp_path / "missing.gguf"))
+    service = ModelAssetService(TTSConfig(model_source="modelscope"))
+    registry = MagicMock()
+    registry.native_settings_for.return_value = MingOmniSettings.from_env()
+    models = [{"id": "ming-omni", "available": False, "availability_reason": "missing_weights"}]
+    scheduled = MagicMock()
+    for _ in range(2):
+        assert service.queue_download("ming-omni", models, registry, scheduled)
+    assert service.download_status() == {"ming-omni": "running"}
+    scheduled.assert_called_once()

@@ -8,6 +8,9 @@ MUSIC_FIELDS = (
     ("omni_music_theme", "Theme", "主题"),
 )
 MUSIC_DURATION = "omni_music_duration_seconds"
+DEFAULT_MUSIC_SECONDS = 30
+# Ming-Omni 0.5B: four DiT frames x four codec hops of 882 samples at 44.1 kHz.
+_MUSIC_PATCH_MS = 320
 MUSIC_KEYS = frozenset(key for key, _, _ in MUSIC_FIELDS) | {MUSIC_DURATION}
 
 
@@ -26,16 +29,24 @@ def asset_controls(mode, values):
     return options
 
 
+def music_seconds(options):
+    return int(options.get(MUSIC_DURATION, DEFAULT_MUSIC_SECONDS))
+
+
+def music_patch_budget(options):
+    return (music_seconds(options) * 1000 + _MUSIC_PATCH_MS - 1) // _MUSIC_PATCH_MS
+
+
 def render_asset_prompt(text, mode, options):
     """Keep the one-text recipe byte-for-byte; opt-in music uses the official field order."""
     if mode == "sound":
         return options.get(SOUND_ENGLISH, text)
     if not options:
         return (f"Genre: {text}. Mood: Follow the description. Instrument: Follow the description. "
-                "Theme: Instrumental only. Duration: 30s.")
+                f"Theme: Instrumental only. Duration: {DEFAULT_MUSIC_SECONDS}s.")
     fields = [(label, options.get(key, text if label == "Genre" else ""))
               for key, label, _ in MUSIC_FIELDS]
-    fields.append(("Duration", f"{options.get(MUSIC_DURATION, 30)}s"))
+    fields.append(("Duration", f"{music_seconds(options)}s"))
     return " " + " ".join(
         f"{label}: {value}" + ("." if value and not value.endswith((".", "。", "!", "！", "?", "？")) else "")
         for label, value in fields

@@ -19,12 +19,13 @@ PINS = {
     "cosyvoice3-v1.patch": "d4919d497635fce6099667cfe25fb6ae3a1bec81dc82260647b06fa6e489aa76",
     "cosyvoice3.diff": "6be02ff138af90b679020dd295a8e9a258da4a4eb7925966d96131df2e078653",
     "ming-omni-v1.patch": "7e11f8209dbfa1fbda05863a50df2837833732d12688d52245b976aa199a50d1",
-    "ming-omni.diff": "cb2dad4aaeb5466a7ab332453964142f8647dcf86328d55f48bc695599c827aa",
+    "ming-omni.diff": "9eeb4b0d9ee13587b429eb8c1d468eafb28b1b54b698c3211a2aa49d07b9a800",
     "cosyvoice3": "12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36",
     "ming-omni": "2b19fdec9a1507610fa423ecc88bb49a52a1a07d",
     "audio.cpp.patch": "1a952fc2b36d364b11c4ec654c7f11f149fd75d73f90628163c18384b1e72ff9",
     "ming-scene-v1.patch": "afdbbb5ee2794a1d751ae58e3c6b4bc0fcd89aec3530c0daa451e43873501624",
     "ming-sound-v1.patch": "5ee405ef2da5f777baf311970fbadeb5ee532a8420379f2287395a59d8b9a42e",
+    "ming-music-v1.patch": "c5f8ff3db2b08e47be4d9a3f580fb34893d2bd97c0afc6309e570661207218ce",
     "ming-upstream-spec": "f80da8e47772faa90e503958f7e83eb1a1454b68c524fc12535d7e2bb3fe0265",
     SPEC: "47dfb8b341ecb48fc72bd7782cdaf078411108266b82113a24089e6bcc8b528d",
 }
@@ -86,6 +87,8 @@ def check_sources(cosy, ming, patch):
             require(digest(scene) == PINS["ming-scene-v1.patch"], "Unexpected Ming scene patch")
             sound = regular(scene.parent, "ming-sound-v1.patch")
             require(digest(sound) == PINS["ming-sound-v1.patch"], "Unexpected Ming sound patch")
+            music = regular(scene.parent, "ming-music-v1.patch")
+            require(digest(music) == PINS["ming-music-v1.patch"], "Unexpected Ming music patch")
         combined = subprocess.check_output([*diff, "HEAD", "--"])
         require(hashlib.sha256(combined).hexdigest() == PINS[f"{model}.diff"],
                 f"Unexpected patched source changes for {model}")
@@ -103,6 +106,7 @@ def check_build(path, model, backend):
     if model == "ming-omni":
         require("audiocpp_angevoice_ming_scene_speaker_only_v1" in symbols, f"Missing Ming scene C API: {path}")
         require("audiocpp_angevoice_ming_sound_sampling_v1" in symbols, f"Missing Ming sound sampler: {path}")
+        require("audiocpp_angevoice_ming_music_budget_v1" in symbols, f"Missing Ming music budget: {path}")
     with path.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as data:
         require(data.find(MODELS[model] + b"\0") >= 0, f"Missing {model} marker: {path}")
     needed = set(re.findall(r"NEEDED.*?\[(.*?)\]", info))

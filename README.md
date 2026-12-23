@@ -89,6 +89,8 @@ angevoice serve --host 127.0.0.1 --port 8100
 | `cosyvoice3`（权重按需下载） | 克隆音色，支持分句播放 | 录音及对应文本，或已保存音色 |
 | `ming-omni`（权重按需下载） | 朗读、克隆、生成音乐和音效，或尝试生成带背景的人声（实验性） | [按任务选择输入内容](docs/MODEL_RUNTIME.md#使用-ming-omni)，正式镜像已内置运行库 |
 
+首次使用 CosyVoice 3 或 Ming-Omni，在「管理后台 → 模型管理」点「下载到服务器」。校验后自动保存到模型目录。离线安装可选[手动下载](docs/MODEL_RUNTIME.md#按需下载权重)。
+
 Ming-Omni 独立音效建议用英文描述。中文输入可能生成杂音或无关声音，可在工作台点「转成英文」并核对结果。
 
 Docker 和飞牛默认启用五个模型，第一次试听用 Kokoro。CosyVoice 3 和 Ming-Omni 的运行库已随镜像安装，只需下载你要用的模型权重。

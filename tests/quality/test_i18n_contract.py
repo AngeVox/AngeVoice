@@ -258,7 +258,7 @@ PRODUCTION_DYNAMIC_ALLOWLIST: Mapping[str, tuple[DynamicKeyAllowance, ...]] = {
                     "ming.invalid_field",
                     "ming.sound_busy",
                     "ming.reference_required",
-                    "ming.too_long",
+                    "studio.compose.too_long",
                     "studio.compose.text_required",
                     "studio.error.browser_origin_forbidden",
                     "studio.error.session_remove_failed",

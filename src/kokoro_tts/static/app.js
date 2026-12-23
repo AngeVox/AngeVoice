@@ -586,6 +586,15 @@ function modelSupportsProfiles(model = currentModel()) {
   return Boolean(model?.supports_saved_voice_profiles);
 }
 
+// Models offering both presets and cloning use the empty voice ID for a local recording.
+function offersPresetsAndCloning(model = currentModel()) {
+  return modelSupportsVoiceClone(model) && model?.modes?.includes('preset_voice');
+}
+
+function hasRecordingChoice(model = currentModel()) {
+  return Boolean(state.promptAudioFile && offersPresetsAndCloning(model));
+}
+
 function profileEngineId(model = currentModel()) {
   return String(model?.id || state.selectedModel || '').toLowerCase();
 }
@@ -863,6 +872,10 @@ function setPromptAudioFile(file, { loadPreview = true } = {}) {
   if (modelSupportsProfiles()) {
     voiceProfileController?.renderCopy();
     renderVoiceSelect();
+  } else if (changed && offersPresetsAndCloning()) {
+    if (file) state.selectedVoice = '';
+    renderVoiceSelect();
+    renderVoices();
   }
   if (changed) clearZipVoicePreview();
   if (els.clearPromptAudio) {
@@ -927,10 +940,6 @@ const mingDrafts = new Map();
 function applyMingUi(model) {
   const selection = omniControls.render(model);
   switchDraft(selection?.task);
-  if (els.clonePanel && Boolean(selection?.clone) !== (els.clonePanel.nextElementSibling === els.text)) {
-    if (selection?.clone) els.text.before(els.clonePanel);
-    else document.getElementById('engine-parameters').after(els.clonePanel);
-  }
   updateCounter();
   return selection;
 }
@@ -948,7 +957,8 @@ function applyStreamToggleState() {
     els.streamToggle.title = t('studio.stream.runtime_unsupported');
     return;
   }
-  const cloneUploadActive = modelSupportsVoiceClone(currentModel()) && Boolean(state.promptAudioFile);
+  const cloneUploadActive = modelSupportsVoiceClone(model) && Boolean(state.promptAudioFile)
+    && !sharedVoices.value && !state.selectedVoice && (mingSelection()?.clone ?? true);
   if (els.streamToggle.disabled && streamPreference !== undefined) els.streamToggle.checked = streamPreference;
   els.streamToggle.disabled = false;
   if (String(model?.stream_mode || '') === 'segmented') {
@@ -1057,14 +1067,8 @@ function applyModelUi() {
   if (modelSupportsProfiles(model) && (modelChanged || !voiceProfileController?.profilesLoaded)) {
     void loadZipVoiceProfiles({ forcePreview: modelChanged });
   }
-  if (!cloneSupported) {
-    setPromptAudioFile(null, { loadPreview: modelChanged });
-    if (els.promptAudio) {
-      els.promptAudio.value = '';
-    }
-  } else if (modelChanged || cloneWasHidden !== els.clonePanel?.hidden) {
-    refreshModelReference();
-  }
+  // Switching to a preset model hides the recording without discarding the user's draft.
+  if (modelChanged || cloneWasHidden !== els.clonePanel?.hidden) refreshModelReference();
   if (els.previewBtn) {
     els.previewBtn.textContent = modelSupportsProfiles(model) ? t('studio.preview.generate') : t('action.preview');
     els.previewBtn.title = modelSupportsProfiles(model) ? t('studio.preview.generate_title') : '';
@@ -1078,6 +1082,7 @@ function applyModelUi() {
 
 function renderReferenceInputs() {
   els.referenceInputs.hidden = modelSupportsProfiles() && Boolean(state.selectedVoice);
+  document.getElementById('reference-jump').hidden = els.clonePanel.hidden || els.referenceInputs.hidden;
   const saved = profileForVoiceId(state.selectedVoice);
   sharedVoices.showModelVoice(saved?.name || saved?.voice_id || '');
   const ming = mingSelection();
@@ -1216,7 +1221,7 @@ async function loadZipVoiceProfiles({ forcePreview = false } = {}) {
 
 function renderVoiceSelect() {
   els.voice.innerHTML = '';
-  if (modelSupportsProfiles()) {
+  if (modelSupportsProfiles() || hasRecordingChoice()) {
     const tempOption = document.createElement('option');
     tempOption.value = '';
     tempOption.textContent = state.promptAudioFile
@@ -1232,7 +1237,7 @@ function renderVoiceSelect() {
     els.voice.appendChild(option);
   });
   if (!state.voices.includes(state.selectedVoice)) {
-    state.selectedVoice = modelSupportsProfiles() ? '' : (state.voices[0] || '');
+    state.selectedVoice = modelSupportsProfiles() || hasRecordingChoice() ? '' : (state.voices[0] || '');
   }
   els.voice.value = state.selectedVoice;
 }
@@ -1281,6 +1286,7 @@ function renderVoices() {
       }
       state.selectedVoice = voice;
       els.voice.value = voice;
+      applyStreamToggleState();
       renderVoices();
       renderFavorite();
     });
@@ -1379,7 +1385,9 @@ function updatePresetVoices(voices, defaultVoice) {
   const previousVoice = state.selectedVoice;
   const changed = voices.join('|') !== state.voices.join('|');
   state.voices = voices;
-  if (!voices.includes(previousVoice)) state.selectedVoice = defaultVoice || voices[0] || '';
+  if (!voices.includes(previousVoice) && !(hasRecordingChoice() && !previousVoice)) {
+    state.selectedVoice = defaultVoice || voices[0] || '';
+  }
   if (!changed && previousVoice === state.selectedVoice) return;
   renderVoiceSelect();
   renderVoices();
@@ -1467,12 +1475,16 @@ async function refreshServiceState() {
 }
 
 function referenceSnapshot(model, ming) {
+  if (!modelSupportsVoiceClone(model)) return {
+    promptAudioFile: null, promptText: '', supportsVoiceClone: false, supportsProfiles: false,
+    requiresPromptText: false, requiresPromptAudio: false,
+  };
   if (sharedVoices.value) return {
     promptAudioFile: null, promptText: '', supportsVoiceClone: true, supportsProfiles: true,
     requiresPromptText: false, requiresPromptAudio: false,
   };
   const reference = {
-    promptAudioFile: state.promptAudioFile,
+    promptAudioFile: hasRecordingChoice(model) && state.selectedVoice ? null : state.promptAudioFile,
     promptText: els.promptText.value.trim(),
     supportsVoiceClone: modelSupportsVoiceClone(model),
     supportsProfiles: modelSupportsProfiles(model),
@@ -1716,7 +1728,7 @@ async function removeAccessToken() {
 function bindEvents() {
   els.form.addEventListener('change', event => {
     if (event.target.name === 'ming-task' || event.target === els.mingBackgroundType) {
-      void referenceRecorderController?.discard();
+      // applyModelUi releases the microphone only when leaving a compatible clone task.
       applyModelUi();
       updateButtons();
     }
@@ -1739,8 +1751,9 @@ function bindEvents() {
       setTranslatedProgress('ming.sound_busy');
       return;
     }
-    if (ming?.transport === 'offline' && Array.from(text).length > composeLimit(ming)) {
-      setTranslatedProgress('ming.too_long', { limit: composeLimit(ming) }, true);
+    // Native maxlength counts UTF-16 units and silently truncates pasted drafts.
+    if (Array.from(text).length > composeLimit(ming)) {
+      setTranslatedProgress('studio.compose.too_long', { limit: composeLimit(ming) }, true);
       els.text.focus();
       return;
     }
@@ -1800,6 +1813,7 @@ function bindEvents() {
       return;
     }
     state.selectedVoice = els.voice.value;
+    applyStreamToggleState();
     renderVoices();
   });
   document.getElementById('profile-manage').addEventListener('click', () => {
@@ -1816,6 +1830,10 @@ function bindEvents() {
       selectZipVoiceTemporaryReference();
     }
     setPromptAudioFile(file);
+  });
+  document.getElementById('reference-jump').addEventListener('click', () => {
+    els.promptAudioPicker.focus({ preventScroll: true });
+    els.promptAudioPicker.scrollIntoView({ block: 'center' });
   });
   els.promptAudioPicker?.addEventListener('click', () => els.promptAudio?.click());
   els.recordReference?.addEventListener('click', () => referenceRecorderController?.start());
@@ -1868,9 +1886,6 @@ function init() {
     element.hidden = !bootstrap.adminEnabled;
   });
   document.getElementById('settings-ask-admin').hidden = Boolean(bootstrap.adminEnabled);
-  if (Number(bootstrap.maxTextLength)) {
-    els.text.maxLength = Number(bootstrap.maxTextLength);
-  }
   if (Number(bootstrap.defaultSpeed)) {
     els.speed.value = String(bootstrap.defaultSpeed);
     els.speedValue.textContent = Number(bootstrap.defaultSpeed).toFixed(1);
@@ -1885,7 +1900,7 @@ function init() {
     // A blocked session store still allows using the built-in example.
   }
   state.composeTextEdited = Boolean(draft);
-  els.text.value = draft ? draft.slice(0, els.text.maxLength) : t('studio.compose.default_text');
+  els.text.value = draft || t('studio.compose.default_text');
   initializeAudioOutput();
   initializeStreamSynthesis();
   initializeReferenceAudioPreview();

@@ -78,6 +78,7 @@
         </div>
         <div class="profile-shortcuts" id="profile-shortcuts" hidden>
           <button type="button" class="ghost-button small" id="shared-open" aria-expanded="false" aria-controls="shared-list" data-i18n="profile.shared">共用音色库</button>
+          <button type="button" class="ghost-button small" id="reference-jump" aria-controls="reference-inputs" hidden><span data-i18n="studio.reference_audio.label">参考音频</span> ↓</button>
           <span id="shared-current" role="status" aria-atomic="true"></span>
           <button type="button" class="inline-link" id="shared-clear" data-i18n="profile.shared_clear" hidden>取消选择</button>
           <button type="button" class="inline-link" id="profile-manage" aria-controls="zipvoice-details" data-i18n="profile.manage">本模型音色管理</button>
@@ -92,7 +93,7 @@
         <p class="hint" id="model-guide" hidden></p>
         <label class="field" id="ming-style-field" hidden><span data-i18n="ming.style">音色描述（可选）</span>
           <input type="text" id="ming-style" maxlength="240" data-i18n-placeholder="ming.style_hint"></label>
-        <textarea id="text" maxlength="10000" spellcheck="false" aria-describedby="compose-draft-hint" data-i18n-aria-label="compose.placeholder" data-i18n-placeholder="compose.placeholder"></textarea>
+        <textarea id="text" spellcheck="false" aria-describedby="compose-draft-hint" data-i18n-aria-label="compose.placeholder" data-i18n-placeholder="compose.placeholder"></textarea>
         <small class="hint" id="compose-draft-hint" data-i18n="compose.draft">刷新页面时会恢复此标签页的正文草稿。</small>
         <div class="ming-prompt-panel" data-prompt-task="sound" hidden>
           <label class="field"><span data-i18n="ming.sound_english">英文音效描述（可选）</span>
@@ -103,13 +104,13 @@
         </div>
         <details class="ming-prompt-panel" data-prompt-task="music" hidden>
           <summary data-i18n="ming.music_details">细调音乐（可选）</summary>
-          <p class="hint" data-i18n="ming.music_details_help">只写上面的音乐描述也能生成。可在下方补充细节；另填风格时，会用它替代上方描述。</p>
+          <p class="hint" data-i18n="ming.music_details_help">另填风格会替代上方描述。音乐最长 30 秒，可能提前结束。</p>
           <div class="controls-grid">
             <label class="field"><span data-i18n="ming.music_genre">风格</span><input type="text" data-prompt-key="omni_music_genre" disabled></label>
             <label class="field"><span data-i18n="ming.music_mood">情绪</span><input type="text" data-prompt-key="omni_music_mood" disabled></label>
             <label class="field"><span data-i18n="ming.music_instrument">乐器</span><input type="text" data-prompt-key="omni_music_instrument" disabled></label>
             <label class="field"><span data-i18n="ming.music_theme">主题</span><input type="text" data-prompt-key="omni_music_theme" disabled></label>
-            <label class="field"><span data-i18n="ming.music_duration">目标时长（秒）</span><input type="number" step="1" data-prompt-key="omni_music_duration_seconds" disabled></label>
+            <label class="field"><span data-i18n="ming.music_duration">最长时长（秒）</span><input type="number" step="1" data-prompt-key="omni_music_duration_seconds" disabled></label>
           </div>
         </details>
         <div class="compose-toolbar">
@@ -133,7 +134,7 @@
               </select></label>
             <label class="field" id="ming-background-field" hidden><span data-i18n="ming.background">描述背景声</span>
               <input id="ming-background" maxlength="160" type="text" data-i18n-placeholder="ming.background_hint" aria-describedby="ming-scene-hint">
-              <small class="hint" id="ming-scene-hint" data-i18n="ming.scene_hint">模型会尝试同时生成人声和背景。使用克隆音色时，可能只听到人声。</small>
+              <small class="hint" id="ming-scene-hint" data-i18n="ming.scene_hint">人声和背景一起生成。背景可能中途变弱，克隆时也可能只听到人声。</small>
             </label>
             <label class="field" id="ming-balance-field" hidden>
               <span data-i18n="ming.balance">生成偏好</span>

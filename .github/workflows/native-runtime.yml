@@ -10,7 +10,7 @@ jobs:
   build:
     name: Native ${{ matrix.variant }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.variant == 'cu126-amd64' && 300 || 180 }}
+    timeout-minutes: ${{ matrix.cuda && 360 || 180 }}
     strategy:
       fail-fast: false
       matrix:

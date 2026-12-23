@@ -754,7 +754,9 @@ ANGEVOICE_RUNTIME_CONFIG_FILE=/app/config/runtime-config.json
 | `PUT` | `/admin/api/security/credentials` | 保存新的哈希化管理员用户名/密码 | Basic 管理员 |
 | `POST` | `/admin/api/security/key` | 轮换 API Key | Basic 管理员 |
 | `GET` | `/admin/api/assets` | 查看 Kokoro、MOSS、ZipVoice 及已启用的原生模型资产状态。`?full_verify_zipvoice=true` 重新计算本地 ZipVoice 文件哈希，不会补建丢失的可信记录 | Basic 管理员 |
-| `POST` | `/admin/api/assets/{model_id}/repair` | 仅适用于 Kokoro、MOSS、ZipVoice。卸载空闲模型后修复资产；CosyVoice 3 和 Ming-Omni 使用 `prepare-weights` | Basic 管理员 |
+| `POST` | `/admin/api/assets/{model_id}/repair` | 仅适用于 Kokoro、MOSS、ZipVoice。卸载空闲模型后修复资产；CosyVoice 3 和 Ming-Omni 使用下方下载接口 | Basic 管理员 |
+| `POST` | `/admin/api/assets/{model_id}/download` | 下载缺失的 CosyVoice 3 或 Ming-Omni 权重到服务器。返回 202，重复点击复用进行中的任务。离线、未启用或目标已存在时返回 409 | Basic 管理员 |
+| `GET` | `/admin/api/assets/downloads` | 按模型 ID 查看当前进程中的下载状态（`running`、`complete`、`failed`） | Basic 管理员 |
 | `GET` | `/admin/api/diagnostics/bundle` | 下载脱敏诊断 ZIP | Basic 管理员 |
 | `GET` | `/admin/api/update` | 当前版本与更新提示状态 | Basic 管理员 |
 | `POST` | `/admin/api/update/check` | 手动查询最新版本提示，不自动更新 | Basic 管理员 |
@@ -991,7 +993,7 @@ WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句�
 }
 ```
 
-这些参数都可省略。曲风默认取 `text`；另填 `omni_music_genre` 时，以它为准。曲风、氛围、乐器、主题每项最多 120 字，可以用中文。目标时长可填 1 至 30 秒，生成结果不一定刚好等长。上述独立音效和音乐参数不用于带背景的人声。
+这些参数都可省略。曲风默认取 `text`；另填 `omni_music_genre` 时，以它为准。曲风、氛围、乐器、主题每项最多 120 字，可以用中文。独立音乐最长时长可填 1 至 30 秒，默认 30 秒。达到上限时音乐会淡出，提前结束时不会补静音。上述独立音效和音乐参数不用于带背景的人声。
 
 ### 调整 CosyVoice 3 和 Ming-Omni 的随机种子
 

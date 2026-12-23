@@ -75,7 +75,7 @@ class EngineParameterSchema:
                                 max_length=240, advanced=False),
                 *(EngineParameter(key, "string", label, "仅用于独立音乐，可用中文填写。",
                                   max_length=120, advanced=False) for key, _, label in MUSIC_FIELDS),
-                EngineParameter(MUSIC_DURATION, "integer", "目标时长（秒）", "仅用于独立音乐，不保证精确时长。",
+                EngineParameter(MUSIC_DURATION, "integer", "最长时长（秒）", "独立音乐最长生成到此时长，可能提前结束。",
                                 minimum=1, maximum=30, strict_integer=True, advanced=False),
                 EngineParameter("omni_seed", "integer", "随机种子", "固定随机种子方便对比生成效果。",
                                 default=MING_OMNI_SEED, minimum=0, maximum=SEED_MAX, strict_integer=True,

@@ -183,4 +183,7 @@ def test_rejects_ming_binary_with_only_progress_symbol(native, tmp_path, monkeyp
     with pytest.raises(ValueError, match="Missing Ming sound sampler"):
         native.check_build(lib, "ming-omni", "cpu")
     info += "FUNC GLOBAL DEFAULT 1 audiocpp_angevoice_ming_sound_sampling_v1\n"
+    with pytest.raises(ValueError, match="Missing Ming music budget"):
+        native.check_build(lib, "ming-omni", "cpu")
+    info += "FUNC GLOBAL DEFAULT 1 audiocpp_angevoice_ming_music_budget_v1\n"
     native.check_build(lib, "ming-omni", "cpu")

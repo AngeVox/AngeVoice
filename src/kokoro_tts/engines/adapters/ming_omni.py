@@ -19,7 +19,7 @@ from ...workers.process_worker import EngineProcessClient, OfflineCommandCancell
 from ...workers.spec import EngineWorkerSpec
 from ...workers.watchdog import load_seconds
 from ...reference_limits import reference_limit
-from ..ming_asset_prompts import asset_controls, render_asset_prompt
+from ..ming_asset_prompts import asset_controls, music_patch_budget, music_seconds, render_asset_prompt
 from ..ming_omni_assets import native_stream_enabled
 from ..audiocpp_assets import verify_weights
 from ..audiocpp import AudioCppModel, FloatPCM, mono_pcm_samples
@@ -39,6 +39,19 @@ def _protect_offline_peaks(samples):
     if peak <= 1.0:
         return samples
     return samples * (10 ** (-1 / 20) / peak)
+
+
+def _finish_music(samples, options):
+    """Do not pad a natural finish. Fade only when cutting at the requested boundary."""
+    limit = music_seconds(options) * SAMPLE_RATE
+    if samples.size < limit:
+        return samples
+    import numpy as np
+
+    result = samples[:limit].copy()
+    fade = min(SAMPLE_RATE // 10, limit)
+    result[-fade:] *= np.linspace(1, 0, fade, dtype=result.dtype)
+    return result
 
 
 class _Worker:
@@ -91,7 +104,7 @@ class _Worker:
             opts.update(omni_audio_task="sound", raw_text="true", guidance_scale="4.5",
                         sigma="0.3", temperature="2.5")
         elif mode == "music":
-            opts.update(omni_audio_task="music", raw_text="true", max_tokens="400")
+            opts.update(omni_audio_task="music", raw_text="true", max_tokens=str(music_patch_budget(asset_options or {})))
         if mode in {"music", "sound"}:
             text = render_asset_prompt(text, mode, asset_options or {})
         if reference is not None:
@@ -129,8 +142,13 @@ class _Worker:
             raise RuntimeError("参考音色场景合成需要更新 Ming-Omni 运行库及其模型配置。")
         self.session = self.model.get_session(task="clon" if pcm else "tts",
                                                provider=self.settings.provider, threads=self.threads)
+        if mode == "music" and not self.model.runtime.supports_ming_music_budget():
+            # Older external libraries reject the entire render if the patch budget is reached.
+            opts["max_tokens"] = "400"
         result = self.session.render(text, options=opts, reference=pcm)
         samples = mono_pcm_samples(result, sample_rate=SAMPLE_RATE)
+        if mode == "music":
+            samples = _finish_music(samples, asset_options or {})
         return samples if mode == "speech" else _protect_offline_peaks(samples)
 
 

@@ -87,7 +87,9 @@ Before upgrading or switching modes, back up **models, prompts, outputs, credent
 | `moss` | Preset voices and reference-audio cloning | Clear single-speaker recording; mixed-language quality remains limited |
 | `zipvoice` | Reference cloning and long text | Recording plus its transcript, or a saved Voice Profile |
 | `cosyvoice3` (weights on demand) | Clone a voice with sentence-by-sentence playback | Recording plus its transcript, or a saved Voice Profile |
-| `ming-omni` (weights on demand) | Read aloud, clone a voice, create music or sound effects, or try speech with background audio (experimental) | [Runtime included in release images; weights are downloaded as needed](docs/MODEL_RUNTIME.md#使用-ming-omni). Use up to 8 seconds of speech. Include the transcript for ordinary cloning. It is optional for scenes with background audio. |
+| `ming-omni` (weights on demand) | Read aloud, clone a voice, create music or sound effects, or try speech with background audio (experimental) | [Runtime included in release images; weights are downloaded as needed](docs/MODEL_RUNTIME.md#使用-ming-omni). Use up to 8 seconds of speech. Include the transcript for ordinary cloning. It is optional for scenes with background audio. Standalone music has a 1–30 second limit (default 30 seconds) and may end earlier. |
+
+For CosyVoice 3 or Ming-Omni, open **Admin → Models** and choose **Download to server**. The server verifies and saves the weights in its model directory. For offline setups, download the file manually and copy it to the server.
 
 Use English for standalone Ming-Omni sound effects. Chinese prompts may produce noise or unrelated audio. Select **Convert to English** in Studio to try a built-in phrase or an installed browser translator. Review the English field before generating.
 
