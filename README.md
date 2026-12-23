@@ -44,6 +44,8 @@ bash scripts/install.sh
 
 两种 GPU 镜像均支持多代 NVIDIA 显卡。可用范围随模型、驱动及运行库而异，详见[显卡兼容范围](docs/DEPENDENCY_SECURITY.md#nvidia-显卡兼容范围)。
 
+4 GB 内存的 ARM64 设备建议先用 Kokoro。CosyVoice 3 和 Ming-Omni 需要更多可用内存，加载时可能因内存不足退出。
+
 ARM64 请手动选 `cpu`，即使检测到 NVIDIA 显卡也是如此。下面以 CPU 为例：
 
 ```bash

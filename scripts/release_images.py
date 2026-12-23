@@ -62,6 +62,34 @@ def verify_remote(ref, profile, digest):
     return platforms
 
 
+def assemble(digests, owner):
+    """Join native CPU builds by digest, without creating a public version or latest tag."""
+    parts = {}
+    for profile, arches in TARGETS.items():
+        for arch in arches:
+            value = (digests / f"{profile}-{arch}.txt").read_text().strip()
+            require(re.fullmatch(DIGEST, value), f"Invalid {profile}/{arch} digest")
+            parts[profile, arch] = value
+    require(len(set(parts.values())) == len(parts), "Repeated platform digest")
+    cpu = None
+    for profile, repo, _ in repositories(owner, dict.fromkeys(TARGETS)):
+        if profile != "cpu":
+            continue
+        sources = [f"{repo}@{parts[profile, arch]}" for arch in TARGETS[profile]]
+        cmd = ["docker", "buildx", "imagetools", "create"]
+        # Buildx prints the serialized index followed by one extra newline.
+        raw = subprocess.check_output([*cmd, "--dry-run", *sources], timeout=120).removesuffix(b"\n")
+        digest = "sha256:" + sha256(raw).hexdigest()
+        require(cpu is None or cpu == digest, "Different CPU indexes across registries")
+        cpu = digest
+        target = f"{repo}@{digest}"
+        subprocess.run([*cmd, "--tag", target, *sources], check=True, timeout=180)
+        verify_remote(target, profile, digest)
+    for profile in TARGETS:
+        value = cpu if profile == "cpu" else parts[profile, "amd64"]
+        (digests / f"{profile}.txt").write_text(value + "\n")
+
+
 def repositories(owner, images):
     require(re.fullmatch(r"[a-z0-9-]+", owner), "Invalid registry owner")
     for profile in TARGETS:
@@ -100,7 +128,7 @@ def promote(lock, owner, reports=()):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("collect", "promote"))
+    parser.add_argument("action", choices=("assemble", "collect", "promote"))
     parser.add_argument("lock", type=Path)
     parser.add_argument("--digests", type=Path)
     args = parser.parse_args()
@@ -108,6 +136,10 @@ def main():
     tag, revision = env["GITHUB_REF_NAME"], env["GITHUB_SHA"]
     native = env["NATIVE_SHA"]
     owner = env["GITHUB_REPOSITORY_OWNER"].lower()
+    if args.action == "assemble":
+        require(env.get("GITHUB_REF") == "refs/heads/main", "Only assemble from main")
+        assemble(args.lock, owner)
+        return
     if args.action == "collect":
         if env.get("GITHUB_REF") == "refs/heads/main":
             project = Path(__file__).resolve().parents[1] / "pyproject.toml"

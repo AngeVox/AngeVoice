@@ -97,8 +97,12 @@ def test_container_workflow_builds_arm64_cpu_and_publishes_latest_only_for_relea
     assert "APPROVED_AUDIO_SHA" in promotion
     assert promotion.index("verify_source_release.py") < promotion.index("release_images.py promote")
     assert "startsWith(github.ref, 'refs/tags/v')" in workflow
-    assert "platforms: linux/amd64,linux/arm64" in workflow
-    assert "platforms: ${{ matrix.platforms }}" in workflow
+    stage = (_root() / ".github/workflows/stage-images.yml").read_text(encoding="utf-8")
+    for pipeline in (workflow, stage):
+        assert "setup-qemu" not in pipeline
+        assert "matrix.arch == 'arm64' && 'ubuntu-24.04-arm'" in pipeline
+        assert "platforms: linux/${{ matrix.arch }}" in pipeline
+        assert "- profile: cpu\n            arch: arm64" in pipeline
     smoke = (_root() / ".github/workflows/docker-smoke.yml").read_text(encoding="utf-8")
     assert "platforms: linux/arm64" in smoke
     assert "Build CPU image\n        if: github.ref_type != 'tag'" in smoke

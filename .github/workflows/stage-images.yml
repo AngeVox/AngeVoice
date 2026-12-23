@@ -43,7 +43,7 @@ jobs:
     needs: preflight
     env:
       NATIVE_SHA: ${{ needs.preflight.outputs.native-sha }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     environment: container-release
     permissions:
       contents: read
@@ -53,6 +53,10 @@ jobs:
       fail-fast: false
       matrix:
         profile: [cpu, gpu, legacy-gpu]
+        arch: [amd64]
+        include:
+          - profile: cpu
+            arch: arm64
     steps:
       - uses: actions/checkout@v6
         with:
@@ -68,8 +72,8 @@ jobs:
         run: |
           echo "$NATIVE_SHA  docker/native-bundle/manifest.json" | sha256sum -c -
           python3 -c 'import tomllib; print("version=" + tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])' >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@v4
-        if: matrix.profile == 'cpu'
+      - name: Require native architecture
+        run: test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -86,7 +90,7 @@ jobs:
         with:
           context: .
           file: docker/${{ matrix.profile }}/Dockerfile
-          platforms: ${{ matrix.profile == 'cpu' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          platforms: linux/${{ matrix.arch }}
           build-args: |
             NATIVE_BUNDLE_REQUIRED=1
             NATIVE_MANIFEST_SHA256=${{ env.NATIVE_SHA }}
@@ -97,20 +101,19 @@ jobs:
             type=image,"name=maxblack777/angevoice-${{ matrix.profile }},ghcr.io/${{ needs.preflight.outputs.owner }}/angevoice-${{ matrix.profile }}",push-by-digest=true,name-canonical=true,push=true
           provenance: mode=min
           cache-from: |
-            type=gha,scope=${{ matrix.profile }}
-            ${{ matrix.profile == 'cpu' && 'type=gha,scope=cpu-smoke' || '' }}
-            ${{ matrix.profile == 'cpu' && 'type=gha,scope=cpu-arm64-smoke' || '' }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.profile }},ignore-error=true
+            type=gha,scope=${{ matrix.profile }}-${{ matrix.arch }}
+            ${{ matrix.profile == 'cpu' && (matrix.arch == 'arm64' && 'type=gha,scope=cpu-arm64-smoke' || 'type=gha,scope=cpu-smoke') || '' }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}-${{ matrix.arch }},ignore-error=true
       - name: Record index digest
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "$DIGEST" > "${{ matrix.profile }}.txt"
+          echo "$DIGEST" > "${{ matrix.profile }}-${{ matrix.arch }}.txt"
       - uses: actions/upload-artifact@v7
         with:
-          name: digest-${{ matrix.profile }}
-          path: ${{ matrix.profile }}.txt
+          name: digest-${{ matrix.profile }}-${{ matrix.arch }}
+          path: ${{ matrix.profile }}-${{ matrix.arch }}.txt
           if-no-files-found: error
           overwrite: true
 
@@ -123,7 +126,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
+      packages: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -145,11 +148,46 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Verify both registries and all platforms
         run: |
+          python3 scripts/release_images.py assemble digests
           python3 scripts/release_images.py collect release-images.json --digests digests
           sha256sum release-images.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: hardware-candidate
           path: release-images.json
+          if-no-files-found: error
+          overwrite: true
+
+  arm64-audio:
+    needs: collect
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    environment: container-release
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: hardware-candidate
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install locked WebSocket client
+        run: |
+          test "$(uname -m)" = aarch64
+          awk '/^websockets==/{p=1} p {print; if ($0 !~ /\\$/) exit}' requirements/test.lock > "$RUNNER_TEMP/ws.txt"
+          grep '^websockets==' "$RUNNER_TEMP/ws.txt"
+          python3 -m pip install --no-deps --require-hashes -r "$RUNNER_TEMP/ws.txt"
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verify five models on native ARM64
+        run: bash scripts/run_cpu_candidate.sh release-images.json "$RUNNER_TEMP/arm-gate"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hardware-cpu-arm64
+          path: ${{ runner.temp }}/arm-gate/evidence.json
           if-no-files-found: error
           overwrite: true

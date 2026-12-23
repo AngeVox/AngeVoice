@@ -389,7 +389,6 @@ def test_fnos_uses_verified_compose_profiles_and_release_workflow_publishes_sour
     assert "COMPOSE_PROFILES" in callback and "wizard_run_mode" not in callback
     assert not (root / "packaging/fnos/AngeVoice/cmd/_mode_env.sh").exists()
     assert not (root / "packaging/fnos/AngeVoice/app/docker/.env").exists()
-    assert "platforms: linux/amd64,linux/arm64" in workflow
     assert "Build source archive" in workflow
     assert "scripts/build_source_release_zip.py" in workflow
     assert '"dist/AngeVoice_Source_v${VERSION}.zip"' in workflow

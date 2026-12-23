@@ -44,6 +44,8 @@ If you prefer manual Compose, choose one of these directories instead of using t
 
 Both GPU images target multiple NVIDIA generations. Compatibility depends on the model, driver and runtime. See the [GPU build targets](docs/DEPENDENCY_SECURITY.md#nvidia-显卡兼容范围).
 
+On ARM64 devices with 4 GB of RAM, start with Kokoro. CosyVoice 3 and Ming-Omni may run out of memory while loading.
+
 On ARM64, select `cpu` even if the installer detects NVIDIA hardware. Example for CPU mode:
 
 ```bash

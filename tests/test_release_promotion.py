@@ -241,3 +241,36 @@ def test_main_collect_checks_both_registries_before_saving(tmp_path, monkeypatch
         release.main()
         assert output.read_bytes() == release.canonical(lock)
     assert set(seen) == {f"{repo}@{digest}" for _, repo, digest in release.repositories("example", lock["images"])}
+
+
+@pytest.mark.parametrize("bad", ["", "missing", "duplicate", "different"])
+def test_native_index_is_digest_only_and_identical_in_both_registries(tmp_path, monkeypatch, bad):
+    inputs = {"cpu-amd64": "a", "cpu-arm64": "b", "gpu-amd64": "c", "legacy-gpu-amd64": "d"}
+    for name, char in inputs.items():
+        if name == "cpu-arm64" and bad == "missing":
+            continue
+        if name == "cpu-arm64" and bad == "duplicate":
+            char = "a"
+        (tmp_path / f"{name}.txt").write_text("sha256:" + char * 64)
+    pushed = []
+    raw = b'{"manifests":[]}'
+
+    def preview(cmd, **kwargs):
+        assert "--dry-run" in cmd
+        assert [ref.split("@")[-1] for ref in cmd[-2:]] == ["sha256:" + c * 64 for c in "ab"]
+        return raw + (b" " if bad == "different" and pushed else b"") + b"\n"
+
+    monkeypatch.setattr(release.subprocess, "check_output", preview)
+    monkeypatch.setattr(release.subprocess, "run", lambda cmd, **kw: pushed.append(cmd[cmd.index("--tag") + 1]))
+    monkeypatch.setattr(release, "verify_remote", lambda ref, profile, digest: pushed.index(ref))
+    if bad:
+        with pytest.raises((ValueError, FileNotFoundError)):
+            release.assemble(tmp_path, "example")
+        assert not (tmp_path / "cpu.txt").exists()
+        return
+    release.assemble(tmp_path, "example")
+    digest = "sha256:" + sha256(raw).hexdigest()
+    assert pushed == [f"{repo}/angevoice-cpu@{digest}" for repo in ("maxblack777", "ghcr.io/example")]
+    assert (tmp_path / "cpu.txt").read_text().strip() == digest
+    for profile in ("gpu", "legacy-gpu"):
+        assert (tmp_path / f"{profile}.txt").read_text().strip() == (tmp_path / f"{profile}-amd64.txt").read_text()

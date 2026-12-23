@@ -34,29 +34,22 @@ jobs:
     needs: [tests, synthesis]
     permissions:
       contents: read
-    name: Build ${{ matrix.profile }}
-    runs-on: ubuntu-latest
+    name: Build ${{ matrix.profile }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
+        profile: [cpu, gpu, legacy-gpu]
+        arch: [amd64]
         include:
           - profile: cpu
-            dockerfile: docker/cpu/Dockerfile
-            platforms: linux/amd64,linux/arm64
-          - profile: gpu
-            dockerfile: docker/gpu/Dockerfile
-            platforms: linux/amd64
-          - profile: legacy-gpu
-            dockerfile: docker/legacy-gpu/Dockerfile
-            platforms: linux/amd64
-
+            arch: arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
+      - name: Require native architecture
+        run: test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -76,17 +69,17 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: ${{ matrix.platforms }}
+          file: docker/${{ matrix.profile }}/Dockerfile
+          platforms: linux/${{ matrix.arch }}
           outputs: type=cacheonly
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
           provenance: mode=min
           cache-from: |
-            type=gha,scope=${{ matrix.profile }}
-            ${{ matrix.profile == 'cpu' && 'type=gha,scope=cpu-smoke' || '' }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}
+            type=gha,scope=${{ matrix.profile }}-${{ matrix.arch }}
+            ${{ matrix.profile == 'cpu' && (matrix.arch == 'arm64' && 'type=gha,scope=cpu-arm64-smoke' || 'type=gha,scope=cpu-smoke') || '' }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}-${{ matrix.arch }},ignore-error=true
 
   source-preflight:
     needs: [tests, synthesis, build-images]
