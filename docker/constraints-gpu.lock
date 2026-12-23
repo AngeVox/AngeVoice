@@ -8,10 +8,11 @@ kokoro @ https://github.com/hexgrad/kokoro/archive/dfb907a02bba8152ca444717ca5d7
 misaki @ https://github.com/hexgrad/misaki/archive/fba1236595f2d2bf21d414ba6e57d25256afada3.zip#sha256=0981a6f50c5921f79daa5d133252e3873f503efec8734cec479d7982f9b7f1ee
 jieba==0.42.1
 pypinyin==0.50.0
-transformers==5.11.0
-tokenizers==0.22.2
-huggingface_hub==1.23.0
-safetensors==0.6.2
+transformers==5.25.0
+tokenizers==0.23.3
+huggingface_hub==2.8.0
+safetensors==0.8.0
+kernels==0.19.3
 
 # ── optional[moss] ─────────────────────────────────
 sentencepiece==0.2.1

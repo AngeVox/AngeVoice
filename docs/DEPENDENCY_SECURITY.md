@@ -4,7 +4,7 @@
 
 源码支持 Python 3.11–3.13，三种镜像构建默认使用 3.12.16。Python 3.10 已结束上游支持。标准 GPU 使用 CUDA 12.6 / Torch 2.13.0，legacy GPU 使用 CUDA 11.8 / Torch 2.6.0。默认建议先尝试标准 GPU 模式；驱动或运行库不匹配时，再考虑 Legacy。
 
-构建和测试约束中的主要版本为 filelock 4.3.3、setuptools 84.1.0、certifi 2026.10.18、opentelemetry-api 1.45.2、NumPy 2.2.6 和 Safetensors 0.6.2。测试依赖包含哈希校验。
+构建和测试约束中的主要版本为 filelock 4.3.3、setuptools 84.1.0、certifi 2026.10.18、opentelemetry-api 1.45.2、NumPy 2.2.6 和 Safetensors 0.8.0。测试依赖包含哈希校验。
 
 PyPI 上的 Kokoro/Misaki 0.9.4 声明 Python `<3.13`。三个受支持的 Python 版本使用同一组具备 3.13 支持的上游提交，通过提交 ID 和归档 SHA256 固定来源。
 
@@ -16,6 +16,10 @@ PyPI 上的 Kokoro/Misaki 0.9.4 声明 Python `<3.13`。三个受支持的 Pytho
 三种 Docker 镜像都预装 [spaCy 英文模型 3.8.0](https://github.com/explosion/spacy-models/releases/tag/en_core_web_sm-3.8.0)。[安装文件与摘要](../requirements/english-model.lock)在三个版本间共用。依赖约束只固定列出的包，系统更新和其他间接依赖仍可能变化。需要重现相同部署时，请保留镜像摘要。
 
 修复依据：[filelock](https://github.com/tox-dev/filelock/releases/tag/4.3.3)、[setuptools](https://github.com/advisories/GHSA-xmj3-9gf7-h52w)、[certifi](https://github.com/advisories/GHSA-6q48-6c7w-9gw2)、[OpenTelemetry API](https://github.com/advisories/GHSA-mf5v-w3w3-f6cg)、[Python 生命周期](https://devguide.python.org/versions/)。上述修复不代表 legacy Torch 或系统库的历史告警已全部消除。
+
+## v2.7.3 镜像中的依赖
+
+CPU、标准 GPU 和 Legacy GPU 均固定使用 Transformers 5.25.0、Tokenizers 0.23.3、Hugging Face Hub 2.8.0 和 Kernels 0.19.3。Transformers 5.25.0 修复了其独立推理服务的[模型加载权限问题](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6)。AngeVoice 使用自己的语音服务。
 
 ## v2.7.0–v2.7.1 镜像中的依赖
 
