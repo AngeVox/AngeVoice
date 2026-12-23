@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tomllib
 
 TARGETS = {"cpu": ("amd64", "arm64"), "gpu": ("amd64",), "legacy-gpu": ("amd64",)}
 SHA = r"[a-f0-9]{64}"
@@ -108,6 +109,9 @@ def main():
     native = env["NATIVE_SHA"]
     owner = env["GITHUB_REPOSITORY_OWNER"].lower()
     if args.action == "collect":
+        if env.get("GITHUB_REF") == "refs/heads/main":
+            project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+            tag = "v" + tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
         images = {p: (args.digests / f"{p}.txt").read_text().strip() for p in TARGETS}
         lock = {"revision": revision, "tag": tag, "native_sha256": native, "images": images}
         validate_lock(lock, tag)

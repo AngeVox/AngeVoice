@@ -206,3 +206,38 @@ def test_prebuilt_release_has_no_unapproved_fallback(monkeypatch, tmp_path, caps
     path.write_bytes(data + b" ")
     with pytest.raises(ValueError, match="artifact differs"):
         prebuilt.main()
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_main_collect_checks_both_registries_before_saving(tmp_path, monkeypatch, mismatch):
+    from kokoro_tts import __version__
+
+    lock, _ = fixtures()
+    lock["tag"] = "v" + __version__
+    for profile, digest in lock["images"].items():
+        (tmp_path / f"{profile}.txt").write_text(digest + "\n")
+    for key, value in dict(GITHUB_REF="refs/heads/main", GITHUB_REF_NAME="main",
+                           GITHUB_SHA=lock["revision"], GITHUB_REPOSITORY_OWNER="Example",
+                           NATIVE_SHA=lock["native_sha256"]).items():
+        monkeypatch.setenv(key, value)
+    seen = []
+
+    def inspect(ref):
+        seen.append(ref)
+        name, digest = ref.split("@")
+        profile = name.split("angevoice-")[-1]
+        return {"digest": "sha256:" + "0" * 64 if mismatch and len(seen) == 6 else digest,
+                "manifests": [{"platform": {"os": "linux", "architecture": arch}, "digest": digest}
+                              for arch in release.TARGETS[profile]]}
+
+    output = tmp_path / "release-images.json"
+    monkeypatch.setattr(release, "inspect_image", inspect)
+    monkeypatch.setattr(sys, "argv", ["release_images.py", "collect", str(output), "--digests", str(tmp_path)])
+    if mismatch:
+        with pytest.raises(ValueError, match="Registry digest mismatch"):
+            release.main()
+        assert not output.exists()
+    else:
+        release.main()
+        assert output.read_bytes() == release.canonical(lock)
+    assert set(seen) == {f"{repo}@{digest}" for _, repo, digest in release.repositories("example", lock["images"])}
