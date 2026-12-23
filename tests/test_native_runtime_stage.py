@@ -1,4 +1,5 @@
 """Native bundle contract; fixture headers exercise packaging, not synthesis."""
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -90,6 +91,10 @@ def test_producer_requires_patched_checkout_and_two_distinct_builds(native, tmp_
         native.PINS["cosyvoice3" if argv[2] == str(cosy) else "ming-omni"]
         if "rev-parse" in argv else b""
     ))
+    with pytest.raises(ValueError, match="patched source changes for cosyvoice3"):
+        native.check_sources(cosy, tmp_path, patch)
+    # Model the expected first checkout and keep testing the original Ming patch check.
+    monkeypatch.setitem(native.PINS, "cosyvoice3.diff", hashlib.sha256(b"").hexdigest())
     with pytest.raises(ValueError, match="source changes for ming-omni"):
         native.check_sources(cosy, tmp_path, patch)
     bundle(native, tmp_path)
@@ -124,7 +129,61 @@ def test_native_elf_must_match_one_toolkit(native, tmp_path, monkeypatch, backen
     deps = set(native.CUDA_DEPS[backend])
     monkeypatch.setattr(native.subprocess, "check_output", lambda *a, **kw:
                         symbols + "".join(f"NEEDED [{name}]\n" for name in deps))
+    with pytest.raises(ValueError, match="Missing audio.cpp C API"):
+        native.check_build(lib, "cosyvoice3", backend)
+    symbols += "FUNC GLOBAL DEFAULT 3 audiocpp_angevoice_session_run_v1\n"
     native.check_build(lib, "cosyvoice3", backend)
     deps.add("libcudart.so.12" if backend == "cu118" else "libcudart.so.11.0")
     with pytest.raises(ValueError, match="Unexpected native dependencies"):
         native.check_build(lib, "cosyvoice3", backend)
+
+
+def test_optional_avx2_pair_is_pinned_and_never_partially_staged(native, tmp_path, monkeypatch):
+    root = tmp_path / "cpu-amd64"
+    bundle(native, tmp_path)
+    manifest = tmp_path / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    monkeypatch.setattr(native, "check_build", lambda *args: None)  # fixture ELF headers only
+    for model in native.MODELS:
+        fast = root / model / "libaudiocpp-avx2.so"
+        fast.write_bytes((root / model / native.LIB).read_bytes() + b"avx2")
+        if model == "cosyvoice3":
+            with pytest.raises(ValueError, match="Missing or linked"):
+                native.verify_variant(tmp_path, "cpu-amd64")
+    hashes = native.verify_variant(tmp_path, "cpu-amd64")
+    data["variants"]["cpu-amd64"] = hashes
+    manifest.write_text(json.dumps(data))
+    pin = native.digest(manifest)
+    dest = tmp_path / "image"
+    native.stage(tmp_path, dest, pin, "cpu", "amd64")
+    files = json.loads((dest / "provenance.json").read_bytes())["files"]
+    for model in native.MODELS:
+        name = f"{model}/libaudiocpp-avx2.so"
+        assert files[name] == hashes[model + "-avx2"] == native.digest(dest / name)
+    fast.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="SHA-256"):
+        native.stage(tmp_path, tmp_path / "broken", pin, "cpu", "amd64")
+    assert not (tmp_path / "broken").exists()
+    hashes.pop("ming-omni-avx2")
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Separate"):
+        native.stage(tmp_path, tmp_path / "partial", native.digest(manifest), "cpu", "amd64")
+
+
+def test_rejects_ming_binary_with_only_progress_symbol(native, tmp_path, monkeypatch):
+    lib = tmp_path / native.LIB
+    lib.write_bytes(b"ming_omni_tts\0")
+    info = "".join(f"FUNC GLOBAL DEFAULT 1 audiocpp_{symbol}\n" for symbol in
+                   ("abi_version", "session_run", "angevoice_session_run_v1"))
+    info += "NEEDED [libc.so.6]\n"
+    monkeypatch.setattr(native.subprocess, "check_output", lambda *a, **kw: info)
+    with pytest.raises(ValueError, match="Missing Ming scene C API"):
+        native.check_build(lib, "ming-omni", "cpu")
+    info += "FUNC GLOBAL DEFAULT 1 audiocpp_angevoice_ming_scene_speaker_only_v1\n"
+    with pytest.raises(ValueError, match="Missing Ming sound sampler"):
+        native.check_build(lib, "ming-omni", "cpu")
+    info += "FUNC GLOBAL DEFAULT 1 audiocpp_angevoice_ming_sound_sampling_v1\n"
+    with pytest.raises(ValueError, match="Missing Ming music budget"):
+        native.check_build(lib, "ming-omni", "cpu")
+    info += "FUNC GLOBAL DEFAULT 1 audiocpp_angevoice_ming_music_budget_v1\n"
+    native.check_build(lib, "ming-omni", "cpu")

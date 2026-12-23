@@ -1,0 +1,25 @@
+audio.cpp in AngeVoice
+Copyright 2026 ShugoAI LLC
+Apache License, Version 2.0. See cosyvoice3/LICENSE and ming-omni/LICENSE.
+
+CosyVoice 3 runtime source:
+https://github.com/0xShug0/audio.cpp/tree/12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36
+
+Ming-Omni runtime source:
+https://github.com/0xShug0/audio.cpp/tree/2b19fdec9a1507610fa423ecc88bb49a52a1a07d
+It includes the Ming-Omni conversion and runtime modifications described in
+ming-omni/adapter/NOTICE.
+
+AngeVoice changes
+The source distribution includes scripts/native-progress/cosyvoice3-v1.patch
+and scripts/native-progress/ming-omni-v1.patch. These patches add an optional
+callback that runs synchronously for each decoded offline audio segment with
+PCM samples. It does not deliver audio or signal that synthesis is complete.
+scripts/native-scene/ming-omni-v1.patch adds speaker-only conditioning for
+reference-backed Ming scenes. Ordinary voice cloning keeps its acoustic history.
+scripts/native-scene/ming-sound-v1.patch changes the noise sequence and
+final solver output for standalone Ming-Omni sound effects only.
+Cached clone references account for the random seed and generator offset.
+The original copyright and license notices are unchanged.
+The Legacy GPU build changes the CMake CUDA Toolkit requirement from 12.0
+to 11.8 in a temporary source copy. See scripts/build_native_cuda.sh.

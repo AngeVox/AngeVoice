@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -9,10 +10,10 @@ from fastapi import HTTPException
 
 from ..contracts import VoiceCondition, VoiceConditionKind
 from ..engines.capabilities import capabilities_for
-from ..engines.cosyvoice3_assets import REFERENCE_MAX_SECONDS
+from ..reference_limits import reference_limit
 from ..engines.registry import EngineRegistry
 from ..prompt_audio import validate_clone_reference, validate_reference_audio_duration
-from ..reference_profiles import ReferenceVoiceProfileStore
+from ..reference_profiles import ReferenceAudioChanged, ReferenceVoiceProfileStore
 from ..validation import prepare_text_for_synthesis
 from ..zipvoice.profiles import ZipVoiceProfileStore
 
@@ -87,6 +88,10 @@ class VoiceProfileService:
     def load(self, engine_id: str, voice_id: str) -> dict[str, Any] | None:
         return self.store_for(engine_id).load(voice_id)
 
+    def load_snapshot(self, engine_id: str, voice_id: str) -> tuple[dict[str, Any], bytes] | None:
+        # PCM16 normalization can double the uploaded size (for example, PCM8).
+        return self.store_for(engine_id).load_snapshot(voice_id, max_bytes=2 * self.upload_limit_bytes(engine_id) + 4096)
+
     def save(self, engine_id: str, *, replace_version: str | None = None, **kwargs) -> dict[str, Any]:
         engine = str(engine_id or "").strip().lower()
         if engine == SHARED_LIBRARY:
@@ -117,10 +122,7 @@ class VoiceProfileService:
     def reference_max_seconds(self, engine_id: str) -> float:
         if engine_id == SHARED_LIBRARY:
             return SHARED_RECORDING_MAX_SECONDS
-        key = engine_id.strip().lower().replace("-", "_")
-        name = f"{key}_prompt_audio_max_seconds"
-        default = REFERENCE_MAX_SECONDS if engine_id == "cosyvoice3" else 8.0
-        return float(getattr(self.cfg, name, default))
+        return reference_limit(self.cfg, engine_id)
 
     def validate_reference(self, engine_id: str, source: str | Path | BinaryIO) -> float:
         """Apply the model's recording requirements before synthesis or storage."""
@@ -143,15 +145,18 @@ class VoiceProfileService:
 
     def _saved_condition(self, engine_id: str, source: str, voice_id: str, *, shared: bool) -> VoiceCondition:
         try:
-            profile = self.load(source, voice_id)
+            snapshot = self.load_snapshot(source, voice_id)
+        except ReferenceAudioChanged as exc:
+            raise HTTPException(status_code=409, detail="保存音色的录音与档案不一致，请重新选择或保存") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if not profile:
+        if snapshot is None:
             raise HTTPException(status_code=400, detail="所选保存音色不存在，请重新选择或改用临时参考音频")
+        profile, content = snapshot
         identity = voice_id
         if shared:
             identity = f"{source}:{voice_id}"
-            self.validate_reference(engine_id, profile["reference_audio_path"])
+            self.validate_reference(engine_id, BytesIO(content))
         return VoiceCondition(
             kind=VoiceConditionKind.SAVED_PROFILE,
             engine_id=engine_id,
@@ -160,6 +165,7 @@ class VoiceProfileService:
             prompt_audio_id=f"profile:{identity}:{profile.get('reference_audio_sha256', '')}",
             prompt_text="" if engine_id == "moss" else str(profile.get("prompt_text", "")),
             revision=str(profile.get("revision", "")),
+            reference_snapshot=content,
         )
 
     def resolve_condition(

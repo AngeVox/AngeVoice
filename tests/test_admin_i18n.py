@@ -88,6 +88,7 @@ REMAINING_ADMIN_METADATA_KEYS = frozenset(
     config.field.cpu_limit_percent.help
     config.field.max_concurrent_requests.label
     config.field.request_timeout_seconds.label
+    config.field.request_timeout_seconds.help
     config.field.model_idle_timeout_seconds.label
     config.field.model_idle_check_interval.label
     config.field.model_idle_unload_current.label

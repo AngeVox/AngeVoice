@@ -26,7 +26,22 @@ def offline_asset_detail(exc: BaseException) -> dict[str, str] | None:
     return None
 
 
+def timeout_detail(exc: BaseException, request_id: str) -> dict[str, str]:
+    public = {
+        "queue_timeout": "等待合成队列超时，请稍后重试",
+        "worker_timeout": "模型长时间没有返回合成进度，请重试",
+        "synthesis_timeout": "合成超过设定的总时限",
+        "handshake_timeout": "等待首条请求消息超时",
+    }
+    code = getattr(exc, "code", None)
+    if code not in public:
+        code = "synthesis_timeout"
+    return {"code": code, "message": public[code], "request_id": request_id}
+
+
 def model_load_failure_detail(exc: BaseException) -> dict[str, str] | None:
+    if isinstance(exc, EngineError) and exc.code == "worker_process_failed":
+        return {"code": "worker_process_failed", "message": "模型进程异常退出，请重试"}
     if isinstance(exc, KokoroAssetIntegrityError) or (
         isinstance(exc, EngineError) and exc.code == "engine_load_failed"
     ):

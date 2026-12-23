@@ -394,8 +394,15 @@ def test_http_controller_stop_then_immediate_restart_isolates_abort_and_cancel_c
         const first = controller.start(snapshot({{ text: 'A' }}));
         const stopped = controller.stop();
         const second = controller.start(snapshot({{ text: 'B' }}));
+        controller.observeQueue([{{id: 'client-1', status: 'queued'}}]);
+        const queued = [{{id: 'client-2', status: 'queued'}}];
+        controller.observeQueue(queued);
+        controller.observeQueue(queued);
+        controller.observeQueue([{{id: 'client-1', status: 'running'}}]);
+        controller.observeQueue([{{id: 'client-2', status: 'running'}}]);
         pending[1].resolve(response([2], {{ requestId: 'server-B' }}));
         const secondResult = await second;
+        controller.observeQueue(queued);
         pending[0].resolve(response([1], {{ requestId: 'server-A' }}));
         const firstResult = await first;
         await stopped.completion;
@@ -414,6 +421,8 @@ def test_http_controller_stop_then_immediate_restart_isolates_abort_and_cancel_c
         "busy": [True, False, True, False],
         "progress": [
             "studio.synthesis.http.generating",
+            "studio.synthesis.http.generating",
+            "studio.synthesis.queued",
             "studio.synthesis.http.generating",
             "studio.synthesis.http.completed",
         ],

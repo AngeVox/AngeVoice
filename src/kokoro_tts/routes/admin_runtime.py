@@ -160,6 +160,7 @@ def config_snapshot(cfg) -> dict:
         "default_model": cfg.default_model,
         "max_concurrent_requests": cfg.max_concurrent_requests,
         "request_timeout_seconds": cfg.request_timeout_seconds,
+        "synthesis_idle_timeout_seconds": cfg.synthesis_idle_timeout_seconds,
         "idle_timeout_seconds": cfg.model_idle_timeout_seconds,
         "idle_check_interval": cfg.model_idle_check_interval,
         "idle_unload_current": getattr(cfg, "model_idle_unload_current", True),

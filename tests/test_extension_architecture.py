@@ -75,7 +75,8 @@ def test_voice_profile_service_is_single_owner_for_profile_adapter(tmp_path):
         )
         assert request.condition.kind is VoiceConditionKind.SAVED_PROFILE
         assert request.condition.prompt_text == "参考文本"
-        assert Path(request.condition.prompt_audio_path).as_posix().endswith("/voice_a/reference.wav")
+        assert request.condition.reference_snapshot == b"RIFF-a"
+        assert Path(request.condition.prompt_audio_path).read_bytes() == request.condition.reference_snapshot
     finally:
         manager.stop_idle_timer()
 
@@ -502,6 +503,7 @@ def test_streaming_service_passes_resolved_profile_and_schema_controls_to_adapte
 
         def synthesize_stream(self, text, voice="", speed=1.0, fmt="pcm_s16le", *, prompt_audio_path=None, prompt_text="", cancel_check=None, zipvoice_num_steps=None):
             self.received = (prompt_audio_path, prompt_text, zipvoice_num_steps, bool(cancel_check))
+            self.recording = Path(prompt_audio_path).read_bytes()
             yield {"type": "audio", "data": base64.b64encode(b"\x00\x00").decode("ascii")}
             yield {"type": "done", "total_audio_chunks": 1}
 
@@ -513,7 +515,8 @@ def test_streaming_service_passes_resolved_profile_and_schema_controls_to_adapte
             audio_format="pcm_s16le", binary=False, engine_params={"zipvoice_num_steps": 12}, request_id="req1",
         )
         frames = list(state.streaming.iter_frames(request, cancel_check=lambda: False))
-        assert Path(fake.received[0]).as_posix().endswith("/voice_ws/reference.wav")
+        assert fake.recording == b"RIFF-ws"
+        assert not Path(fake.received[0]).exists()
         assert fake.received[1:] == ("对应参考文本", 12, True)
         assert frames[0]["model"] == "zipvoice"
         assert frames[0]["request_id"] == "req1"

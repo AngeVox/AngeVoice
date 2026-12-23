@@ -1,5 +1,6 @@
 """Reference limits and sampling defaults for optional audio.cpp engines."""
 
+from ...reference_limits import COSYVOICE3_MAX_SECONDS, MING_OMNI_MAX_SECONDS
 from ...native_seed import COSYVOICE3_SEED, MING_OMNI_SEED, SEED_MAX
 from ..fields import field_def
 
@@ -9,7 +10,7 @@ FIELDS = tuple(
         "参考录音最长秒数", model, "float", limit, 1.0, limit, 0.5,
         help=f"最长 {limit:g} 秒。超过设置的录音不会自动截短。",
     )
-    for model, key, limit in (("cosyvoice3", "cosyvoice3", 15.0), ("ming-omni", "ming_omni", 8.0))
+    for model, key, limit in (("cosyvoice3", "cosyvoice3", COSYVOICE3_MAX_SECONDS), ("ming-omni", "ming_omni", MING_OMNI_MAX_SECONDS))
 )
 
 FIELDS += tuple(

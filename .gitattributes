@@ -4,3 +4,5 @@ models/samples/*.wav filter=lfs diff=lfs merge=lfs -text
 *.sh text eol=lf
 packaging/fnos/AngeVoice/cmd/* text eol=lf
 docker/**/Dockerfile text eol=lf
+scripts/native-progress/*.patch text eol=lf
+scripts/native-scene/*.patch text eol=lf

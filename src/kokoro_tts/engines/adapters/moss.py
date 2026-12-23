@@ -39,6 +39,10 @@ class MossAdapter:
         return bool(self._engine.is_loaded)
 
     @property
+    def owns_process(self) -> bool:
+        return self._engine.owns_process
+
+    @property
     def is_healthy(self) -> bool:
         return bool(getattr(self._engine, "is_healthy", True))
 

@@ -10,7 +10,7 @@ TTS:
     api_url: http://host.docker.internal:8101
     api_key: ""
     model: zipvoice
-    voice: xiaozhi_zipvoice
+    voice: ""  # 临时克隆留空；使用已存音色时填音色 ID，并移除参考音频和原文。
     response_format: wav
     prompt_audio_path: /opt/xiaozhi-esp32-server/data/angevoice_prompts/reference.wav
     prompt_audio_filename: reference.wav

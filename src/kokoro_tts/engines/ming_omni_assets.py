@@ -7,7 +7,9 @@ from typing import ClassVar
 from .bundled_native import BundledNativeRuntime
 from .native_weights import HubCheckpoint, HubLocation
 
-REFERENCE_SECONDS = 8.0
+
+def native_stream_enabled(settings: "MingOmniSettings") -> bool:
+    return settings.provider == "cuda" and settings.streaming_enabled
 
 
 @dataclass(frozen=True, slots=True)

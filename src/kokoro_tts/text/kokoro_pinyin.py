@@ -1,9 +1,10 @@
-"""Convert inline pinyin to the phones used by Kokoro's Mandarin frontend."""
+"""Kokoro Mandarin phoneme generation and its 510-symbol window."""
 
 from .protection import PINYIN_TAG_RE
 
 _MAX_PHONEMES = 510
-_PHONE_BREAKS = frozenset(" /12345,.!?;:…—")
+_PHONE_PAUSES = frozenset(",.!?;:，。！？；：、…—")
+_PHONE_BREAKS = frozenset(" /12345")
 
 
 def pinyin_to_kokoro_phones(syllable: str) -> str:
@@ -40,17 +41,32 @@ def synthesize_annotated_text(pipeline, text: str, *, voice: str, speed):
         parts.append(pinyin_to_kokoro_phones(match[0][1:-1]))
         cursor = match.end()
     parts.append(_context_phones(pipeline, text[cursor:]))
-    phones = "".join(parts).strip()
+    yield from _synthesize_phones(pipeline, "".join(parts).strip(), voice=voice, speed=speed)
 
-    # Kokoro's raw-phoneme interface expects at most 510 symbols per call.
+
+def synthesize_plain_text(pipeline, text: str, *, voice: str, speed):
+    if not callable(getattr(pipeline, "g2p", None)) or not callable(getattr(pipeline, "generate_from_tokens", None)):
+        # A pipeline without the phoneme interface must still be fully consumed.
+        yield from pipeline(text, voice=voice, speed=speed)
+        return
+    phones, _ = pipeline.g2p(text.strip())
+    # Match the Mandarin text path for an ordinary segment: pass the original
+    # phoneme string, including its whitespace, to the shared upstream infer.
+    yield from _synthesize_phones(pipeline, phones, voice=voice, speed=speed)
+
+
+def _synthesize_phones(pipeline, phones: str, *, voice: str, speed):
+    # The text pipeline can silently truncate phonemes even when the source
+    # sentence is under its character limit. Use the checked raw-phone API.
     while len(phones) > _MAX_PHONEMES:
         end = next(
-            (index for index in range(_MAX_PHONEMES, _MAX_PHONEMES // 2, -1)
-             if phones[index - 1] in _PHONE_BREAKS),
+            (index for breaks in (_PHONE_PAUSES, _PHONE_BREAKS)
+             for index in range(_MAX_PHONEMES, _MAX_PHONEMES // 2, -1)
+             if phones[index - 1] in breaks),
             _MAX_PHONEMES,
         )
-        yield from pipeline.generate_from_tokens(phones[:end].strip(), voice=voice, speed=speed)
-        phones = phones[end:].lstrip()
+        yield from pipeline.generate_from_tokens(phones[:end], voice=voice, speed=speed)
+        phones = phones[end:]
     if phones:
         yield from pipeline.generate_from_tokens(phones, voice=voice, speed=speed)
 

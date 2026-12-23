@@ -26,7 +26,7 @@ cd "$out"
   printf '%s  CMakeLists.txt\n' "$cmake_sha" | sha256sum -c -
   echo 'beed94905b0953e584cfd95c753ee266fe8dcf61078560879afc8f206f93b988  external/ggml/src/ggml-cuda/CMakeLists.txt' | sha256sum -c -
   if [[ $model == ming_omni_tts ]]; then
-    echo 'f80da8e47772faa90e503958f7e83eb1a1454b68c524fc12535d7e2bb3fe0265  model_specs/ming_omni_tts.json' | sha256sum -c -
+    echo '47dfb8b341ecb48fc72bd7782cdaf078411108266b82113a24089e6bcc8b528d  model_specs/ming_omni_tts.json' | sha256sum -c -
   fi
 )
 nvcc --version > compiler.txt
@@ -42,12 +42,20 @@ for sm in $targets; do
 done
 printf '%s\n' "$targets" > targets.txt
 printf '%s\n' "$2 $3" > candidate.txt
+# Keep upstream sources intact for both toolkits. GGML's default logger prints
+# DEBUG to stderr. The global audio.cpp callback would also enable prompt traces.
+[[ "$out/" != "$src/"* ]] || die "Build outside the source tree"
+mkdir source
+tar -C "$src" --exclude=.git -cf - . | tar -C source -xf -
+src="$out/source"
+cuda_src="$src/external/ggml/src/ggml-cuda/ggml-cuda.cu"
+warmup='GGML_LOG_DEBUG("%s: CUDA graph warmup complete\n", __func__);'
+[[ $(grep -Fc "$warmup" "$cuda_src") == 1 ]] || die "Unexpected CUDA graph warmup logging"
+line=$(grep -nF "$warmup" "$cuda_src" | cut -d: -f1)
+[[ $(sed -n "${line}p" "$cuda_src" | sed 's/^[[:space:]]*//') == "$warmup" ]] || die "Unexpected CUDA log statement"
+sed -i "${line}d" "$cuda_src"
 if [[ $2 == cu118 ]]; then
-  # The pinned projects set a 12.0 configure floor. Patch only a private copy.
-  [[ "$out/" != "$src/"* ]] || die "Build outside the source tree"
-  mkdir source
-  tar -C "$src" --exclude=.git -cf - . | tar -C source -xf -
-  src="$out/source"
+  # The pinned projects set a 12.0 configure floor.
   sed -i 's/find_package(CUDAToolkit 12.0 REQUIRED)/find_package(CUDAToolkit 11.8 REQUIRED)/' "$src/CMakeLists.txt"
   grep -Fq 'find_package(CUDAToolkit 11.8 REQUIRED)' "$src/CMakeLists.txt" || die "Unexpected toolkit check"
 fi

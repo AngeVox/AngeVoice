@@ -240,6 +240,20 @@ export function createHttpSynthesisController({
       }
     },
 
+    observeQueue(records) {
+      const op = currentOperation;
+      if (!op || op.serverRequestId) return;
+      const record = records.find(item => item.id === op.clientRequestId);
+      if (!record) return;
+      if (record.status === 'queued' && !op.queued) {
+        op.queued = true;
+        onProgress(descriptor('studio.synthesis.queued'), false, { kind: 'loading', sticky: true });
+      } else if (op.queued && record.status === 'running') {
+        op.queued = false;
+        onProgress(descriptor('studio.synthesis.http.generating'), false, { kind: 'loading', sticky: true });
+      }
+    },
+
     stop() {
       if (disposed || !currentOperation) return { stopped: false, requestId: '', completion: Promise.resolve(null) };
       const operation = currentOperation;

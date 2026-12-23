@@ -520,3 +520,48 @@ def test_discard_isolates_late_permission_and_delayed_close_from_the_next_record
         "contexts": 1, "stops": [0, 2], "late": [False, False], "active": True,
         "lastStatus": "studio.record.active", "files": [], "final": False,
     }
+
+
+def test_microphone_disconnect_discards_partial_audio_and_allows_retry():
+    result = _node(
+        f"""
+        import {{ createReferenceRecorderController }} from {json.dumps(MODULE.as_uri())};
+        const tracks = [], files = [], messages = [];
+        let processor, closed = 0;
+        const node = () => ({{ connect() {{}}, disconnect() {{}} }});
+        class Context {{
+          constructor() {{ this.sampleRate = 10; this.destination = {{}}; }}
+          createMediaStreamSource() {{ return node(); }}
+          createScriptProcessor() {{ return processor = node(); }}
+          createGain() {{ return {{ ...node(), gain: {{}} }}; }}
+          close() {{ closed++; }}
+        }}
+        const controller = createReferenceRecorderController({{
+          environment: {{
+            isSecureContext: () => true, AudioContext: Context,
+            getUserMedia: async () => {{
+              const track = Object.assign(new EventTarget(), {{ stop() {{}} }});
+              tracks.push(track);
+              return {{ getTracks: () => [track] }};
+            }},
+          }},
+          callbacks: {{
+            supportsVoiceClone: () => true, onFile: f => files.push(f),
+            onProgress: copy => messages.push(copy.key),
+          }},
+        }});
+        await controller.start();
+        processor.onaudioprocess({{ inputBuffer: {{ getChannelData: () => new Float32Array(5) }} }});
+        tracks[0].dispatchEvent(new Event('ended'));
+        const stopped = !controller.active && processor.onaudioprocess === null;
+        await controller.start();
+        tracks[0].dispatchEvent(new Event('ended'));
+        const retry = controller.active;
+        await controller.discard();
+        console.log(JSON.stringify({{ stopped, retry, closed, files, messages }}));
+        """
+    )
+    assert result == {
+        "stopped": True, "retry": True, "closed": 2, "files": [],
+        "messages": ["studio.record.device_failed"],
+    }

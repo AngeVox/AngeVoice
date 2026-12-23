@@ -139,7 +139,6 @@ def test_module_is_pure_native_esm_and_admin_is_the_composition_root() -> None:
     admin = ADMIN.read_text(encoding="utf-8")
     assert "from './admin/presentation.js'" in admin
     assert "function currentAdminPresentationCopy()" in admin
-    assert "function shortNumber(value)" in admin
     assert "document.addEventListener('angevoice:locale-changed'" in admin
 
 
@@ -419,6 +418,7 @@ def test_bad_weight_recovery_uses_each_models_distribution_format() -> None:
         cards = _node(
             f"""
             import {{ modelCardHtml }} from {json.dumps(MODULE.as_uri())};
+            import {{ requestStatuses }} from {json.dumps((ADMIN.parent / "common/request-status.js").as_uri())};
             import {{ messages }} from {json.dumps(catalog.as_uri())};
             const t = (key, params = {{}}) => Object.entries(params).reduce(
               (s, [k,v]) => s.replaceAll('{{' + k + '}}', v), messages[key]);
@@ -497,3 +497,33 @@ def test_admin_undo_after_failed_readback_uses_the_acknowledged_value():
     )
     assert result["undo"] == "80" and result["before"] == 80
     assert result["errors"] == ["error.config_integer_range"] * 3 + [""]
+
+
+def test_native_weight_action_is_distinct_from_manual_download():
+    result = _node(
+        f"""
+        import {{ modelsHtml }} from {json.dumps(MODULE.as_uri())};
+        {COPY}
+        const labels = {{...copy, assetSetup: {{
+          install:'Save on server', running:'In progress', destination:'Stored on server',
+          failed:'Retry', download:()=> 'Manual', providers:{{huggingface:'HF'}},
+          steps:{{}}, offline:'Offline'
+        }}}};
+        const model = {{id:'ming-omni', available:false, availability_reason:'missing_weights',
+                        asset_repair_supported:false}};
+        function card(state, offline=false) {{
+          return modelsHtml({{
+            models:[model], asset_setup:{{'ming-omni':{{can_download:!offline,offline}}}},
+            asset_downloads:{{'ming-omni':state}},
+            asset_distribution:{{'ming-omni':{{weight_sources:{{huggingface:'https://huggingface.co/test'}}}}}}
+          }},labels);
+        }}
+        console.log(JSON.stringify({{ready:card(),running:card('running'),failed:card('failed'),offline:card('',true)}}));
+        """
+    )
+    assert 'data-asset-download="ming-omni"' in result["ready"]
+    assert result["ready"].index("Save on server") < result["ready"].index("Manual")
+    assert 'href="https://huggingface.co/test"' in result["ready"]
+    assert 'type="button" disabled' in result["running"] and "In progress" in result["running"]
+    assert "Retry" in result["failed"]
+    assert "data-asset-download" not in result["offline"] and "Manual" in result["offline"]

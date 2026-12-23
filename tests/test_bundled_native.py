@@ -54,3 +54,46 @@ def test_ming_hand_copied_partial_weight_is_not_reported_ready(tmp_path):
     assert settings.issue() == "missing_weights"
     weight.write_bytes(b"partial download")
     assert settings.issue() == "wrong_weight_size"
+
+
+def test_cpu_sidecar_requires_active_features_and_complete_immutable_pair(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import json
+    from kokoro_tts.engines import cpu_library as cpu
+    from kokoro_tts.engines.bundled_native import BundledNativeRuntime
+
+    monkeypatch.setattr(cpu.sys, "platform", "linux")
+    monkeypatch.setattr(cpu.platform, "machine", lambda: "x86_64")
+    manifest = tmp_path / "provenance.json"
+    files = {}
+    for model in ("cosyvoice3", "ming-omni"):
+        for suffix in ("", "-avx2"):
+            rel = f"{model}/libaudiocpp{suffix}.so"
+            (tmp_path / rel).parent.mkdir(exist_ok=True)
+            (tmp_path / rel).write_bytes(rel.encode())
+            files[rel] = sha256(rel.encode()).hexdigest()
+    spec = "model_specs/ming_omni_tts.json"
+    (tmp_path / spec).parent.mkdir()
+    (tmp_path / spec).write_bytes(b"{}")
+    files[spec] = sha256(b"{}").hexdigest()
+    bundled = BundledNativeRuntime(tmp_path, tmp_path, "cpu")
+    standard = tmp_path / "ming-omni/libaudiocpp.so"
+    active = {"SSE3", "SSSE3", "SSE41", "SSE42", "POPCNT", "AVX", "AVX2", "F16C", "FMA3"}
+    monkeypatch.setattr(cpu, "_active_features", lambda: active)
+    assert bundled.library("ming-omni") == standard  # unrecorded sidecar
+    manifest.write_text(json.dumps({"variant": "cpu-amd64", "files": files, "manifest_sha256": "a" * 64}))
+    for model in ("cosyvoice3", "ming-omni"):
+        assert bundled.library(model) == tmp_path / model / "libaudiocpp-avx2.so"
+    assert BundledNativeRuntime(tmp_path, tmp_path, "cuda").library("ming-omni") == standard
+    for flag in tuple(active):
+        active.remove(flag)
+        assert bundled.library("ming-omni") == standard
+        active.add(flag)
+    monkeypatch.setattr(cpu.platform, "machine", lambda: "aarch64")
+    assert bundled.library("ming-omni") == standard
+    monkeypatch.setattr(cpu.platform, "machine", lambda: "x86_64")
+    other = tmp_path / "cosyvoice3/libaudiocpp-avx2.so"
+    other.write_bytes(b"x" * other.stat().st_size)
+    assert bundled.library("ming-omni") == standard  # no stale cached digest
+    manifest.write_text("{")
+    assert bundled.library("ming-omni") == standard

@@ -329,14 +329,18 @@ def test_saved_profile_is_resolved_for_zipvoice_synthesis_and_cache_clear_is_obs
     fake.is_healthy = True
     fake.sample_rate = 24000
     fake.metadata.return_value = {"voice_clone_supported": True, "modes": ["voice_clone"]}
-    fake.synthesize.return_value = b"generated-audio"
+    def render(**kwargs):
+        assert Path(kwargs["prompt_audio_path"]).read_bytes() == b"wav"
+        return b"generated-audio"
+
+    fake.synthesize.side_effect = render
     manager._engines["zipvoice"] = fake
     try:
         output, mime = state.synthesize_response_bytes("测试内容", "voice_001", 1.0, "wav", "zipvoice", generation_params={"zipvoice_num_steps": 8})
         assert output == b"generated-audio" and mime == "audio/wav"
         kwargs = fake.synthesize.call_args.kwargs
         assert kwargs["prompt_text"] == "参考文本"
-        assert Path(kwargs["prompt_audio_path"]).as_posix().endswith("/voice_001/reference.wav")
+        assert not Path(kwargs["prompt_audio_path"]).exists()
         assert state.cache_size() == 1
         released = state.release_resources(clear_cache=True, unload_models=False)
         assert released["cleared_cache_items"] == 1
@@ -736,7 +740,7 @@ def test_zipvoice_saved_profile_route_persists_and_serves_pcm16_reference(tmp_pa
             preview = client.get("/v1/zipvoice/profiles/voice_preview/reference.wav")
         assert saved.status_code == 200
         assert preview.status_code == 200
-        stored = (cfg.zipvoice_profiles_dir / "voice_preview" / "reference.wav").read_bytes()
+        stored = Path(state.zipvoice_profiles.load("voice_preview")["reference_audio_path"]).read_bytes()
         assert _wav_format_tag(stored) == (1, 1, 24000, 16)
         assert _wav_format_tag(preview.content) == (1, 1, 24000, 16)
     finally:
@@ -781,6 +785,7 @@ def test_zipvoice_websocket_resolves_reference_context(tmp_path, reference_sourc
 
         def synthesize_stream(self, text, voice="", speed=1.0, fmt="pcm_s16le", *, prompt_audio_path=None, prompt_text="", cancel_check=None):
             self.kwargs = {"voice": voice, "prompt_audio_path": prompt_audio_path, "prompt_text": prompt_text}
+            self.recording = Path(prompt_audio_path).read_bytes()
             yield {"type": "started", "segments": 1, "sample_rate": 24000, "channels": 1, "format": "pcm_s16le", "stream_mode": "segmented"}
             yield {"type": "audio", "index": 0, "data": base64.b64encode(b"\\x00\\x00").decode("ascii"), "sample_rate": 24000, "channels": 1, "format": "pcm_s16le"}
             yield {"type": "done", "total_segments": 1, "total_audio_chunks": 1}
@@ -807,7 +812,8 @@ def test_zipvoice_websocket_resolves_reference_context(tmp_path, reference_sourc
     else:
         assert stream_engine.kwargs["voice"] == "voice_ws"
         assert stream_engine.kwargs["prompt_text"] == "这是对应的参考文本。"
-        assert reference_path.as_posix().endswith("/voice_ws/reference.wav")
+        assert stream_engine.recording == b"RIFF-profile-reference"
+        assert not reference_path.exists()
 
 
 
@@ -863,16 +869,19 @@ def test_segment_text_can_preserve_hard_sentence_boundaries_for_zipvoice_streami
     assert stream_segments == ["这是第一句。", "这里是第二句。", "最后是第三句。"]
 
 
-def test_zipvoice_frontend_skips_protected_polling_without_token_and_resets_audio_source():
+def test_zipvoice_frontend_skips_protected_polling_without_valid_session_and_resets_audio_source():
     from pathlib import Path
+    import subprocess
 
-    static = Path(__file__).resolve().parents[1] / "src" / "kokoro_tts" / "static"
-    js = (static / "app.js").read_text(encoding="utf-8")
-    preview = (static / "studio" / "reference-audio-preview.js").read_text(encoding="utf-8")
-    assert "bootstrap.authRequired && ((!state.token && !state.hasCookieSession) || state.authRejected)" in js
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run(
+        ["node", str(root / "tests" / "studio_session.mjs"), "protected-catalog"], check=True, timeout=10,
+    )
+    preview = (root / "src" / "kokoro_tts" / "static" / "studio" / "reference-audio-preview.js").read_text(
+        encoding="utf-8",
+    )
     assert "const blob = await response.blob();" in preview
     assert "element.removeAttribute?.('src');" in preview
-    assert "descriptor('studio.error.api_key_rotated')" in js
 
 
 def test_zipvoice_preview_route_downmixes_and_resamples_48khz_stereo_for_browser(tmp_path):
@@ -923,17 +932,18 @@ def test_zipvoice_saved_profile_wins_over_stale_uploaded_reference_and_prompt_te
         audio_bytes=b"RIFF-saved",
     )
     try:
-        resolved = state._zipvoice_prompt_context(
+        resolved = state.voice_profiles.resolve_condition(
             "zipvoice",
             "voice_saved",
-            "/tmp/stale-upload.wav",
-            "stale-audio-id",
-            "页面残留的临时参考文本",
+            prompt_audio_path="/tmp/stale-upload.wav",
+            prompt_audio_id="stale-audio-id",
+            prompt_text="页面残留的临时参考文本",
         )
-        assert Path(resolved[0]).as_posix().endswith("/voice_saved/reference.wav")
-        assert resolved[1].startswith("profile:voice_saved:")
-        assert resolved[2] == "保存音色自己的参考文本"
-        assert resolved[3]
+        assert Path(resolved.prompt_audio_path).read_bytes() == b"RIFF-saved"
+        assert file_sha256(Path(resolved.prompt_audio_path)) == resolved.prompt_audio_id.rsplit(":", 1)[-1]
+        assert resolved.prompt_audio_id.startswith("profile:voice_saved:")
+        assert resolved.prompt_text == "保存音色自己的参考文本"
+        assert resolved.revision
     finally:
         manager.stop_idle_timer()
 

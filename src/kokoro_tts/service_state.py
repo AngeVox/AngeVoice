@@ -38,7 +38,8 @@ class ServiceState(
         self.zipvoice_profiles = self.voice_profiles.store_for("zipvoice")  # legacy compatibility alias
         self.model_manager.bind_voice_profile_service(self.voice_profiles)
         self.eng = eng or self.model_manager.get_engine(self.model_manager.current_model_id, load=False)
-        self.tts_semaphore = asyncio.Semaphore(max(1, int(cfg.max_concurrent_requests)))
+        self.tts_capacity = max(1, int(cfg.max_concurrent_requests))
+        self.tts_semaphore = asyncio.Semaphore(self.tts_capacity)
         self._websocket_connections = 0
         self._websocket_connection_lock = asyncio.Lock()
         self._idle_restart_lock = threading.Lock()
@@ -54,6 +55,7 @@ class ServiceState(
         self.active_requests: dict[str, dict] = {}
         self.reserved_request_ids: set[str] = set()
         self.cancelled_requests: set[str] = set()
+        self.pending_cancellations: OrderedDict[str, float] = OrderedDict()
         self.stats_lock = threading.Lock()
         self.output_lock = threading.Lock()
         self.request_lock = threading.Lock()

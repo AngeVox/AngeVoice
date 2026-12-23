@@ -18,6 +18,10 @@ class BundledNativeRuntime:
                    environ.get("ANGEVOICE_NATIVE_PROVIDER", "cpu").strip().lower() if root else "cpu")
 
     def library(self, family: str) -> Path | None:
+        if self.root and self.provider == "cpu":
+            from .cpu_library import cpu_library
+
+            return cpu_library(self.root, family)
         return self.root / family / "libaudiocpp.so" if self.root else None
 
     def weights(self, relative: str) -> Path | None:

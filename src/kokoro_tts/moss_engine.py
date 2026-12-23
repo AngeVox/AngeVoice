@@ -12,18 +12,19 @@ import logging
 import time
 import threading
 from collections import OrderedDict
+from contextvars import copy_context
 
 from .audio import write_wav_bytes
 from .config import TTSConfig
 from .config_ids import moss_voice_catalog
 from .moss_engine_streaming import MossStreamingMixin
 from .moss.vram import vram_refresh_due
+from .moss_request_config import active_moss_config, moss_request_context, moss_request_controls
 from .moss import (
     analyze_waveform,
     clean_text as moss_clean_text,
     create_runtime as create_moss_runtime,
     ensure_import_path,
-    prepare_prompt_audio,
     get_cuda_vram_snapshot,
     is_memory_allocation_error,
     resolve_prompt_audio_codes_cached,
@@ -39,10 +40,10 @@ from .moss_runtime.audio import (
     silence_array,
     trim_silence_edges,
 )
-from .moss_runtime.prompt import prompt_audio_cache_key
 # MOSS 现在统一使用通用 EngineProcessClient，与 Kokoro/ZipVoice 一致。
 from .workers import EngineProcessClient, EngineWorkerSpec
 from .workers.process_worker import EngineProcessTimeoutError, OfflineCommandCancelled
+from .workers.watchdog import completed_unit, load_seconds, local_wait_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ class MossNanoEngine(MossStreamingMixin):
         engine_id: str = "moss-nano",
         process_isolation: bool | None = None,
     ):
-        self.config = config
+        self._config = config
         self.execution_provider = str(execution_provider or "cpu").lower()
         self.engine_id = engine_id
         self.display_name = "MOSS-TTS-Nano"
@@ -114,6 +115,14 @@ class MossNanoEngine(MossStreamingMixin):
         self._full_decode_oom_count = 0
 
 
+    @property
+    def config(self):
+        return active_moss_config(self, self._config)
+
+    @config.setter
+    def config(self, config):
+        self._config = config
+
     def _resolve_process_isolation(self, explicit: bool | None) -> bool:
         """判断当前 MOSS 引擎是否启用进程级隔离。"""
 
@@ -131,6 +140,10 @@ class MossNanoEngine(MossStreamingMixin):
     @property
     def is_loaded(self) -> bool:
         return self._loaded and bool(getattr(self._process_client, "is_loaded", True))
+
+    @property
+    def owns_process(self) -> bool:
+        return bool(getattr(self._process_client, "alive", False))
 
     @property
     def is_healthy(self) -> bool:
@@ -261,6 +274,8 @@ class MossNanoEngine(MossStreamingMixin):
         使用统一的 EngineProcessClient（与 Kokoro/ZipVoice 相同的基础设施）。
         具体 runtime factory 由 MOSS owner 通过 EngineWorkerSpec 提供。
         """
+        if self._process_client is not None:
+            self._process_client.close(kill=True)
         self._process_client = EngineProcessClient(
             config=self.config,
             spec=EngineWorkerSpec(
@@ -271,14 +286,17 @@ class MossNanoEngine(MossStreamingMixin):
             logger=logger,
         )
         try:
-            metadata = self._process_client.load(timeout=float(self.config.request_timeout_seconds))
+            metadata = self._process_client.load(timeout=load_seconds(self.config))
         except Exception as exc:
             self._load_error = str(exc)
-            failed_client = self._process_client
-            self._process_client = None
             try:
-                failed_client.close(kill=True)
+                self._process_client.close(kill=True)
+                self._process_client = None
             except Exception as cleanup_exc:
+                if self.owns_process:
+                    self._unhealthy = True
+                else:
+                    self._process_client = None
                 logger.warning("MOSS isolated load cleanup failed (%s)", type(cleanup_exc).__name__)
             raise
         self._runtime = None
@@ -365,17 +383,25 @@ class MossNanoEngine(MossStreamingMixin):
 
     def synthesize(
         self, text: str, voice: str = "", speed: float = 1.0, prompt_audio_path: str | None = None, *,
-        text_prepared: bool = False, cancel_check=None,
+        text_prepared: bool = False, cancel_check=None, moss_generation: dict | None = None,
     ) -> bytes:
         waveform = self.synthesize_array(
             text=text, voice=voice, speed=speed, prompt_audio_path=prompt_audio_path, text_prepared=text_prepared,
-            cancel_check=cancel_check,
+            cancel_check=cancel_check, moss_generation=moss_generation,
         )
         return write_wav_bytes(waveform, self.sample_rate)
 
     def synthesize_array(
         self, text: str, voice: str = "", speed: float = 1.0, prompt_audio_path: str | None = None, *,
-        text_prepared: bool = False, cancel_check=None,
+        text_prepared: bool = False, cancel_check=None, moss_generation: dict | None = None,
+    ):
+        context = moss_request_context(self, self.config, moss_generation)
+        return context.run(self._synthesize_array, text, voice, speed, prompt_audio_path,
+                           text_prepared=text_prepared, cancel_check=cancel_check)
+
+    def _synthesize_array(
+        self, text: str, voice: str, speed: float, prompt_audio_path: str | None, *,
+        text_prepared: bool, cancel_check,
     ):
         """非流式合成。
 
@@ -398,6 +424,7 @@ class MossNanoEngine(MossStreamingMixin):
                 prompt_audio_path=prompt_audio,
                 timeout=timeout,
                 text_prepared=text_prepared,
+                moss_generation=moss_request_controls(self.config),
             )
 
         # Segmentation probes VRAM and belongs to the process running inference.
@@ -414,10 +441,13 @@ class MossNanoEngine(MossStreamingMixin):
                     ))
                 )
 
-        future = self._executor.submit(_run)
+        timeout = local_wait_seconds(self.config)
+        future = self._executor.submit(copy_context().run, _run)
         try:
             return future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
+            if timeout is None:
+                raise
             future.cancel()
             self._consecutive_timeouts += 1
             self._unhealthy = True
@@ -436,7 +466,7 @@ class MossNanoEngine(MossStreamingMixin):
 
     def _synthesize_array_process_isolated(
         self, *, text: str, voice: str, speed: float, prompt_audio_path: str | None, timeout: float,
-        text_prepared: bool = False,
+        text_prepared: bool = False, moss_generation: dict | None = None,
     ):
         """通过隔离子进程执行一次非流式 MOSS 推理。"""
 
@@ -449,6 +479,7 @@ class MossNanoEngine(MossStreamingMixin):
                 {
                     "text": text, "voice": voice, "speed": speed, "prompt_audio_path": prompt_audio_path,
                     "text_prepared": bool(text_prepared),
+                    **({"moss_generation": moss_generation} if moss_generation is not None else {}),
                 },
                 timeout=float(timeout),
             )
@@ -518,6 +549,8 @@ class MossNanoEngine(MossStreamingMixin):
                     time.monotonic() - t0,
                     processed.shape[0],
                 )
+                if processed.size:
+                    completed_unit()
                 yield processed
             if emitted < total_segments:
                 silence = self._silence_array(self._segment_pause_seconds())
@@ -645,25 +678,6 @@ class MossNanoEngine(MossStreamingMixin):
             default_voice=self.default_voice,
             prompt_audio_path=prompt_audio_path,
             max_items=int(self.config.moss_prompt_cache_max_items),
-            max_seconds=float(self.config.moss_prompt_audio_max_seconds),
-            sample_rate=self.sample_rate,
-            channels=self.channels,
-            logger=logger,
-        )
-
-    def _prompt_audio_cache_key(self, *, voice: str = "", prompt_audio_path: str | None = None) -> str:
-        return prompt_audio_cache_key(
-            voice=voice,
-            default_voice=self.default_voice,
-            prompt_audio_path=prompt_audio_path,
-            max_seconds=float(self.config.moss_prompt_audio_max_seconds),
-            sample_rate=self.sample_rate,
-            channels=self.channels,
-        )
-
-    def _prepare_prompt_audio(self, prompt_audio_path: str | None) -> tuple[str | None, str | None]:
-        return prepare_prompt_audio(
-            prompt_audio_path,
             max_seconds=float(self.config.moss_prompt_audio_max_seconds),
             sample_rate=self.sample_rate,
             channels=self.channels,

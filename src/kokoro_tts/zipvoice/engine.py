@@ -13,6 +13,7 @@ from ..engines.segmented_stream import iter_segmented_clone
 from ..validation import prepare_text_for_synthesis, websocket_error_frame_from_http
 from fastapi import HTTPException
 from ..workers import EngineProcessClient, EngineWorkerSpec
+from ..workers.ownership import OfflineCommandCancelled
 from ..contracts.errors import OfflineAssetError
 from .assets import ZipVoiceAssetManager
 from .profiles import ZipVoiceProfileStore
@@ -86,6 +87,10 @@ class ZipVoiceEngine:
         if self._worker is not None:
             return self._worker.is_loaded
         return bool(self.runtime and self.runtime.loaded)
+
+    @property
+    def owns_process(self) -> bool:
+        return bool(self._worker is not None and self._worker.alive)
 
     @property
     def is_healthy(self) -> bool:
@@ -255,6 +260,8 @@ class ZipVoiceEngine:
     def _render_with_fallback(self, runtime, runtime_kwargs: dict) -> bytes:
         try:
             return runtime.synthesize(**runtime_kwargs)
+        except OfflineCommandCancelled:
+            raise
         except RuntimeError as exc:
             if not (self.requested_provider == "cuda" and runtime is self._cuda_runtime and bool(getattr(self.cfg, "zipvoice_auto_fallback_cpu", True))):
                 raise

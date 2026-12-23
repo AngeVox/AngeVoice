@@ -22,7 +22,7 @@ xiaozhi-server/
       └─ model.pt
 ```
 
-> 安装脚本会自动识别 `docker-compose_all.yml` / `docker-compose.yml` / `compose.yml`。飞牛等 NAS 面板把 compose 文件改名为 `docker-compose.yml` 的情况也可以直接使用。
+> 脚本只在指定目录或当前目录查找 Compose。目录里有多份文件时，用 `--compose-file docker-compose_all.yml` 指定启动时用的那一份。如果启动时用了 `-p` 指定项目名，请先把 `COMPOSE_PROJECT_NAME` 设为同一个名字。
 
 下列安装步骤适用于小智 v0.9.8 的单服务和全模块 Compose 配置。使用其他版本时，请按快速指南先确认小智能播放预置音色。[小智 v0.9.8](https://github.com/xinnan-tech/xiaozhi-esp32-server/releases/tag/v0.9.8)
 
@@ -48,14 +48,19 @@ ws://192.168.1.10:8101/ws/v1/tts
 
 ## 方式一：一键安装，推荐
 
-在小智目录执行：
+在小智目录执行。第一次安装请先按[快速指南](QUICKSTART.md)准备 Python 的 `ruamel.yaml` 和访问密钥。脚本不会自动安装依赖。需要鉴权时，可在下列命令的 `bash` 前加 `ANGEVOICE_ACCESS_KEY="$ANGEVOICE_ACCESS_KEY"`，避免把密钥放进命令行参数。
 
 ```bash
 cd /path/to/xiaozhi-server
 bash <(curl -fsSL https://raw.githubusercontent.com/angevox/AngeVoice/main/xiaozhi/scripts/install-xiaozhi-adapter.sh)
 ```
 
-默认安装 Kokoro 流式模式。
+默认选中 Kokoro 流式。修改配置、导入预设、切换默认模型和重建服务都需要明确同意。直接回车或单独使用 `--yes` 只下载适配器。
+
+- `--dry-run` 只预览，`--adapters-only` 只安装适配器。
+- `--patch-compose` 添加挂载，`--restart` 只重建当前项目的 server 并检查适配器和连接。
+- 本地配置用 `--write-config`；智控台用 `--import-manager`，只有另加 `--set-default` 才切换智控台默认 TTS。已有的同名条目保留原内容。
+- 脚本在修改 YAML 前备份到同目录的 `*.angevoice.*.bak`。备份可能含密钥，请妥善保管。遇到重复键时先手动合并，不要把示例直接追加到文件末尾。
 
 指定 MOSS 克隆流式：
 
@@ -84,7 +89,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/angevox/AngeVoice/main/xiaoz
   --mode kokoro-stream
 ```
 
-脚本会做这些事：
+按你的选择，脚本可以做这些事：
 
 1. 下载 `angevoice.py`、`angevoice_stream.py`、`angevoice_clone.py` 到 `xiaozhi-server/angevoice-adapter/`。
 2. 自动识别并修改小智 compose 文件，把适配器挂载到小智容器内的 `core/providers/tts/`。
@@ -229,9 +234,12 @@ TTS:
 
 ### 第四层：ZipVoice 克隆，参考文本驱动克隆
 
-使用 ZipVoice 前，请先确认 AngeVoice 侧已启用 ZipVoice，例如 `ANGEVOICE_ENABLED_MODELS` 中包含 `zipvoice`。ZipVoice 必须同时提供参考音频和参考音频实际朗读文本。
+使用 ZipVoice 前，请先确认 AngeVoice 侧已启用 ZipVoice，例如 `ANGEVOICE_ENABLED_MODELS` 中包含 `zipvoice`。临时克隆和已保存音色请选择一种：
 
-配置：
+- 临时克隆：`voice: ""`，填写参考音频和录音中实际念的文字。
+- 已保存音色：把 `voice` 填成实际音色 ID，例如 `profile:zipvoice:voice_001`；删除 `prompt_audio_path`、`prompt_audio_filename` 和 `prompt_text`。不要同时传音色 ID 和录音。
+
+临时克隆示例：
 
 ```yaml
 selected_module:
@@ -244,7 +252,7 @@ TTS:
     http_url: http://host.docker.internal:8101
     api_key: ""
     model: zipvoice
-    voice: xiaozhi_zipvoice
+    voice: ""
     format: pcm_s16le
     prompt_audio_path: /opt/xiaozhi-esp32-server/data/angevoice_prompts/reference.wav
     prompt_audio_filename: reference.wav

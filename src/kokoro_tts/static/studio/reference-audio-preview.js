@@ -1,5 +1,3 @@
-export const REFERENCE_AUDIO_RECOMMENDED_SECONDS = 3;
-
 function descriptor(key, params = null) {
   return { key, params };
 }
@@ -112,11 +110,9 @@ export function createReferenceAudioPreviewController({
   function replaceBlob(blob, nextSourceKey, { force = false } = {}) {
     if (!element || !blob || disposed) return false;
     if (!force && nextSourceKey && nextSourceKey === sourceKey && element.getAttribute?.('src')) return false;
-    const playableBlob = blob.type === 'audio/wav'
-      ? blob
-      : new env.Blob([blob], { type: 'audio/wav' });
+    // HTTP previews are normalized by responseAudioWavBlob. Local recordings retain their MIME type.
     const previousUrl = currentUrl;
-    const nextUrl = env.URL.createObjectURL(playableBlob);
+    const nextUrl = env.URL.createObjectURL(blob);
     currentUrl = nextUrl;
     sourceKey = nextSourceKey;
     ready = false;
@@ -126,6 +122,12 @@ export function createReferenceAudioPreviewController({
     element.load?.();
     if (previousUrl && previousUrl !== nextUrl) retireUrl(previousUrl);
     return true;
+  }
+
+  function previewLocal(file, key) {
+    if (!file || !key || disposed) return false;
+    cancelActiveRequest();
+    return replaceBlob(file, key, { force: true });
   }
 
   function begin(nextSourceKey, force) {
@@ -178,7 +180,8 @@ export function createReferenceAudioPreviewController({
       }
       const duration = Number(response.headers?.get?.('X-AngeVoice-Duration-Seconds'));
       if (!finish(request)) return false;
-      if (Number.isFinite(duration) && duration > REFERENCE_AUDIO_RECOMMENDED_SECONDS) {
+      const warning = response.headers?.get?.('X-AngeVoice-Reference-Warning');
+      if (warning === 'exceeds-recommended-duration' && Number.isFinite(duration) && duration > 0) {
         onDurationWarning(duration);
       } else {
         onProgress(descriptor('studio.reference_audio.upload_ready'));
@@ -261,6 +264,7 @@ export function createReferenceAudioPreviewController({
   }
 
   return Object.freeze({
+    previewLocal,
     previewUploaded,
     previewSaved,
     clear,

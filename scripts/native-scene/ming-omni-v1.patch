@@ -1,0 +1,159 @@
+diff --git a/include/audiocpp.h b/include/audiocpp.h
+index 023a704..cc3df13 100644
+--- a/include/audiocpp.h
++++ b/include/audiocpp.h
+@@ -313,6 +313,9 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run(audiocpp_session * session,
+                                                   const audiocpp_request * request,
+                                                   audiocpp_result ** out_result);
+
++/* Ming runtime only: 1 supports reference scenes without acoustic history or reference RNG draws. */
++AUDIOCPP_API int audiocpp_angevoice_ming_scene_speaker_only_v1(void);
++
+ /* AngeVoice extension. Called synchronously on the calling thread after each
+  * non-empty decoded audio segment, starting at 1. Return nonzero to abort.
+  * callback and user_data are borrowed only until this function returns; the
+diff --git a/model_specs/ming_omni_tts.json b/model_specs/ming_omni_tts.json
+index 8e6e792..976a798 100644
+--- a/model_specs/ming_omni_tts.json
++++ b/model_specs/ming_omni_tts.json
+@@ -116,6 +116,12 @@
+         "type": "bool",
+         "required": false,
+         "description": "Experimental narrator slot for a scene without a recorded reference."
++      },
++      {
++        "name": "omni_scene_speaker_only",
++        "type": "bool",
++        "required": false,
++        "description": "Scene conditioning uses speaker identity only; excludes acoustic reference history."
+       }
+     ],
+     "load": [],
+diff --git a/src/capi/audiocpp.cpp b/src/capi/audiocpp.cpp
+index 2b2ef90..5965605 100644
+--- a/src/capi/audiocpp.cpp
++++ b/src/capi/audiocpp.cpp
+@@ -789,6 +789,8 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
+     return audiocpp_angevoice_session_run_v1(session, request, out_result, nullptr, nullptr);
+ }
+
++int audiocpp_angevoice_ming_scene_speaker_only_v1(void) { return 1; }
++
+ audiocpp_status audiocpp_angevoice_session_run_v1(
+     audiocpp_session * session, const audiocpp_request * request,
+     audiocpp_result ** out_result, audiocpp_angevoice_progress_v1 callback,
+diff --git a/src/models/ming3_tts/session.cpp b/src/models/ming3_tts/session.cpp
+index 21b5e14..e7f160e 100644
+--- a/src/models/ming3_tts/session.cpp
++++ b/src/models/ming3_tts/session.cpp
+@@ -45,7 +45,13 @@ int64_t default_text_chunk_size(std::string_view text) {
+     }
+ }
+
++enum class ReferenceFlavor { Full, SpeakerOnly };
++
+ struct MingReference {
++    ReferenceFlavor flavor = ReferenceFlavor::Full;
++    uint64_t seed = 0;
++    uint64_t offset_before = 0;
++    uint64_t offset_after = 0;
+     runtime::AudioBuffer audio;
+     std::vector<float> latents;
+     std::vector<float> speaker;
+@@ -144,6 +150,9 @@ private:
+             prompt_options.controls.emplace("style", style);
+             prompt_options.omni_caption = true;
+         }
++        const bool scene_speaker_only = runtime::parse_bool_option(
++            runtime::find_option(opts, {"omni_scene_speaker_only"}).value_or("false"),
++            "omni_scene_speaker_only");
+         std::vector<std::vector<float>> speakers;
+         std::vector<float> reference_latents;
+         std::vector<float> reference_history_latents;
+@@ -155,6 +164,15 @@ private:
+         const auto embedding_file = runtime::find_option(opts, {"speaker_embedding_file"});
+         const auto embedding_files = request.option_arrays.find("speaker_embedding_file");
+         const auto export_embedding_file = runtime::find_option(opts, {"export_speaker_embedding_file"});
++        if (scene_speaker_only) {
++            if (!omni || !runtime::find_option(opts, {"omni_caption_json"}) ||
++                !prompt_options.omni_audio_task.empty() || !request.voice || !request.voice->speaker ||
++                !request.voice->speaker->audio || !use_speaker || zero_speaker ||
++                embedding_file || embedding_files != request.option_arrays.end())
++                throw runtime::InvalidRequestError("Ming scene speaker conditioning requires a scene caption and reference audio");
++            // A saved voice may carry a transcript for cloning. It is not scene context.
++            reference_text.clear();
++        }
+         if (export_embedding_file && (export_embedding_file->empty() || !use_speaker || zero_speaker ||
+             embedding_file || embedding_files != request.option_arrays.end() ||
+             !request.voice || !request.voice->speaker || !request.voice->speaker->audio)) {
+@@ -187,7 +205,9 @@ private:
+                 }
+             }
+         } else if (request.voice && request.voice->speaker && request.voice->speaker->audio) {
+-            const auto reference = prepare_reference(*request.voice->speaker->audio, sampling.seed, random_offset);
++            const auto & input_audio = *request.voice->speaker->audio;
++            const auto flavor = scene_speaker_only ? ReferenceFlavor::SpeakerOnly : ReferenceFlavor::Full;
++            const auto reference = prepare_reference(input_audio, sampling.seed, random_offset, flavor);
+             if (use_speaker) speakers.push_back(reference.speaker);
+             if (export_embedding_file) {
+                 io::SafeTensorWriteEntry entry;
+@@ -199,7 +219,7 @@ private:
+                 io::write_safetensors_file(*export_embedding_file, {entry});
+             }
+             if (!reference_text.empty()) reference_latents = reference.latents;
+-            if (omni) reference_history_latents = reference.latents;
++            if (omni && !scene_speaker_only) reference_history_latents = reference.latents;
+         } else if (!reference_text.empty()) {
+             throw runtime::InvalidRequestError("Ming reference_text requires voice_ref audio");
+         }
+@@ -339,18 +359,30 @@ private:
+         return result;
+     }
+
+-    MingReference prepare_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset) {
++    MingReference prepare_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset,
++        ReferenceFlavor flavor) {
+         const auto * cached = cache().find<MingReference>("ming3_tts.reference");
+-        if (reference_cache_ && cached && cached->audio.sample_rate == audio.sample_rate && cached->audio.channels == audio.channels &&
+-            cached->audio.samples == audio.samples) return *cached;
+-        auto reference = encode_reference(audio, seed, random_offset);
++        // Full references draw seeded VAE noise. A hit must leave the generator
++        // at the same position as encoding the reference from scratch.
++        if (reference_cache_ && cached && cached->flavor == flavor &&
++            (flavor == ReferenceFlavor::SpeakerOnly ||
++                (cached->seed == seed && cached->offset_before == random_offset)) &&
++            cached->audio.sample_rate == audio.sample_rate && cached->audio.channels == audio.channels &&
++            cached->audio.samples == audio.samples) {
++            if (flavor == ReferenceFlavor::Full) random_offset = cached->offset_after;
++            return *cached;
++        }
++        const auto offset_before = random_offset;
++        auto reference = encode_reference(audio, seed, random_offset, flavor);
++        reference.seed = seed;
++        reference.offset_before = offset_before;
++        reference.offset_after = random_offset;
+         if (reference_cache_) cache().put("ming3_tts.reference", reference);
+         return reference;
+     }
+
+-    MingReference encode_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset) {
+-        if (!encoder_) encoder_ = std::make_unique<modules::MingAudioEncoder>(assets_->model_weights,
+-            assets_->config.codec, execution_context());
++    MingReference encode_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset,
++        ReferenceFlavor flavor = ReferenceFlavor::Full) {
+         if (!speaker_) {
+             modules::CampplusEncoderConfig config;
+             config.weight_layout = modules::CampplusEncoderWeightLayout::Fused;
+@@ -363,8 +395,12 @@ private:
+             audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+                 audio.samples, audio.sample_rate, audio.channels, 16000));
+         MingReference reference;
++        reference.flavor = flavor;
+         reference.audio = audio;
+         reference.speaker = speaker_->embed_from_features(features.values, features.frames, features.feature_dim).embedding;
++        if (flavor == ReferenceFlavor::SpeakerOnly) return reference;
++        if (!encoder_) encoder_ = std::make_unique<modules::MingAudioEncoder>(assets_->model_weights,
++            assets_->config.codec, execution_context());
+         auto waveform = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+             audio.samples, audio.sample_rate, audio.channels, sample_rate_);
+         const auto & codec = assets_->config.codec;

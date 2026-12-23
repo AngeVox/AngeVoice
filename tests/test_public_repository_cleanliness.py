@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from scripts.build_source_release_zip import _PUBLIC_TEMPLATES
 from scripts.validate_fnos_package_images import extract_image_references
 
 from kokoro_tts import __version__
@@ -46,6 +47,17 @@ def test_public_markdown_links_resolve_within_source_tree():
             destination = (path.parent / target).resolve()
             if destination.is_relative_to(ROOT.resolve()):
                 assert destination.exists(), f"{path.relative_to(ROOT)} -> {target}"
+
+
+def test_shipped_templates_leave_synthesis_limits_to_the_service_and_local_settings():
+    paths = [ROOT / name for name in _PUBLIC_TEMPLATES]
+    paths.extend((ROOT / "docker").glob("*/docker-compose.yml"))
+    paths.append(ROOT / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml")
+    assignment = re.compile(
+        r"(?m)^\s*(?:-\s*)?(?:KOKORO_REQUEST_TIMEOUT_SECONDS|ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS)\s*[:=]"
+    )
+    for path in paths:
+        assert not assignment.search(path.read_text(encoding="utf-8")), path
 
 
 def test_runtime_templates_use_versioned_images_and_fnos_uses_verified_profile_routing():

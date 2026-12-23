@@ -16,7 +16,7 @@ services:
 
     volumes:
       - ../../models:/app/models
-      # 与 CPU/GPU 画像共享同一持久化契约。
+      # 切换 CPU 或 GPU 模式时请继续挂载同一组目录，保留音色、凭据和配置。
       - ../../prompts:/app/prompts
       - ../../outputs:/app/outputs
       - ../../credentials:/app/credentials
@@ -27,7 +27,6 @@ services:
       # legacy-gpu 兼容模式：仅当标准 gpu profile 无法构建、启动或稳定运行时使用。
       ANGEVOICE_DEPLOYMENT_PROFILE: legacy-gpu
       KOKORO_DEVICE: cuda
-      KOKORO_REQUEST_TIMEOUT_SECONDS: "600"
       KOKORO_SEGMENT_LENGTH: "100"
       ANGEVOICE_DEFAULT_MODEL: kokoro
       KOKORO_PROCESS_ISOLATION_ENABLED: "true"

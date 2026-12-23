@@ -15,7 +15,7 @@ from pathlib import Path
 from ..audio import normalize_wav_to_pcm16_bytes
 from .assets import ZipVoiceAssetManager
 from .pronunciation import create_tokenizer
-from .runtime_common import generation_metrics, generation_settings, prepare_reference, temporary_output, upstream_path
+from .runtime_common import generation_metrics, generation_settings, prepare_reference, progress_option, temporary_output, upstream_path
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,7 @@ class ZipVoiceTorchCudaRuntime:
                     sampling_rate=self.sample_rate,
                     max_duration=float(getattr(self.cfg, "zipvoice_cuda_max_duration", 36.0)),
                     remove_long_sil=remove_sil,
+                    **progress_option(self.generate_sentence),
                 )
             elapsed = time.perf_counter() - start
             self.last_metrics = generation_metrics(metrics, elapsed=elapsed, steps=steps)

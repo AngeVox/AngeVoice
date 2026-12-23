@@ -1,0 +1,193 @@
+name: Stage release images by digest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: angevoice-stage-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
+  NATIVE_RUN: ${{ vars.ANGEVOICE_NATIVE_BUNDLE_RUN_ID }}
+
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      native-run: ${{ steps.check.outputs.run }}
+      native-sha: ${{ steps.check.outputs.sha }}
+      owner: ${{ steps.check.outputs.owner }}
+    steps:
+      - name: Check the approved bundle against the exact main revision
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$NATIVE_RUN" =~ ^[0-9]+$ && "$NATIVE_SHA" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN" |
+            jq -e --arg sha "$GITHUB_SHA" '
+              .head_sha == $sha and .path == ".github/workflows/native-runtime.yml" and
+              .event == "workflow_dispatch" and .conclusion == "success"'
+          echo "run=$NATIVE_RUN" >> "$GITHUB_OUTPUT"
+          echo "sha=$NATIVE_SHA" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+  stage:
+    needs: preflight
+    env:
+      NATIVE_SHA: ${{ needs.preflight.outputs.native-sha }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    environment: container-release
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [cpu, gpu, legacy-gpu]
+        arch: [amd64]
+        include:
+          - profile: cpu
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: angevoice-native-runtime
+          path: docker/native-bundle
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.preflight.outputs.native-run }}
+      - name: Verify bundle and read version
+        id: inputs
+        run: |
+          echo "$NATIVE_SHA  docker/native-bundle/manifest.json" | sha256sum -c -
+          python3 -c 'import tomllib; print("version=" + tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])' >> "$GITHUB_OUTPUT"
+      - name: Require native architecture
+        run: test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build once and stage the same index in both registries
+        id: image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/${{ matrix.profile }}/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            NATIVE_BUNDLE_REQUIRED=1
+            NATIVE_MANIFEST_SHA256=${{ env.NATIVE_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.inputs.outputs.version }}
+          outputs: |
+            type=image,"name=maxblack777/angevoice-${{ matrix.profile }},ghcr.io/${{ needs.preflight.outputs.owner }}/angevoice-${{ matrix.profile }}",push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=min
+          cache-from: |
+            type=gha,scope=${{ matrix.profile }}-${{ matrix.arch }}
+            ${{ matrix.profile == 'cpu' && (matrix.arch == 'arm64' && 'type=gha,scope=cpu-arm64-smoke' || 'type=gha,scope=cpu-smoke') || '' }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}-${{ matrix.arch }},ignore-error=true
+      - name: Record index digest
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$DIGEST" > "${{ matrix.profile }}-${{ matrix.arch }}.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.profile }}-${{ matrix.arch }}
+          path: ${{ matrix.profile }}-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          overwrite: true
+
+  collect:
+    needs: [preflight, stage]
+    env:
+      NATIVE_SHA: ${{ needs.preflight.outputs.native-sha }}
+    runs-on: ubuntu-latest
+    environment: container-release
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verify both registries and all platforms
+        run: |
+          python3 scripts/release_images.py assemble digests
+          python3 scripts/release_images.py collect release-images.json --digests digests
+          sha256sum release-images.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hardware-candidate
+          path: release-images.json
+          if-no-files-found: error
+          overwrite: true
+
+  arm64-audio:
+    needs: collect
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    environment: container-release
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: hardware-candidate
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install locked WebSocket client
+        run: |
+          test "$(uname -m)" = aarch64
+          awk '/^websockets==/{p=1} p {print; if ($0 !~ /\\$/) exit}' requirements/test.lock > "$RUNNER_TEMP/ws.txt"
+          grep '^websockets==' "$RUNNER_TEMP/ws.txt"
+          python3 -m pip install --no-deps --require-hashes -r "$RUNNER_TEMP/ws.txt"
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verify five models on native ARM64
+        run: bash scripts/run_cpu_candidate.sh release-images.json "$RUNNER_TEMP/arm-gate"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hardware-cpu-arm64
+          path: ${{ runner.temp }}/arm-gate/evidence.json
+          if-no-files-found: error
+          overwrite: true

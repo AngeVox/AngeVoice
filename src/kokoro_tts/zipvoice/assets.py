@@ -236,7 +236,7 @@ class ZipVoiceAssetManager:
         targets = {self.status_path.resolve()}
         targets.update(self._destination(item).resolve() for item in self.manifest["assets"])
         lock_paths = sorted({os.path.normcase(str(path) + ".angevoice.lock") for path in targets})
-        timeout = max(0.0, float(getattr(self.cfg, "request_timeout_seconds", 120.0)))
+        timeout = float(getattr(self.cfg, "request_timeout_seconds", 120.0) or 120.0)
         deadline = time.monotonic() + timeout
         with ExitStack() as stack:
             for lock_path in lock_paths:

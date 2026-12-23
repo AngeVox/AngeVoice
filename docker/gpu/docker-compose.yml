@@ -16,7 +16,7 @@ services:
 
     volumes:
       - ../../models:/app/models
-      # 六类 RC 持久化目录必须与 CPU 画像一致，避免换画像后丢凭据/Profile/配置。
+      # 切换 CPU 或 GPU 模式时请继续挂载同一组目录，保留音色、凭据和配置。
       - ../../prompts:/app/prompts
       - ../../outputs:/app/outputs
       - ../../credentials:/app/credentials
@@ -55,7 +55,7 @@ services:
       ZIPVOICE_EXECUTION_PROVIDER: cuda
       ZIPVOICE_CUDA_ENABLED: "true"
       ZIPVOICE_AUTO_FALLBACK_CPU: "true"
-      # 8GB 显存初始保守预算；出现 OOM 时应保留 fallback 证据并进一步调低。
+      # 显存不足时可调低此值，再在管理后台查看实际运行设备。
       ZIPVOICE_CUDA_MAX_DURATION: "36"
       ZIPVOICE_CUDA_DEVICE_INDEX: "0"
       ZIPVOICE_CPU_THREADS: "4"

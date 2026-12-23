@@ -6,7 +6,7 @@ import asyncio
 import logging
 import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from typing import Any
 
 from fastapi import HTTPException, WebSocket
@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from ..contracts import StreamingRequest
 from ..engines.capabilities import capabilities_for
 from ..workers.ownership import CommandScope, command_scope
+from ..workers.watchdog import ADMISSION_SECONDS, AdmissionTimeout, HandshakeTimeout
 from ..prompt_audio import (
     decode_prompt_audio_base64,
     delete_prompt_audio_path,
@@ -23,7 +24,7 @@ from ..prompt_audio import (
 )
 from ..security import _extract_bearer_token, verify_ws_key
 from ..service_state import ServiceState
-from ..validation import websocket_error_frame_from_http
+from ..validation import timeout_detail, websocket_error_frame_from_http
 from .cancel import CancelLifecycleMixin
 from .errors import WebSocketPayloadInvalid, WebSocketPayloadTooLarge
 from .messages import MessageParsingMixin
@@ -55,6 +56,9 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
         self.queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=4)
         self.loop: asyncio.AbstractEventLoop | None = None
         self.phase = WsSessionState.CREATED
+        self._stream_scope = None
+        self._resources = None
+        self._stream_timeout = False
 
     def _transition(self, phase: WsSessionState, **extra) -> None:
         self.phase = phase
@@ -82,8 +86,7 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
         await self.websocket.accept()
         self._transition(WsSessionState.ACCEPTED)
         try:
-            handshake_timeout = min(15.0, max(1.0, float(getattr(self.cfg, "request_timeout_seconds", 300.0) or 300.0)))
-            msg = await asyncio.wait_for(self._receive_json_limited(), timeout=handshake_timeout)
+            msg = await self._handshake()
             if has_preauth and not msg.get("token"):
                 msg["token"] = preauth_token
             params = await self._parse_and_validate_first_message(msg)
@@ -104,12 +107,12 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             with suppress(Exception):
                 await self.websocket.send_json({"type": "error", "message": "WebSocket 请求格式无效", "request_id": self.request_id})
                 await self.websocket.close(code=1003, reason="invalid JSON")
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as exc:
             self._transition(WsSessionState.ERROR, reason="timeout")
             self.state.inc_stat("requests_error")
             self.state.finish_request(self.request_id, "timeout")
             with suppress(Exception):
-                await self.websocket.send_json({"type": "error", "message": "WebSocket 请求超时", "request_id": self.request_id})
+                await self.websocket.send_json({"type": "error", **timeout_detail(exc, self.request_id)})
         except WebSocketDisconnect as exc:
             self._transition(WsSessionState.CANCELLING, reason="disconnect-before-payload")
             self.state.request_cancel(self.request_id)
@@ -128,13 +131,36 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             with suppress(Exception):
                 await self.websocket.close()
 
+    async def _handshake(self):
+        timeout = min(15.0, max(1.0, float(self.cfg.request_timeout_seconds or 300.0)))
+        try:
+            return await asyncio.wait_for(self._receive_json_limited(), timeout=timeout)
+        except TimeoutError as exc:
+            raise HandshakeTimeout() from exc
+
     async def _stream_registered(self, params: StreamingRequest) -> None:
-        with self.state.reserve_request_id(self.request_id):
+        with ExitStack() as resources:
+            self._resources = resources
+            resources.enter_context(self.state.reserve_request_id(self.request_id))
             try:
-                await self._stream(params)
+                if not await self._draining(getattr(params, "runtime_model_id", "") or params.model_id):
+                    await self._stream(params)
             except asyncio.CancelledError:
                 self.state.finish_request(self.request_id, "cancelled")
                 raise
+            finally:
+                if self.producer_task is not None and not self.producer_task.done():
+                    if self.prompt_audio_path:
+                        resources.callback(delete_prompt_audio_path, self.prompt_audio_path)
+                        self.prompt_audio_path = None
+                    self.state.synthesis.draining.retain(self.producer_task, params, resources)
+
+    async def _draining(self, runtime_id) -> bool:
+        if not self.state.synthesis.draining.blocks(runtime_id):
+            return False
+        await self.websocket.send_json({"type": "error", "code": "worker_draining",
+                                        "message": "上次合成仍在收尾，请稍后重试", "request_id": self.request_id})
+        return True
 
     async def _parse_and_validate_first_message(self, msg: dict) -> StreamingRequest | None:
         token = msg.get("token", "")
@@ -155,7 +181,10 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             selection = self.state.model_manager.resolve_enabled_model(msg.get("model"))
             model = selection.canonical_id
             self.state.streaming.ensure_streaming_available(model)
-            target_engine = await run_in_threadpool(self.state.model_manager.get_engine, model, load=False)
+            if await self._draining(selection.runtime_id):
+                return None
+            with command_scope(CommandScope(None, self.cancel_event.is_set)):
+                target_engine = await run_in_threadpool(self.state.model_manager.get_engine, model, load=False)
             if not await self._prepare_reference_audio(msg, model=model, target_engine=target_engine):
                 return None
             return await run_in_threadpool(
@@ -243,34 +272,26 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             self._finish(start)
             return
 
-        # Admission and the first frame share a budget. Once audio starts,
-        # stream health is governed by the existing frame-idle policy.
+        # Positive overrides retain the existing queue + first-audio budget.
+        # With no override, admission and generation have separate limits.
         budget = self._first_audio_budget()
         deadline = time.monotonic() + budget
+        queued_until = min(deadline, time.monotonic() + ADMISSION_SECONDS)
         self._first_audio_deadline = deadline
         semaphore = self.state.tts_semaphore
         slot_task = asyncio.create_task(semaphore.acquire())
         self.control_task = asyncio.create_task(self._control_listener())
         try:
-            ready, _ = await asyncio.wait((slot_task, self.control_task), timeout=budget,
-                                          return_when=asyncio.FIRST_COMPLETED)
-            if not ready:
-                raise asyncio.TimeoutError
+            await self._wait_for_admission(slot_task, queued_until)
             if self.cancelled_by_client:
                 slot_task.cancel()
-                if self.websocket.client_state != WebSocketState.DISCONNECTED:
+                if self.cancel_notified and self.websocket.client_state != WebSocketState.DISCONNECTED:
                     await self._send_loop(binary=request.binary)
             else:
-                await asyncio.wait_for(slot_task, max(0, deadline - time.monotonic()))
                 if not self.state.is_cancelled(self.request_id):
-                    self._transition(WsSessionState.RUNNING, model=request.model_id)
-                    self.state.mark_request(self.request_id, "running")
-                    scope = CommandScope(deadline, self._is_stream_cancelled)
-                    if request.condition.is_reference_conditioned:
-                        scope.reference_model = request.model_id
-                    with command_scope(scope):
-                        self.producer_task = asyncio.create_task(asyncio.to_thread(self._producer, request))
-                    await self._send_loop(binary=request.binary)
+                    if not self.cfg.request_timeout_seconds:
+                        self._first_audio_deadline = time.monotonic() + budget
+                    await self._run_producer(request)
         finally:
             slot_task.cancel()
             try:
@@ -278,6 +299,47 @@ class TtsWebSocketSession(MessageParsingMixin, StreamingLoopMixin, CancelLifecyc
             finally:
                 with suppress(asyncio.CancelledError):
                     if await slot_task:
-                        semaphore.release()
+                        self._release_slot(semaphore)
 
         self._finish(start)
+
+    async def _wait_for_admission(self, slot_task, deadline):
+        start = time.monotonic()
+        next_notice = start + self._notice_interval
+        while not self.cancelled_by_client:
+            # A REST cancellation changes the registry without waking the socket.
+            if self.state.is_cancelled(self.request_id):
+                await self._mark_client_cancelled()
+                return
+            now = time.monotonic()
+            if now >= deadline:
+                raise AdmissionTimeout()
+            if slot_task.done():
+                await slot_task
+                return
+            if now >= next_notice:
+                if not await self._send_waiting_notice(elapsed=now - start, stage="queued"):
+                    return
+                next_notice = time.monotonic() + self._notice_interval
+                continue
+            waiting = [slot_task]
+            if not self.control_task.done():
+                waiting.append(self.control_task)
+            await asyncio.wait(waiting, timeout=min(0.2, deadline - now, next_notice - now),
+                               return_when=asyncio.FIRST_COMPLETED)
+
+    async def _run_producer(self, request):
+        self._transition(WsSessionState.RUNNING, model=request.model_id)
+        self.state.mark_request(self.request_id, "running")
+        self._stream_scope = CommandScope(self._first_audio_deadline, self._is_stream_cancelled)
+        if request.condition.is_reference_conditioned:
+            self._stream_scope.reference_model = request.model_id
+        with command_scope(self._stream_scope):
+            self.producer_task = asyncio.create_task(asyncio.to_thread(self._producer, request))
+        await self._send_loop(binary=request.binary)
+
+    def _release_slot(self, semaphore):
+        if self._resources is not None and self.producer_task is not None and not self.producer_task.done():
+            self._resources.callback(semaphore.release)
+        else:
+            semaphore.release()

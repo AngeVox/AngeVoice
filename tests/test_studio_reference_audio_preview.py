@@ -244,7 +244,8 @@ def test_long_uploaded_preview_warns_once_and_same_source_is_not_refetched() -> 
             uploaded: async () => {{
               requests += 1;
               return new Response(new Blob([new Uint8Array([1])], {{ type: 'audio/wav' }}), {{
-                headers: {{ 'X-AngeVoice-Duration-Seconds': '4.2' }},
+                headers: {{ 'X-AngeVoice-Duration-Seconds': '4.2',
+                           'X-AngeVoice-Reference-Warning': 'exceeds-recommended-duration' }},
               }});
             }},
           }},
@@ -503,7 +504,6 @@ def test_reference_audio_preview_module_is_pure_and_app_only_composes_it() -> No
     assert "localStorage" not in module
     assert "querySelector" not in module
     assert re.findall(r"\bexport\s+(?:async\s+)?(?:const|function)\s+(\w+)", module) == [
-        "REFERENCE_AUDIO_RECOMMENDED_SECONDS",
         "referenceAudioUploadKey",
         "referenceAudioProfileKey",
         "createReferenceAudioFileChooserController",
@@ -560,3 +560,54 @@ def test_reference_audio_file_chooser_projects_localized_empty_copy_without_owni
     assert "createReferenceAudioFileChooserController" in module
     assert "input.files" not in module
     assert "initializeReferenceAudioFileChooser" in APP.read_text(encoding="utf-8")
+
+def test_long_cosyvoice_preview_is_ready_without_a_zipvoice_warning() -> None:
+    result = _node(
+        f"""
+        import {{ createReferenceAudioPreviewController }} from {json.dumps(MODULE.as_uri())};
+        {ELEMENT_FIXTURE}
+        const progress = [];
+        const controller = createReferenceAudioPreviewController({{
+          element: new FakeElement(),
+          requests: {{ uploaded: async () => new Response('audio', {{
+            headers: {{ 'X-AngeVoice-Duration-Seconds': '4.2' }},
+          }}) }},
+          environment: {{ URL: {{ createObjectURL: () => 'blob:cosy', revokeObjectURL() {{}} }} }},
+          callbacks: {{
+            onProgress: copy => progress.push(copy.key),
+            onDurationWarning: () => progress.push('unexpected warning'),
+          }},
+        }});
+        await controller.previewUploaded({{ file: {{name:'recording.wav'}}, key: 'cosyvoice3' }});
+        console.log(JSON.stringify(progress));
+        """
+    )
+    assert result == ["studio.reference_audio.preparing", "studio.reference_audio.upload_ready"]
+
+
+def test_local_clone_preview_supersedes_pending_upload_and_releases_url() -> None:
+    result = _node(
+        f"""
+        import {{ createReferenceAudioPreviewController }} from {json.dumps(MODULE.as_uri())};
+        {ELEMENT_FIXTURE}
+        const element = new FakeElement();
+        let resolve;
+        const urls = [];
+        const controller = createReferenceAudioPreviewController({{
+          element,
+          requests: {{ uploaded: () => new Promise(r => {{ resolve = r; }}) }},
+          environment: {{ URL: {{
+            createObjectURL: blob => 'blob:' + blob.type,
+            revokeObjectURL: url => urls.push(url),
+          }} }},
+        }});
+        const stale = controller.previewUploaded({{file: {{}}, key: 'cosyvoice3'}});
+        controller.previewLocal(new Blob(['voice'], {{type:'audio/ogg'}}), 'ming-omni');
+        resolve(new Response('old'));
+        const replaced = await stale;
+        const src = element.src;
+        controller.clear();
+        console.log(JSON.stringify({{replaced, src, urls, hidden:element.hidden}}));
+        """
+    )
+    assert result == {"replaced": False, "src": "blob:audio/ogg", "urls": ["blob:audio/ogg"], "hidden": True}

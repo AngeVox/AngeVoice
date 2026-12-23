@@ -57,20 +57,26 @@ restore_installation() {
     done <<< "$current"
   fi
   if [[ "$settings_saved" == true ]]; then restore_settings || return 1; fi
-  while read -r profile id running policy; do
-    [[ -n "$id" ]] || continue
-    if [[ -f "$TX/$profile.json" && ( "$attempted" == true || "$advanced" == true ) ]]; then
-      restore_profile "$profile" "$running" || return 1
-    elif [[ "$running" == true ]]; then
-      docker start "$id" || return 1
-    fi
-  done <<< "$OWNED"
+  # Restore the live service before touching any previously stopped target.
+  # An inactive snapshot failure must not strand a healthy previous service.
+  local failed=0 phase
+  for phase in true false; do
+    while read -r profile id running policy; do
+      [[ -n "$id" && "$running" == "$phase" ]] || continue
+      if [[ -f "$TX/$profile.json" && ( "$attempted" == true || "$advanced" == true ) ]]; then
+        restore_profile "$profile" "$running" || failed=1
+      elif [[ "$running" == true ]]; then
+        docker start "$id" || failed=1
+      fi
+    done <<< "$OWNED"
+  done
   # Recreated snapshots already carry their old restart policy. Other IDs
   # were explicitly retired, so restore only the surviving matching instance.
   while read -r profile id policy; do
     [[ -n "$id" && ! -f "$TX/$profile.json" ]] || continue
-    docker update --restart="$policy" "$id" || return 1
+    docker update --restart="$policy" "$id" || failed=1
   done < "$TX/retired"
+  return "$failed"
 }
 
 finish_transaction() {

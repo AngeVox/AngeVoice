@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -67,3 +68,15 @@ def test_public_profile_preserves_index_dependencies_and_rejects_new_direct_urls
     assert result["zipvoice"].count("piper-phonemize-fix==1.2.2") == 1
     with pytest.raises(ValueError, match="No reviewed PyPI alternative"):
         build(manifest.replace("kokoro @ ", "new-provider @ ", 1))
+
+
+@pytest.mark.parametrize(("encoding", "expected"), [("cp1252", "Preferred source"), ("utf-8", "优先模型源")])
+def test_prepare_weights_help_on_redirected_stdout(encoding, expected):
+    env = dict(os.environ, PYTHONPATH=str(CHECK.parents[1] / "src"), PYTHONIOENCODING=f"{encoding}:strict")
+    result = subprocess.run(
+        [sys.executable, "-m", "kokoro_tts.cli", "prepare-weights", "--help"],
+        env=env, capture_output=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    help_text = result.stdout.decode(encoding)
+    assert "--source" in help_text and expected in help_text

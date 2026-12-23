@@ -514,7 +514,8 @@ class TestWorkerEnvironmentExportInventory:
         """STATIC OWNERSHIP CONTRACT: structured AST expansion, not literal_eval."""
 
         mapping, literal_count, expansion_count = _expanded_worker_export_mapping()
-        assert (literal_count, expansion_count, len(mapping)) == (154, 8, 162)
+        assert (literal_count, expansion_count, len(mapping)) == (155, 8, 163)
+        assert mapping.pop("ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS") == "synthesis_idle_timeout_seconds"
         assert mapping.pop("ANGEVOICE_CPU_LIMIT_PERCENT") == "cpu_limit_percent"
         assert mapping.pop("COSYVOICE3_SEED") == "cosyvoice3_seed"
         assert mapping.pop("MING_OMNI_SEED") == "ming_omni_seed"

@@ -2,10 +2,8 @@
 from contextlib import closing
 from functools import partial
 from io import BytesIO
-from pathlib import Path
 from time import monotonic
 import base64
-import hashlib
 import json
 import logging
 
@@ -14,11 +12,15 @@ from fastapi import HTTPException
 from ...audio import encode_audio_segment
 from ...resources.cpu_budget import inference_threads
 from ...contracts.errors import EngineError
-from ...prompt_audio import validate_clone_reference
+from ...prompt_audio import read_clone_reference
 from ...native_seed import MING_OMNI_SEED
+from ...workers.phase_timings import phase_span
 from ...workers.process_worker import EngineProcessClient, OfflineCommandCancelled
 from ...workers.spec import EngineWorkerSpec
-from ..ming_omni_assets import REFERENCE_SECONDS
+from ...workers.watchdog import load_seconds
+from ...reference_limits import reference_limit
+from ..ming_asset_prompts import asset_controls, music_patch_budget, music_seconds, render_asset_prompt
+from ..ming_omni_assets import native_stream_enabled
 from ..audiocpp_assets import verify_weights
 from ..audiocpp import AudioCppModel, FloatPCM, mono_pcm_samples
 from ..capabilities import capabilities_for
@@ -39,6 +41,19 @@ def _protect_offline_peaks(samples):
     return samples * (10 ** (-1 / 20) / peak)
 
 
+def _finish_music(samples, options):
+    """Do not pad a natural finish. Fade only when cutting at the requested boundary."""
+    limit = music_seconds(options) * SAMPLE_RATE
+    if samples.size < limit:
+        return samples
+    import numpy as np
+
+    result = samples[:limit].copy()
+    fade = min(SAMPLE_RATE // 10, limit)
+    result[-fade:] *= np.linspace(1, 0, fade, dtype=result.dtype)
+    return result
+
+
 class _Worker:
     def __init__(self, settings, config):
         self.settings = settings
@@ -54,13 +69,16 @@ class _Worker:
         issue = self.settings.issue()
         if issue:
             raise RuntimeError(issue)
-        verify_weights(self.settings.weights, self.settings.weights_checkpoint.sha256, model="Ming-Omni")
-        model = AudioCppModel(self.settings.library, self.settings.weights, family="ming_omni_tts",
-                              model_spec=self.settings.spec)
+        with phase_span(MODEL_ID, "weight_sha256"):
+            verify_weights(self.settings.weights, self.settings.weights_checkpoint.sha256, model="Ming-Omni")
+        with phase_span(MODEL_ID, "open_model"):
+            model = AudioCppModel(self.settings.library, self.settings.weights, family="ming_omni_tts",
+                                  model_spec=self.settings.spec)
         try:
-            self.session = model.get_session(
-                task="clon" if reference else "tts", provider=self.settings.provider, threads=self.threads,
-            )
+            with phase_span(MODEL_ID, "get_session"):
+                self.session = model.get_session(
+                    task="clon" if reference else "tts", provider=self.settings.provider, threads=self.threads,
+                )
         except BaseException:
             model.close()
             raise
@@ -76,18 +94,19 @@ class _Worker:
             return {"loaded": False}
         return {"loaded": True, "actual_provider": self.session.actual_provider,
                 "fallback": self.session.actual_provider != self.settings.provider,
+                "synthesis_progress": getattr(self.session, "synthesis_progress", "opaque"),
                 "device": self.session.device_name, "device_index": self.session.device_index}
 
-    def _prepare(self, text, style, seed, mode, reference, transcript, background="", snr=10):
+    def _prepare(self, text, style, seed, mode, reference, transcript, background="", snr=10, asset_options=None):
         opts = {"seed": str(seed), "trim_silence": "false", "max_tokens": "200"}
         pcm = None
         if mode == "sound":
             opts.update(omni_audio_task="sound", raw_text="true", guidance_scale="4.5",
                         sigma="0.3", temperature="2.5")
         elif mode == "music":
-            text = ("Genre: " + text + ". Mood: Follow the description. Instrument: Follow the description. "
-                    "Theme: Instrumental only. Duration: 30s.")
-            opts.update(omni_audio_task="music", raw_text="true", max_tokens="400")
+            opts.update(omni_audio_task="music", raw_text="true", max_tokens=str(music_patch_budget(asset_options or {})))
+        if mode in {"music", "sound"}:
+            text = render_asset_prompt(text, mode, asset_options or {})
         if reference is not None:
             import soundfile as sf
             with sf.SoundFile(BytesIO(reference)) as fp:
@@ -108,21 +127,35 @@ class _Worker:
             opts.update(omni_caption_json=json.dumps(caption, ensure_ascii=False), raw_text="true")
             if pcm is None:
                 opts["zero_speaker_embedding"] = "true"
+            else:
+                # Match the official scene recipe: use identity but not in-context reference history.
+                opts.pop("reference_text", None)
+                opts["omni_scene_speaker_only"] = "true"
         elif mode == "speech" and pcm is None:
             opts["omni_style"] = style or "自然清晰的成年普通话。"
         return text, opts, pcm
 
-    def synthesize_array(self, *, text, style, seed, mode, reference, transcript, background="", snr=10):
-        text, opts, pcm = self._prepare(text, style, seed, mode, reference, transcript, background, snr)
+    def synthesize_array(self, *, text, style, seed, mode, reference, transcript, background="", snr=10,
+                         asset_options=None):
+        text, opts, pcm = self._prepare(text, style, seed, mode, reference, transcript, background, snr, asset_options)
+        if "omni_scene_speaker_only" in opts and not self.model.runtime.supports_ming_scene_speaker_only():
+            raise RuntimeError("参考音色场景合成需要更新 Ming-Omni 运行库及其模型配置。")
         self.session = self.model.get_session(task="clon" if pcm else "tts",
                                                provider=self.settings.provider, threads=self.threads)
+        if mode == "music" and not self.model.runtime.supports_ming_music_budget():
+            # Older external libraries reject the entire render if the patch budget is reached.
+            opts["max_tokens"] = "400"
         result = self.session.render(text, options=opts, reference=pcm)
         samples = mono_pcm_samples(result, sample_rate=SAMPLE_RATE)
+        if mode == "music":
+            samples = _finish_music(samples, asset_options or {})
         return samples if mode == "speech" else _protect_offline_peaks(samples)
 
 
     def synthesize_stream_push(self, *, emit, cancel_check, text, style, seed, mode, reference, transcript,
                                fmt, delivery_mode="native", fallback_from="", background="", snr=10):
+        if cancel_check and cancel_check():
+            return
         text, opts, pcm = self._prepare(text, style, seed, mode, reference, transcript)
         if delivery_mode == "segmented":
             self.session = self.model.get_session(task="clon" if pcm else "tts", mode="offline",
@@ -148,6 +181,10 @@ class _Worker:
 
         def chunk(value):
             nonlocal index
+            # The native callback is void: skip encoding on stop, but do not
+            # pretend this has interrupted audio.cpp's synchronous render.
+            if cancel_check and cancel_check():
+                return
             samples = mono_pcm_samples(value, sample_rate=SAMPLE_RATE)
             data = encode_audio_segment(samples, fmt, SAMPLE_RATE)
             emit({"type": "audio", "index": index, "segment_index": 0,
@@ -155,7 +192,11 @@ class _Worker:
                   "sample_rate": SAMPLE_RATE, "channels": 1, "samples": len(samples)})
             index += 1
 
+        if cancel_check and cancel_check():
+            return
         self.session.render_stream(text, options=opts, on_pcm=chunk, reference=pcm)
+        if cancel_check and cancel_check():
+            return
         emit({"type": "done", "total_audio_chunks": index, "total_segments": 1, "stream_mode": "native"})
 
 
@@ -190,7 +231,7 @@ class MingOmniAdapter:
         return self._worker.is_healthy
 
     def load(self):
-        return self._worker.load(timeout=self.cfg.request_timeout_seconds)
+        return self._worker.load(timeout=load_seconds(self.cfg))
 
     def unload(self, *, force=False):
         self._worker.close(kill=force)
@@ -199,7 +240,7 @@ class MingOmniAdapter:
         return []
 
     def capabilities(self):
-        return capabilities_for(MODEL_ID, self.cfg)
+        return capabilities_for(MODEL_ID, self.cfg, ming_settings=self.settings)
 
     def metadata(self):
         return {**(self._worker.last_metadata if self.is_loaded else {}),
@@ -221,22 +262,6 @@ class MingOmniAdapter:
         if omni_mode in {"music", "sound"} and (prompt_audio_path or prompt_text or omni_style or len(text) > 240):
             raise HTTPException(status_code=400, detail="独立音乐或音效只接受 240 字以内的描述")
 
-    def _read_reference(self, prompt_audio_path, prompt_audio_id):
-        reference = None
-        if prompt_audio_path:
-            limit = self.cfg.voice_upload_max_bytes
-            try:
-                with Path(prompt_audio_path).open("rb") as f:
-                    reference = f.read(limit + 1)
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=409, detail="参考录音已更改，请重试") from exc
-            if len(reference) > limit:
-                raise HTTPException(status_code=413, detail="参考录音超过大小限制")
-            if prompt_audio_id and hashlib.sha256(reference).hexdigest() != prompt_audio_id.rsplit(":", 1)[-1]:
-                raise HTTPException(status_code=409, detail="参考录音已更改，请重试")
-            validate_clone_reference(BytesIO(reference), max_seconds=min(REFERENCE_SECONDS, getattr(self.cfg, "ming_omni_prompt_audio_max_seconds", REFERENCE_SECONDS)))
-        return reference
-
     def _request_payload(self, text, speed=1.0, *, prompt_audio_path=None, prompt_audio_id="",
                          prompt_text="", omni_mode="speech", omni_style="", omni_seed=MING_OMNI_SEED,
                          cancel_check=None, omni_background="", omni_snr_db=10):
@@ -248,7 +273,10 @@ class MingOmniAdapter:
             raise HTTPException(status_code=400, detail="克隆需要参考文本，且参考录音不能与音色设计同时指定")
         if any(ch in background + omni_style for ch in ("<", ">", chr(0))):
             raise HTTPException(status_code=400, detail="描述不能包含模型控制字符")
-        reference = self._read_reference(prompt_audio_path, prompt_audio_id)
+        reference = read_clone_reference(
+            prompt_audio_path, prompt_audio_id, max_bytes=self.cfg.voice_upload_max_bytes,
+            max_seconds=reference_limit(self.cfg, MODEL_ID),
+        ) if prompt_audio_path else None
         return {"text": text, "style": omni_style, "seed": omni_seed, "mode": omni_mode,
                 "reference": reference, "transcript": prompt_text,
                 "background": background, "snr": omni_snr_db}
@@ -256,13 +284,16 @@ class MingOmniAdapter:
     def synthesize_array(self, text, voice="", speed=1.0, *, prompt_audio_path=None, prompt_audio_id="",
                          prompt_text="", omni_mode="speech", omni_style="", omni_seed=MING_OMNI_SEED,
                          cancel_check=None, deadline=None, text_prepared=False,
-                         omni_background="", omni_snr_db=10):
+                         omni_background="", omni_snr_db=10, **asset_options):
         payload = self._request_payload(text, speed, prompt_audio_path=prompt_audio_path,
             prompt_audio_id=prompt_audio_id, prompt_text=prompt_text, omni_mode=omni_mode,
             omni_style=omni_style, omni_seed=omni_seed, cancel_check=cancel_check,
             omni_background=omni_background, omni_snr_db=omni_snr_db)
+        options = asset_controls(omni_mode, asset_options)
+        if options:
+            payload["asset_options"] = options
         timeout = self.cfg.request_timeout_seconds if deadline is None else deadline - monotonic()
-        if timeout <= 0:
+        if deadline is not None and timeout <= 0:
             raise TimeoutError("Ming-Omni synthesis timed out")
         try:
             return self._worker.request("synthesize_array",
@@ -290,7 +321,7 @@ class MingOmniAdapter:
             return self._worker.stream({**payload, "delivery_mode": "segmented", "fallback_from": fallback_from},
                                        timeout=self.cfg.request_timeout_seconds, cancel_check=cancel_check)
 
-        if self.settings.provider != "cuda" or not self.settings.streaming_enabled:
+        if not native_stream_enabled(self.settings):
             yield from segmented()
             return
 
@@ -310,8 +341,8 @@ class MingOmniAdapter:
                     if frame["type"] == "audio":
                         emitted_audio = True
                     yield frame
-        except (EngineError, RuntimeError, TimeoutError):
-            if emitted_audio:
+        except (EngineError, RuntimeError) as exc:
+            if emitted_audio or getattr(exc, "code", "") == "worker_process_failed":
                 raise
             if cancelled():
                 return

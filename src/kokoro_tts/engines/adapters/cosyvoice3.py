@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from functools import partial
 from io import BytesIO
-from pathlib import Path
 from time import monotonic
 
 from fastapi import HTTPException
 
 from ...audio import encode_audio_segment
 from ...resources.cpu_budget import inference_threads
-from ...prompt_audio import validate_clone_reference
+from ...prompt_audio import read_clone_reference
 from ...native_seed import COSYVOICE3_SEED
 from ...workers.process_worker import OfflineCommandCancelled, EngineProcessClient
 from ...workers.spec import EngineWorkerSpec
+from ...workers.watchdog import load_seconds
 from ..audiocpp import AudioCppModel, FloatPCM, mono_pcm_samples
 from ..capabilities import capabilities_for
-from ..cosyvoice3_assets import REFERENCE_MAX_SECONDS, CosyVoice3Settings, available, verified_paths
+from ...reference_limits import COSYVOICE3_MAX_SECONDS, reference_limit
+from ..cosyvoice3_assets import CosyVoice3Settings, available, verified_paths
 from ..segmented_stream import iter_segmented_clone
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,7 @@ class _CosyVoice3Worker:
             "loaded": True,
             "actual_provider": self.session.actual_provider,
             "fallback": self.session.actual_provider != self.settings.provider,
+            "synthesis_progress": getattr(self.session, "synthesis_progress", "opaque"),
             "device": self.session.device_name,
             "device_index": self.session.device_index,
         }
@@ -69,7 +70,7 @@ class _CosyVoice3Worker:
 
         with sf.SoundFile(BytesIO(reference)) as recording:
             if (
-                not 0 < recording.frames <= REFERENCE_MAX_SECONDS * recording.samplerate
+                not 0 < recording.frames <= COSYVOICE3_MAX_SECONDS * recording.samplerate
                 or not 8000 <= recording.samplerate <= 192000
                 or not 1 <= recording.channels <= 2
             ):
@@ -134,11 +135,15 @@ class CosyVoice3Adapter:
         return self._worker.is_loaded
 
     @property
+    def owns_process(self) -> bool:
+        return bool(self._worker is not None and self._worker.alive)
+
+    @property
     def is_healthy(self) -> bool:
         return self._worker.is_healthy
 
     def load(self):
-        return self._worker.load(timeout=self.cfg.request_timeout_seconds)
+        return self._worker.load(timeout=load_seconds(self.cfg))
 
     def unload(self, *, force: bool = False):
         self._worker.close(kill=force)
@@ -164,24 +169,14 @@ class CosyVoice3Adapter:
         return []
 
     def _read_reference(self, prompt_audio_path, prompt_audio_id, prompt_text, cancel_check):
-        if not prompt_audio_path or not prompt_text:
+        if not prompt_audio_path or not (prompt_text or "").strip():
             raise HTTPException(status_code=400, detail="CosyVoice 3 需要参考录音和对应的朗读文本")
         if cancel_check is not None and cancel_check():
             raise HTTPException(status_code=499, detail="请求已取消")
-        # A profile may be replaced while this request is waiting for the model.
-        try:
-            limit = self.cfg.voice_upload_max_bytes
-            with Path(prompt_audio_path).open("rb") as handle:
-                reference = handle.read(limit + 1)
-            if len(reference) > limit:
-                raise HTTPException(status_code=413, detail="参考录音超过大小限制")
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=409, detail="参考录音已更改，请重试") from exc
-        if prompt_audio_id and hashlib.sha256(reference).hexdigest() != prompt_audio_id.rsplit(":", 1)[-1]:
-            raise HTTPException(status_code=409, detail="参考录音已更改，请重试")
-
-        validate_clone_reference(BytesIO(reference), max_seconds=min(REFERENCE_MAX_SECONDS, getattr(self.cfg, "cosyvoice3_prompt_audio_max_seconds", REFERENCE_MAX_SECONDS)))
-        return reference
+        return read_clone_reference(
+            prompt_audio_path, prompt_audio_id, max_bytes=self.cfg.voice_upload_max_bytes,
+            max_seconds=reference_limit(self.cfg, self.public_id),
+        )
 
     def synthesize_array(
         self, text, voice="", speed=1.0, *, prompt_audio_path=None, prompt_audio_id="",
@@ -189,7 +184,7 @@ class CosyVoice3Adapter:
     ):
         reference = self._read_reference(prompt_audio_path, prompt_audio_id, prompt_text, cancel_check)
         timeout = self.cfg.request_timeout_seconds if deadline is None else deadline - monotonic()
-        if timeout <= 0:
+        if deadline is not None and timeout <= 0:
             raise TimeoutError("CosyVoice 3 synthesis timed out")
         try:
             return self._worker.request(

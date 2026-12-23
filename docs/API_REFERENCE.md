@@ -450,6 +450,32 @@ curl -X POST "$BASE_URL/api/tts" \
   --output voice.ogg
 ```
 
+## 合成超时
+
+`/v1/audio/speech` 和 `/api/tts` 默认不限制整段合成的总用时。排队、加载模型和等待合成进度仍有各自的时限。
+
+| 环境变量 | 默认值（秒） | 作用 |
+|---|---|---|
+| `KOKORO_REQUEST_TIMEOUT_SECONDS` | `0` | 所有模型通用。正数限制从排队到合成完成的总用时。设为 `0` 取消这项限制。 |
+| `ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS` | `600` | 合成开始后，连续多久收不到新进度才超时。可设为 1 到 3600 秒。与闲置时自动卸载模型的设置无关。 |
+
+例如，连续合成 15 分钟，只要期间不断有新进度，就不会因为超过 10 分钟而中止。如果使用的旧版或自备运行库无法报告中间进度，单次调用仍需在等待时限内返回。
+
+单条合成超时时，服务返回 HTTP 504。读取 `detail.code` 区分原因，按 `detail.request_id` 或响应头 `X-Request-ID` 查找对应请求。
+
+| `detail.code` | 原因 | 建议 |
+|---|---|---|
+| `queue_timeout` | 排队时间过长 | 等其他任务完成再试。 |
+| `worker_timeout` | 模型未能及时加载或返回新进度 | 先试短句，检查模型文件和可用内存。 |
+| `synthesis_timeout` | 到达设置的总时限 | 缩短文本，或在「管理后台 → 设置 → 服务与文件」调整「合成总时限」。 |
+
+遇到 HTTP 503 或 WebSocket 错误 `worker_draining`，说明上次合成仍在收尾。此时同一模型暂不可用。如果所有合成名额都被收尾任务占用，切换模型也需要等待。请稍后重试，避免连续提交。
+
+WebSocket 排队最多 300 秒。排队超过 2 秒时，服务会发送带有 `request_id` 的 `progress` 消息。`stage: "queued"` 表示正在排队，`stage: "waiting_audio"` 表示正在等待音频。两种消息都不会延长等待时间。排队时也可以发送 `{"type":"cancel"}` 停止请求。
+
+- 默认情况下，排队结束后才开始计算等待首个音频包的时间，取 300 秒和流式空闲时间中较长的一项。
+- 如果 `KOKORO_REQUEST_TIMEOUT_SECONDS` 为正数，排队和首包共用一次时限，取该值和流式空闲时间中较长的一项。
+
 ## WebSocket 流式合成
 
 连接地址：
@@ -728,7 +754,9 @@ ANGEVOICE_RUNTIME_CONFIG_FILE=/app/config/runtime-config.json
 | `PUT` | `/admin/api/security/credentials` | 保存新的哈希化管理员用户名/密码 | Basic 管理员 |
 | `POST` | `/admin/api/security/key` | 轮换 API Key | Basic 管理员 |
 | `GET` | `/admin/api/assets` | 查看 Kokoro、MOSS、ZipVoice 及已启用的原生模型资产状态。`?full_verify_zipvoice=true` 重新计算本地 ZipVoice 文件哈希，不会补建丢失的可信记录 | Basic 管理员 |
-| `POST` | `/admin/api/assets/{model_id}/repair` | 仅适用于 Kokoro、MOSS、ZipVoice。卸载空闲模型后修复资产；CosyVoice 3 和 Ming-Omni 使用 `prepare-weights` | Basic 管理员 |
+| `POST` | `/admin/api/assets/{model_id}/repair` | 仅适用于 Kokoro、MOSS、ZipVoice。卸载空闲模型后修复资产；CosyVoice 3 和 Ming-Omni 使用下方下载接口 | Basic 管理员 |
+| `POST` | `/admin/api/assets/{model_id}/download` | 下载缺失的 CosyVoice 3 或 Ming-Omni 权重到服务器。返回 202，重复点击复用进行中的任务。离线、未启用或目标已存在时返回 409 | Basic 管理员 |
+| `GET` | `/admin/api/assets/downloads` | 按模型 ID 查看当前进程中的下载状态（`running`、`complete`、`failed`） | Basic 管理员 |
 | `GET` | `/admin/api/diagnostics/bundle` | 下载脱敏诊断 ZIP | Basic 管理员 |
 | `GET` | `/admin/api/update` | 当前版本与更新提示状态 | Basic 管理员 |
 | `POST` | `/admin/api/update/check` | 手动查询最新版本提示，不自动更新 | Basic 管理员 |
@@ -823,7 +851,7 @@ curl "$BASE_URL/admin/api/diagnostics/bundle" \
 | `MOSS_OUTPUT_EDGE_FADE_MS` | `1.5` | MOSS 片段边缘淡入淡出毫秒数，减少爆音但避免过度抹平辅音 |
 | `MOSS_APPLY_ANGEVOICE_RULES` | `auto` | MOSS 文本规则：`auto` 中文为主走完整规则，中英文/技术文本保守处理；`true` 强制完整规则；`false` 仅温和清理 |
 | `MOSS_VRAM_SNAPSHOT_TTL_SECONDS` | `10` | MOSS 显存快照缓存 TTL（秒），避免流式过程中频繁 torch.cuda/nvidia-smi 查询造成同步卡顿；0=每次查询 |
-| `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | WebSocket 首个音频包后等待下一包的空闲窗口（秒）；排队与首包共用请求超时和本窗口中较长的一项 |
+| `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | WebSocket 收到首个音频包后，等待下一包的最长时间（秒）。[排队与首包时限](#合成超时) |
 | `ANGEVOICE_ENGINE_PROCESS_STREAM_DRAIN_SECONDS` | `30` | 隔离 Worker 取消流式请求后的排空等待窗口 |
 | `ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | 隔离 Worker 流式等待下一帧的空闲窗口，避免慢帧被误判为卡死 |
 
@@ -944,8 +972,28 @@ WebSocket 首包同样接受 `engine_params`。ZipVoice 当前实现为**分句�
 
 - `omni_mode` 默认是 `speech`，朗读 `text`。可用 `omni_style` 描述音色（最多 240 字），或提供最长 8 秒的参考录音和对应的 `prompt_text` 克隆声音，两者选一种。语速保持 1。
 - `music` 或 `sound` 用 `text` 描述音乐或音效，最多 240 字，省略音色和录音。
-- `speech_music` 或 `speech_sound` 用 `text` 填正文（最多 240 字），在 `engine_params.omni_background` 填背景描述（最多 160 字）。`omni_snr_db` 为 −10 至 30 的整数，默认 10，越小背景通常越明显。
+- `speech_music` 或 `speech_sound` 用 `text` 填正文（最多 240 字），在 `engine_params.omni_background` 填背景描述（最多 160 字）。也可以提供参考录音或选择保存的音色，只用它保留音色，不必填写录音对应的文字。`omni_snr_db` 为 −10 至 30 的整数，默认 10，数值越小通常越突出背景。模型会同时生成人声和背景，实际音量比例可能不同，有时只能听到人声。
 - `omni_seed` 初始默认为 42。只在纯语音任务使用 WebSocket，带音乐或音效时使用 HTTP 等待完整音频。
+
+**单独生成音效时**，可以直接在 `text` 填英文，例如 `Birds chirping outside an open window`。想保留原文，又想试试另一种英文描述，可以把英文填入 `engine_params.omni_sound_english`（最多 240 字）。填了就用这段生成，留空就用 `text`。API 不翻译文本。Ming 的独立音效没有使用中文数据训练，直接输入中文可能生成杂音、音乐或无关声音。工作台中可点击「转成英文」，先匹配内置的常见场景，再尝试浏览器已安装的本地翻译功能。请核对英文后再生成。没有匹配或翻译不可用时，可自行填写英文。
+
+**单独生成音乐时**，只传 `text` 也可以。想指定乐器或氛围时，可以这样写：
+
+```json
+{
+  "model": "ming-omni",
+  "text": "电子舞曲",
+  "engine_params": {
+    "omni_mode": "music",
+    "omni_music_mood": "轻快",
+    "omni_music_instrument": "架子鼓",
+    "omni_music_theme": "节日",
+    "omni_music_duration_seconds": 20
+  }
+}
+```
+
+这些参数都可省略。曲风默认取 `text`；另填 `omni_music_genre` 时，以它为准。曲风、氛围、乐器、主题每项最多 120 字，可以用中文。独立音乐最长时长可填 1 至 30 秒，默认 30 秒。达到上限时音乐会淡出，提前结束时不会补静音。上述独立音效和音乐参数不用于带背景的人声。
 
 ### 调整 CosyVoice 3 和 Ming-Omni 的随机种子
 

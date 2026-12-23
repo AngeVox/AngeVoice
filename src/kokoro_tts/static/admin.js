@@ -1,4 +1,5 @@
 import { renderTranslationTemplate, translate as t } from './common/i18n.js';
+import { requestStatuses } from './common/request-status.js';
 import { numericError, recordDraft, savedConfigBaseline } from './admin/config-draft.js';
 import { renderCpuLimit } from './admin/resource-limits.js';
 import { createResourceRefresh } from './admin/resource-refresh.js';
@@ -81,6 +82,10 @@ function currentAdminPresentationCopy() {
       zipvoice_assets_offline: t('error.zipvoice_assets_offline'),
     },
     assetSetup: {
+      install: t('action.install_weights'),
+      running: t('presentation.weight_running'),
+      destination: t('presentation.weight_destination'),
+      failed: t('presentation.weight_failed'),
       steps: {
         invalid_provider: ({provider_env}) => t('presentation.asset_setup_provider', {name: provider_env}),
         cpu_only_profile: ({provider_env}) => t('presentation.asset_setup_cpu', {name: provider_env}),
@@ -172,18 +177,7 @@ function currentAdminPresentationCopy() {
     peak: t('presentation.peak'),
     characters: t('presentation.characters'),
     emptyRequests: t('presentation.empty_requests'),
-    requestStatuses: {
-      queued: t('presentation.request_queued'),
-      running: t('presentation.request_running'),
-      streaming: t('presentation.request_streaming'),
-      loading: t('presentation.request_loading'),
-      processing: t('presentation.request_processing'),
-      cancelling: t('presentation.request_cancelling'),
-      cancelled: t('presentation.request_cancelled'),
-      done: t('presentation.request_done'),
-      error: t('presentation.request_error'),
-      timeout: t('presentation.request_timeout'),
-    },
+    requestStatuses: requestStatuses(t),
   };
 }
 
@@ -198,6 +192,7 @@ async function api(path, options = {}) {
       const payload = JSON.parse(body);
       const detail = payload.detail;
       switch (detail?.code) {
+        case 'weight_download_unavailable': message = t('error.weight_unavailable'); break;
         case 'zipvoice_assets_offline': message = t('error.zipvoice_assets_offline'); break;
         case 'browser_origin_forbidden': message = t('error.browser_origin_forbidden'); break;
         case 'invalid_config_value': message = t('error.invalid_config_value'); break;
@@ -253,14 +248,6 @@ function renderAdminSubnav() {
     if (!key.startsWith(`${activeAdminTab}.`)) return;
     el.classList.toggle('hidden-panel', key !== activeSubtab[activeAdminTab]);
   });
-}
-
-function shortNumber(value) {
-  const n = Number(value || 0);
-  if (!Number.isFinite(n)) return '-';
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(Math.round(n * 100) / 100);
 }
 
 function renderHealth(models) {
@@ -451,6 +438,7 @@ function currentRemainingAdminMetadataCopy() {
       },
       request_timeout_seconds: {
         label: t('config.field.request_timeout_seconds.label'),
+        help: t('config.field.request_timeout_seconds.help'),
       },
       model_idle_timeout_seconds: {
         label: t('config.field.model_idle_timeout_seconds.label'),
@@ -1107,6 +1095,7 @@ const statusRefresh = createResourceRefresh({
   load: signal => api('/admin/api/status', {signal}),
   apply(status) {
     lastData = status;
+    watchDownloads(status.asset_downloads);
     syncPreloadModels();
     renderMetrics(status);
     renderModels(status);
@@ -1162,13 +1151,25 @@ async function switchModel(modelId) {
 
 async function unloadModel(modelId, force = false) {
   if (force && !confirm(t('confirm.force_unload_model', { model: modelId }))) return;
-  await api(`/admin/api/models/${encodeURIComponent(modelId)}/unload`, {
+  const previous = lastData?.models?.find(item => item.id === modelId);
+  const result = await api(`/admin/api/models/${encodeURIComponent(modelId)}/unload`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({force})
   });
-  await refresh();
-  toast(force ? t('toast.force_unloaded') : t('toast.model_unloaded'));
+  const refreshed = await statusRefresh.refresh();
+  const model = refreshed ? lastData?.models?.find(item => item.id === modelId) : null;
+  if (!force && Number(model?.active_count || 0) > 0) {
+    toast(t('toast.model_unload_busy'), true);
+  } else if (model?.loaded === false && !model.process_alive) {
+    if (result.unloaded === true && (previous?.loaded || previous?.process_alive)) {
+      toast(force ? t('toast.force_unloaded') : t('toast.model_unloaded'));
+    } else {
+      toast(t('toast.model_already_unloaded'));
+    }
+  } else {
+    toast(t('toast.model_unload_not_confirmed'), true);
+  }
 }
 
 async function checkAsset(modelId) {
@@ -1195,6 +1196,35 @@ async function checkAsset(modelId) {
       : issue || t('toast.asset_check_missing', { model: modelId }),
     !asset.ready,
   );
+}
+
+let downloadTimer;
+function watchDownloads(states = {}) {
+  clearTimeout(downloadTimer);
+  const active = Object.keys(states).filter(id => states[id] === 'running');
+  if (!active.length) return;
+  downloadTimer = setTimeout(async () => {
+    try {
+      const next = await api('/admin/api/assets/downloads');
+      if (active.some(id => next[id] !== 'running')) {
+        await statusRefresh.refresh();
+      } else {
+        watchDownloads(next);
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }, 5000);
+}
+
+async function installWeights(modelId, button) {
+  button.disabled = true;
+  try {
+    await api(`/admin/api/assets/${encodeURIComponent(modelId)}/download`, {method: 'POST'});
+  } finally {
+    button.disabled = false;
+    await statusRefresh.refresh();
+  }
 }
 
 async function repairAsset(modelId) {
@@ -1310,6 +1340,7 @@ document.addEventListener('click', async event => {
     if (unloadId) await unloadModel(unloadId, false);
     if (forceUnloadId) await unloadModel(forceUnloadId, true);
     if (assetCheckId) await checkAsset(assetCheckId);
+    if (target.dataset.assetDownload) await installWeights(target.dataset.assetDownload, target);
     if (assetRepairId) await repairAsset(assetRepairId);
     if (group) {
       activeGroup = group;
@@ -1362,18 +1393,34 @@ $('clear-cache-btn').onclick = async () => {
   await refresh();
   toast(t('toast.cache_cleared'));
 };
-$('unload-btn').onclick = async () => {
-  if (!confirm(t('confirm.unload_all'))) return;
-  await api('/admin/api/models/unload', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({include_current: true, force: false})});
-  await refresh();
-  toast(t('toast.idle_models_unloaded'));
-};
-$('force-unload-btn').onclick = async () => {
-  if (!confirm(t('confirm.force_unload_all'))) return;
-  await api('/admin/api/models/unload', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({include_current: true, force: true})});
-  await refresh();
-  toast(t('toast.force_unloaded'));
-};
+async function unloadModels(force) {
+  if (!confirm(force ? t('confirm.force_unload_all') : t('confirm.unload_all'))) return;
+  const before = new Set((lastData?.models || []).filter(model => model.loaded || model.process_alive).map(model => model.id));
+  try {
+    const result = await api('/admin/api/models/unload', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({include_current: true, force}),
+    });
+    const refreshed = await statusRefresh.refresh();
+    const running = new Set((lastData?.models || []).filter(model => model.loaded || model.process_alive).map(model => model.id));
+    // The endpoint can include dormant engine instances in its acknowledgements.
+    const released = refreshed && Array.isArray(result.unloaded)
+      && result.unloaded.some(id => before.has(id) && !running.has(id));
+    if (released) {
+      toast(running.size ? t('toast.models_unload_partial')
+        : force ? t('toast.force_unloaded') : t('toast.idle_models_unloaded'));
+    } else if (refreshed && !running.size) {
+      toast(t('toast.no_models_to_unload'));
+    } else {
+      toast(t('toast.model_unload_not_confirmed'), true);
+    }
+  } catch (error) {
+    toast(t('toast.action_failed', {message: error.message}), true);
+  }
+}
+$('unload-btn').onclick = () => unloadModels(false);
+$('force-unload-btn').onclick = () => unloadModels(true);
 document.querySelectorAll('[data-config-save]').forEach(button => {
   button.onclick = () => saveConfig().catch(err => toast(err.message, true));
 });

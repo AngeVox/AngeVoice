@@ -783,6 +783,7 @@ input:focus {
 
 .reference-inputs:not([hidden]) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -1135,7 +1136,7 @@ audio {
   .workspace,
   .text-tools-card,
   .clone-panel {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
 }
@@ -1329,7 +1330,7 @@ audio {
   .composer[data-task="clone"] .reference-audio-file-control { flex-wrap: wrap; }
 }
 .composer[data-task]:not([data-task=""]) .compose-toolbar button { min-height: 44px; }
-.composer[data-task="clone"] :is(#clone-status, #stop-record-reference-btn:disabled, #clear-prompt-audio:disabled) {
+.composer[data-task="clone"] :is(#stop-record-reference-btn:disabled, #clear-prompt-audio:disabled) {
   display: none;
 }
 @media (max-width: 979px) {
@@ -1337,7 +1338,10 @@ audio {
   .composer[data-task="clone"] .reference-actions { grid-row: 3; }
 }
 #ming-style-field { margin-bottom: 12px; }
-#ming-options { margin-top: 12px; }
+#ming-options, .ming-prompt-panel { margin-top: 12px; }
+.ming-prompt-panel > .hint { display: block; margin: 6px 0; }
+.ming-prompt-panel .field { min-width: 0; }
+details.ming-prompt-panel summary { cursor: pointer; font-weight: 650; }
 #ming-scene { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
 #ming-scene summary { cursor: pointer; font-weight: 650; }
 #ming-scene .field { margin-top: 10px; }

@@ -303,26 +303,26 @@ def validate_admin_config_values(values: dict[str, Any], *, allow_unknown: bool 
 
 def apply_admin_config_values(cfg, values: dict[str, Any]) -> tuple[list[str], list[str], bool]:
     cleaned = validate_admin_config_values(values)
-    changed: list[str] = []
+    updates: dict[str, Any] = {}
     restart_required: list[str] = []
     rebuild_moss = False
     for key, value in cleaned.items():
         old = getattr(cfg, key, None)
         if old == value:
             continue
-        setattr(cfg, key, value)
-        changed.append(key)
+        updates[key] = value
         field = ADMIN_CONFIG_FIELDS[key]
         if field.restart:
             restart_required.append(key)
         if field.rebuild_moss:
             rebuild_moss = True
         if key == "model_source":
-            cfg.model_source_effective = "auto"
-            cfg.model_source_country = ""
-            cfg.model_source_hf_reachable = None
-            cfg.model_source_modelscope_reachable = None
-    return changed, restart_required, rebuild_moss
+            updates.update(model_source_effective="auto", model_source_country="",
+                           model_source_hf_reachable=None, model_source_modelscope_reachable=None)
+    # One publication for the validated batch, so a generation sees either
+    # side of admin changes that are intentionally adjusted together.
+    vars(cfg).update(updates)
+    return [key for key in cleaned if key in updates], restart_required, rebuild_moss
 
 
 def profile_values(profile: str) -> dict[str, Any]:

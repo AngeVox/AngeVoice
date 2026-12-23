@@ -17,6 +17,7 @@ from ..http_input import limited_form
 from ..prompt_audio import delete_prompt_audio_path, save_prompt_audio_upload
 from ..validation import is_no_synthesizable_text_error, model_load_failure_detail, no_synthesizable_text_detail
 from ..service_state import ServiceState
+from ..validation import timeout_detail
 
 logger = logging.getLogger(__name__)
 
@@ -160,8 +161,9 @@ def _audio_json_response(
 async def _run_tts_call(callable_, request_id: str):
     try:
         return await callable_()
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="合成超时")
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=timeout_detail(exc, request_id),
+                            headers={"X-Request-ID": request_id}) from exc
     except HTTPException:
         raise
     except ZeroDivisionError as exc:
@@ -267,7 +269,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
         request_id = _request_id_for_http_request(request, state)
         req = _build_openai_request(await _read_limited_json(request, cfg.tts_request_max_bytes))
         response_encoding = _normalize_response_encoding(req.response_encoding)
-        internal_request = state.synthesis.build_request(
+        internal_request = await run_in_threadpool(
+            state.synthesis.build_request,
             text=req.input,
             voice=req.voice,
             speed=req.speed,
@@ -305,7 +308,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
 
         try:
             response_encoding = _normalize_response_encoding(params["response_encoding"])
-            internal_request = state.synthesis.build_request(
+            internal_request = await run_in_threadpool(
+                state.synthesis.build_request,
                 text=params["text"], voice=params["voice"], speed=params["speed"], response_format=params["fmt"],
                 response_encoding=response_encoding, model_id=params["model"], request_id=request_id,
                 prompt_audio_path=prompt_audio_path, prompt_audio_id=params["prompt_audio_id"],
@@ -317,6 +321,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
                 lambda: state.synthesis.response_threaded(internal_request), request_id
             )
         finally:
+            if prompt_audio_path and state.synthesis.draining.defer_upload(prompt_audio_path, delete_prompt_audio_path):
+                prompt_audio_path = None
             if prompt_audio_path:
                 delete_prompt_audio_path(prompt_audio_path)
         if response_encoding == "base64":
@@ -348,7 +354,8 @@ def create_audio_router(state: ServiceState, verify_api_key) -> APIRouter:
     ):
         request_id = state.request_id_from_client(request_id)
         response_encoding = _normalize_response_encoding(response_encoding)
-        internal_request = state.synthesis.build_request(
+        internal_request = await run_in_threadpool(
+            state.synthesis.build_request,
             text=text, voice=voice, speed=speed, response_format=response_format,
             response_encoding=response_encoding, model_id=model, request_id=request_id,
             text_normalization=text_normalization,

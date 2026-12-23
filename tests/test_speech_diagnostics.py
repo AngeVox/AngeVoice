@@ -19,6 +19,34 @@ def matrix(monkeypatch, tmp_path):
     return speech_matrix
 
 
+def test_document_diagnostic_is_single_private_and_separate(matrix, tmp_path, monkeypatch):
+    source = tmp_path / "private.txt"
+    source.write_text("私有测试正文。" * 120, encoding="utf-8")
+    args = ["--models", "kokoro", "--diagnose", "document", "--text-file", str(source), "--client-timeout", "2400"]
+    for invalid in (args + ["--gate"], args + ["--first-timeout", "1"], args[:-1] + ["0"],
+                    ["--models", "kokoro", "--gate", "--client-timeout", "2400"]):
+        with pytest.raises(SystemExit):
+            matrix.parse_plan(invalid)
+    calls = []
+
+    def render(base, key, model, params, text, path, **options):
+        calls.append((text, options["timeout"]))
+        return {"seconds": 290, "provider": "cpu", "provider_source": "worker", "fallback": False,
+                "rate": 24000, "channels": [{"active_ratio": 0.8, "longest_silence_s": 0.2, "clip_ratio": 0, "tail_silence_s": 0}]}
+
+    monkeypatch.setattr(matrix, "preflight", lambda *_: None)
+    monkeypatch.setattr(matrix, "run_case", render)
+    assert matrix.main(args) == 0
+    assert calls == [(source.read_text(encoding="utf-8"), 2400)]
+    gate, cases = matrix.parse_plan(["--models", "kokoro", "--gate", "--stream"])
+    assert gate.client_timeout == 300 and [case[1] for case in cases] == ["short", "long", "ws"]
+    out = tmp_path / "run"
+    assert not (out / "gate.json").exists()
+    report = (out / "metrics.jsonl").read_text(encoding="utf-8")
+    assert "私有" not in report and "private.txt" not in report
+    assert json.loads(report)["diagnostic"] is True
+
+
 def test_diagnostic_never_substitutes_for_a_gate(matrix):
     for args in (["--gate", "--diagnose", "ws"], ["--gate", "--first-timeout", "3"],
                  ["--diagnose", "short", "--first-timeout", "301"], ["--diagnose", "ws", "--stream"]):
@@ -92,6 +120,23 @@ def test_retry_same_body_only_after_matching_terminal_and_idle(matrix, monkeypat
     assert renders[0][0] != renders[1][0] and renders[0][1] == renders[1][1]
     assert [r[2] for r in renders] == [2, 300]
     assert second["initial_state"] == "warm" and second["seconds"] == 2 and "error" not in second
+
+
+def test_queue_failure_reports_only_public_codes(matrix, tmp_path, monkeypatch):
+    from speech_stream import collect_stream
+
+    trace = {}
+    with pytest.raises(ValueError):
+        collect_stream([{"type": "progress", "stage": "queued"},
+                        {"type": "error", "code": "queue_timeout", "message": "private"}], trace=trace)
+    assert trace["stage"] == "ws_queued" and trace["ws_code"] == "queue_timeout"
+    assert "first_chunk_s" not in trace and "private" not in json.dumps(trace)
+    for body, expected in ((b'{"detail":{"code":"worker_timeout","message":"private"}}', "worker_timeout"),
+                           (b'{"detail":{"code":"private"}}', None), (b"<html>private", None)):
+        monkeypatch.setattr(matrix, "_render", lambda *args: (504, body, "application/json"))
+        report = matrix.run_case("local", "", "kokoro", {}, "test", tmp_path)
+        assert report["error"] == "HTTP" and report.get("http_code") == expected
+        assert "private" not in json.dumps(report)
 
 
 def test_ws_first_chunk_is_not_metadata_or_progress(matrix):

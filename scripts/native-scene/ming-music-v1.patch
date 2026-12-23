@@ -1,0 +1,65 @@
+diff --git a/include/audiocpp.h b/include/audiocpp.h
+index e3af574..18513a9 100644
+--- a/include/audiocpp.h
++++ b/include/audiocpp.h
+@@ -316,6 +316,7 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run(audiocpp_session * session,
+ /* Ming runtime only: 1 supports reference scenes without acoustic history or reference RNG draws. */
+ AUDIOCPP_API int audiocpp_angevoice_ming_scene_speaker_only_v1(void);
+ AUDIOCPP_API int audiocpp_angevoice_ming_sound_sampling_v1(void);
++AUDIOCPP_API int audiocpp_angevoice_ming_music_budget_v1(void);
+
+ /* AngeVoice extension. Called synchronously on the calling thread after each
+  * non-empty decoded audio segment, starting at 1. Return nonzero to abort.
+diff --git a/include/engine/models/ming3_tts/generator.h b/include/engine/models/ming3_tts/generator.h
+index 0ed6cad..119a3f6 100644
+--- a/include/engine/models/ming3_tts/generator.h
++++ b/include/engine/models/ming3_tts/generator.h
+@@ -19,6 +19,7 @@ struct MingGenerationOptions {
+     float sigma = 0.25f;
+     float temperature = 0.0f;
+     bool standalone_sound = false;
++    bool standalone_music = false;
+ };
+
+ class MingGenerator {
+diff --git a/src/capi/audiocpp.cpp b/src/capi/audiocpp.cpp
+index 15bddfd..0498afc 100644
+--- a/src/capi/audiocpp.cpp
++++ b/src/capi/audiocpp.cpp
+@@ -791,6 +791,7 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
+
+ int audiocpp_angevoice_ming_scene_speaker_only_v1(void) { return 1; }
+ int audiocpp_angevoice_ming_sound_sampling_v1(void) { return 1; }
++int audiocpp_angevoice_ming_music_budget_v1(void) { return 1; }
+
+ audiocpp_status audiocpp_angevoice_session_run_v1(
+     audiocpp_session * session, const audiocpp_request * request,
+diff --git a/src/models/ming3_tts/generator.cpp b/src/models/ming3_tts/generator.cpp
+index cf96fe7..1851ea6 100644
+--- a/src/models/ming3_tts/generator.cpp
++++ b/src/models/ming3_tts/generator.cpp
+@@ -276,7 +276,10 @@ struct MingGenerator::Impl {
+         if (omni_) {
+             debug::trace_log_scalar("ming_omni_tts.stop_probability", last_stop);
+             debug::trace_log_scalar("ming_omni_tts.acoustic_patches", latents.size() / patch_width_);
+-            if (!stopped) throw std::runtime_error("Ming Omni did not finish before the acoustic patch limit");
++            // Only a requested music boundary is intentional. Context exhaustion is still an error.
++            if (!stopped && !(options.standalone_music && budget == options.max_tokens)) {
++                throw std::runtime_error("Ming Omni did not finish before the acoustic patch limit");
++            }
+         }
+         return latents;
+     }
+diff --git a/src/models/ming3_tts/session.cpp b/src/models/ming3_tts/session.cpp
+index e3a7be2..aaa140b 100644
+--- a/src/models/ming3_tts/session.cpp
++++ b/src/models/ming3_tts/session.cpp
+@@ -152,6 +152,8 @@ private:
+         }
+         sampling.standalone_sound = omni && prompt_options.omni_audio_task == "sound" &&
+             !prompt_options.omni_caption && !(request.voice && request.voice->speaker && request.voice->speaker->audio);
++        sampling.standalone_music = omni && prompt_options.omni_audio_task == "music" &&
++            !prompt_options.omni_caption && !(request.voice && request.voice->speaker && request.voice->speaker->audio);
+         const bool scene_speaker_only = runtime::parse_bool_option(
+             runtime::find_option(opts, {"omni_scene_speaker_only"}).value_or("false"),
+             "omni_scene_speaker_only");

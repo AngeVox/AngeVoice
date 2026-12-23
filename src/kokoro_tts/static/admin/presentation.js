@@ -111,6 +111,17 @@ function assetDistributionHtml(distribution, copy) {
   </details>`;
 }
 
+function weightDownloadHtml(id, state, copy) {
+  const running = state === 'running';
+  const hint = state === 'failed' ? copy.assetSetup.failed : copy.assetSetup.destination;
+  return `<div class="model-asset-setup" role="status">
+    <button type="button" class="primary-button small" data-asset-download="${id}" ${running ? 'disabled' : ''}>
+      ${escapeHtml(running ? copy.assetSetup.running : copy.assetSetup.install)}
+    </button>
+    <p>${escapeHtml(hint)}</p>
+  </div>`;
+}
+
 function assetSetupHtml(issue, reason, setup, copy, distribution) {
   const nextStep = copy.assetSetup.steps[reason]?.(setup, distribution?.weight_format);
   const command = setup.prepare_command;
@@ -123,7 +134,7 @@ function assetSetupHtml(issue, reason, setup, copy, distribution) {
   </div>`;
 }
 
-export function modelCardHtml(model, copy, setup, distribution) {
+export function modelCardHtml(model, copy, setup, distribution, downloadState) {
   const blocked = Boolean(model.availability_reason) && model.available === false;
   const assetIssue = blocked ? (copy.assetIssues?.[model.availability_reason] || copy.modelUnavailable) : '';
   const state = blocked ? copy.modelUnavailable : model.loaded
@@ -156,7 +167,9 @@ export function modelCardHtml(model, copy, setup, distribution) {
       ${assetIssue && !setup ? `<span>${escapeHtml(assetIssue)}</span>` : ''}
       ${model.fallback_reason ? `<span title="${escapeHtml(model.fallback_reason)}">${escapeHtml(copy.fallbackReason)}${escapeHtml(model.fallback_reason)}</span>` : ''}
     </div>
-    ${assetIssue && setup ? assetSetupHtml(assetIssue, model.availability_reason, setup, copy, distribution) : ''}
+    ${downloadState === 'running' || setup?.can_download
+      ? weightDownloadHtml(id, downloadState, copy)
+      : assetIssue && setup ? assetSetupHtml(assetIssue, model.availability_reason, setup, copy, distribution) : ''}
     ${assetDistributionHtml(distribution, copy)}
     <div class="button-row compact">
       <button class="ghost-button small" data-load="${id}" type="button" ${blocked ? 'disabled' : ''}>${escapeHtml(copy.load)}</button>
@@ -170,7 +183,7 @@ export function modelCardHtml(model, copy, setup, distribution) {
 }
 
 export function modelsHtml(data, copy) {
-  return (data.models || []).map(model => modelCardHtml(model, copy, data.asset_setup?.[model.id], data.asset_distribution?.[model.id])).join('')
+  return (data.models || []).map(model => modelCardHtml(model, copy, data.asset_setup?.[model.id], data.asset_distribution?.[model.id], data.asset_downloads?.[model.id])).join('')
     || `<p class="empty-state">${escapeHtml(copy.emptyModels)}</p>`;
 }
 

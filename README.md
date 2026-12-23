@@ -14,13 +14,15 @@
 
 ## 安装与启动
 
-在安装 AngeVoice 的 NAS 或服务器上运行下方命令，需要 Docker 和 Docker Compose V2。安装菜单会帮助你选择 CPU 或 NVIDIA GPU 模式。
+先在 NAS 或服务器上运行 `docker compose version`。普通 Docker 部署需要 Docker Engine 和 Compose 插件。建议 **CPU 使用 Compose 2.24.1 或更新版，标准 GPU 和 Legacy GPU 使用 2.33.0 或更新版**。[检查模板兼容性](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)。飞牛用户直接用[安装向导](docs/FNOS_FPK.md)。
+
+一键安装和管理都需要 Bash 和 `flock`（通常由 `util-linux` 提供）。下面的在线安装还需要 `curl` 和 Git，更新已有容器请备好 Python 3。
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/AngeVox/AngeVoice/main/scripts/install.sh)
 ```
 
-如果想先下载源码，可按下面的步骤安装。已有源码时，在原目录只运行最后一行：
+也可以先下载源码再启动安装菜单。已有源码时，在项目根目录只运行最后一行：
 
 ```bash
 git clone https://github.com/AngeVox/AngeVoice.git
@@ -28,17 +30,21 @@ cd AngeVoice
 bash scripts/install.sh
 ```
 
-安装脚本提供 `AngeVoice` 菜单及 `scripts/install.sh --status/--restart/--stop/--uninstall`。远程安装默认目录为 `/opt/angevoice`；就地安装使用当前源码目录。卸载容器不删除持久化数据。已有安装更新时，请确认主机有 Python 3 和 flock。
+在线安装默认目录为 `/opt/angevoice`，从源码运行则就地安装。安装后用 `AngeVoice` 打开管理菜单，或在安装目录运行 `bash scripts/install.sh --status` 查看状态。停止、重启或卸载容器不会删除数据。
 
-查看状态、停止或重启时不会更新源码。升级会保留本地配置和持久化数据。切换运行模式失败时，安装器会尝试恢复旧容器。[升级和恢复细节](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
+**重建还是升级？** 在原目录运行 `bash scripts/install.sh --reinstall` 会按当前源码重建容器，不会拉取新源码。要更新已跟踪上游分支的 Git 安装，请先[备份数据和本地设置](docs/DEPLOYMENT_PROFILES.md#持久化目录)，再用 `bash scripts/install.sh --dir . --reinstall`，选择原来的模式。[升级和恢复细节](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)
 
-也可进入下表对应目录，直接用 Compose 启动。
+如果不使用安装器，也可在源码目录中选择下面一种模式，直接用 Compose 启动。
 
 | 运行模式 | 启动位置 | 默认端口 | 适用场景 |
 | --- | --- | --- | --- |
 | CPU | `docker/cpu` | `8100` | ARM64，或没有 NVIDIA 显卡的 x86-64 设备 |
 | GPU | `docker/gpu` | `8101` | x86-64 设备有 NVIDIA 显卡时优先选 |
 | 旧显卡兼容模式 | `docker/legacy-gpu` | `8102` | x86-64 标准 GPU 模式因驱动或运行库不兼容而无法使用时再选 |
+
+两种 GPU 镜像均支持多代 NVIDIA 显卡。可用范围随模型、驱动及运行库而异，详见[显卡兼容范围](docs/DEPENDENCY_SECURITY.md#nvidia-显卡兼容范围)。
+
+4 GB 内存的 ARM64 设备建议先用 Kokoro。CosyVoice 3 和 Ming-Omni 需要更多可用内存，加载时可能因内存不足退出。
 
 ARM64 请手动选 `cpu`，即使检测到 NVIDIA 显卡也是如此。下面以 CPU 为例：
 
@@ -55,22 +61,25 @@ docker compose up -d
 
 ```bash
 python -m pip install "angevoice==2.7.3"
+export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```
+
+每次打开新终端，启动前先设置模型目录，这样普通用户也能把模型下载到自己的主目录。Windows PowerShell 请把 `export` 那一行换成 `$env:ANGEVOICE_MODELS_ROOT = "$HOME/.angevoice/models"`。
 
 在同一台电脑打开 `http://127.0.0.1:8100`，用 Kokoro 试播。pip 包不含模型权重、额外模型的运行库或 GPU 驱动。要在 NAS 上跑，或想更省事地使用其他模型，优先选上面的 Docker 或飞牛安装。详见 [Python 包说明](packaging/pypi/README.md)。
 
 ## 首次访问与安全
 
 1. 用电脑浏览器打开 `http://NAS的IP:端口`。例如 GPU 模式可打开 `http://192.168.1.10:8101`。只有在安装 AngeVoice 的机器上才用 `localhost`。
-2. 如果页面要求密钥，打开「管理后台 → 访问与安全 → 登录与密钥」，点击「显示密钥」，再回工作台点「输入访问密钥」。Docker 默认首次登录为 **`admin / admin123`**。自管部署也可在安装目录读取 `credentials/.angevoice-api-key`。
+2. 如果页面要求密钥，打开「管理后台 → 访问与安全 → 登录与密钥」，点击「显示密钥」，再回工作台点「输入访问密钥」。首次登录用安装时设置的管理员账号和密码；普通 Docker 未自定义时为 **`admin / admin123`**，请立即修改。自管部署也可在安装目录读取 `credentials/.angevoice-api-key`。
 3. 保留示例文字和 Kokoro 默认音色，点「立即生成」。第一次可能需要下载并加载模型。听到声音后，在播放器旁点「下载」保存 WAV。
 
 浏览器会记住访问权限，管理员更换访问密钥后需要重新输入。公网开放前先改默认密码，再按[安全说明](docs/SECURITY.md)配置访问密钥、HTTPS 和受信反向代理。
 
 反代会重写后端 Host 时，在后台「访问与安全 → 网页访问」添加浏览器看到的外部 HTTPS 来源，例如 `https://voice.example.com`。也可通过 `KOKORO_BROWSER_ALLOWED_ORIGINS` 设置。具体步骤见 [HTTPS 反代排查](docs/TROUBLESHOOTING.md#https-反代下浏览器请求-403)。
 
-升级或切换模式前，请备份 **models、prompts、outputs、credentials、config、logs**。不要把真实凭据写入公开 ENV、日志或截图；不要加载不可信 `.pt`/checkpoint。旧 GPU 依赖仍有已知告警，详见 [安全说明](docs/SECURITY.md)。
+升级或切换模式前，请备份 **models、prompts、outputs、credentials、config、logs**。Docker 用户还要保留 `docker/angevoice.local.env` 和[各模式的 `.env` 与 Compose 覆盖文件](docs/DEPLOYMENT_PROFILES.md#持久化目录)（如有）。不要把真实凭据写入公开 ENV、日志或截图；不要加载不可信 `.pt`/checkpoint。旧 GPU 依赖仍有已知告警，详见 [安全说明](docs/SECURITY.md)。
 
 ## 模型与能力
 
@@ -80,13 +89,17 @@ angevoice serve --host 127.0.0.1 --port 8100
 | `moss` | 预置音色与参考音频克隆 | 清晰单人录音；中英混合仍有已知质量限制 |
 | `zipvoice` | 参考克隆与长文本 | 录音及对应文本，或已保存音色 |
 | `cosyvoice3`（权重按需下载） | 克隆音色，支持分句播放 | 录音及对应文本，或已保存音色 |
-| `ming-omni`（权重按需下载） | 朗读、克隆、生成音乐和音效，或给人声加背景 | [按任务选择输入内容](docs/MODEL_RUNTIME.md#使用-ming-omni)，正式镜像已内置运行库 |
+| `ming-omni`（权重按需下载） | 朗读、克隆、生成音乐和音效，或尝试生成带背景的人声（实验性） | [按任务选择输入内容](docs/MODEL_RUNTIME.md#使用-ming-omni)，正式镜像已内置运行库 |
+
+首次使用 CosyVoice 3 或 Ming-Omni，在「管理后台 → 模型管理」点「下载到服务器」。校验后自动保存到模型目录。离线安装可选[手动下载](docs/MODEL_RUNTIME.md#按需下载权重)。
+
+Ming-Omni 独立音效建议用英文描述。中文输入可能生成杂音或无关声音，可在工作台点「转成英文」并核对结果。
 
 Docker 和飞牛默认启用五个模型，第一次试听用 Kokoro。CosyVoice 3 和 Ming-Omni 的运行库已随镜像安装，只需下载你要用的模型权重。
 
 **用显卡还是 CPU？** 标准 GPU（CUDA 12.6）和 Legacy GPU（CUDA 11.8）默认都让五个模型使用显卡。MOSS 和 ZipVoice 在显卡不可用时可自动改用 CPU。CosyVoice 3 和 Ming-Omni 也支持 CPU，但为减小镜像体积，两种 GPU 镜像都没再放入这两套 CPU 运行库，因此不会自动切到 CPU。想用 CPU 合成，请选 **CPU 镜像**。生成后可在管理后台查看[实际运行设备](docs/MODEL_RUNTIME.md#查看正在使用-cpu-还是-gpu)。
 
-**只用 CPU 时，CosyVoice 3 和 Ming-Omni 建议关闭「边生成边播放」，等整段生成后再收听或下载**。需要快速对话时先试 Kokoro。[模型选择与使用](docs/MODEL_RUNTIME.md) · [不同设备的合成速度](docs/NATIVE_TTS_BENCHMARK.md)
+**只用 CPU 时，CosyVoice 3 和 Ming-Omni 建议关闭「边生成边播放」，等整段生成后再收听或下载**。需要快速对话时先试 Kokoro。[模型选择与使用](docs/MODEL_RUNTIME.md) · [不同设备的合成速度](docs/NATIVE_TTS_BENCHMARK.md) · [长文本合成超时](docs/TROUBLESHOOTING.md#长文本生成到一半就超时)
 
 容器内存上限默认是 0（不另设上限）。需要限制内存时，在飞牛向导里填 GiB 数，或在 [Docker 部署设置](docs/DEPLOYMENT_PROFILES.md#容器内存上限)里设置 `ANGEVOICE_MEMORY_LIMIT`，然后重建容器。上限要能容纳模型加载时的峰值。
 
@@ -94,7 +107,7 @@ Docker 和飞牛默认启用五个模型，第一次试听用 Kokoro。CosyVoice
 
 ZipVoice 单独从 Hugging Face 下载，不跟随自动选源。离线使用前先备齐所需模型，再设 `ANGEVOICE_MODEL_SOURCE=offline` 和 `ZIPVOICE_DOWNLOAD_ENABLED=false`。迁移 ZipVoice 时，复制自己已验证的整个 `models/zipvoice/` 目录，包含原始 `assets_status.json`，不要只拷权重。[离线迁移与校验失败处理](docs/TROUBLESHOOTING.md#zipvoice-离线迁移)
 
-想让 MOSS、ZipVoice、CosyVoice 3 和 Ming-Omni 复用同一音色？上传或录制一段 3–7 秒的单人 WAV，填好原文，点「保存到共用库」。这份录音和原文会与本服务的其他用户共享，请先取得授权。网页录音需要 HTTPS 或本机 localhost。[选择与保存音色](docs/MODEL_RUNTIME.md#保存和复用音色)
+想让 MOSS、ZipVoice、CosyVoice 3 和 Ming-Omni 复用同一音色？上传或录制一段 3–7 秒的单人 WAV，页面上有原文框时先填好原文。点「保存到共用库」，填写音色名称，按需补上原文。共用音色 ID 由工作台自动生成。这份录音和原文会与本服务的其他用户共享，请先取得授权。网页录音需要 HTTPS 或本机 localhost。[选择与保存音色](docs/MODEL_RUNTIME.md#保存和复用音色)
 
 Docker 和 fnOS 会在第一次生成时加载模型。点击「停止」后可以修改文字重新生成；中止独立进程中的任务后，下次生成可能需要重新加载模型。GPU 或 NAS 上建议保持一个服务进程，以免多次加载模型。[Docker 设置](docs/DEPLOYMENT_PROFILES.md)
 

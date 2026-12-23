@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from ...services.state_parts.request_registry import valid_cancel_request_id
 from ...validation import offline_asset_detail
 from . import StatusRouteContext
 
@@ -95,6 +96,8 @@ def attach_control_routes(router: APIRouter, ctx: StatusRouteContext) -> None:
 
     @router.post("/v1/audio/requests/{request_id}/cancel")
     async def cancel_request(request_id: str, _=Depends(ctx.verify_api_key)):
+        if not valid_cancel_request_id(request_id):
+            raise HTTPException(status_code=400, detail="Invalid request ID")
         known = state.request_cancel(request_id)
         record = state.request_info(request_id)
         return {

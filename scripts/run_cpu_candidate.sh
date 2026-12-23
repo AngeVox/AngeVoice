@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Native Linux CPU acceptance. Only the validated JSON report leaves the runner.
+set -euo pipefail
+lock=${1:?candidate lock required}
+out=${2:?new report directory required}
+image=$(python3 - "$lock" <<'PY'
+import json, os, sys
+from scripts.release_images import validate_lock
+
+with open(sys.argv[1]) as stream:
+    lock = json.load(stream)
+if lock["revision"] != os.environ["GITHUB_SHA"]:
+    raise SystemExit("Candidate revision differs from this workflow")
+print("maxblack777/angevoice-cpu@" + validate_lock(lock, lock["tag"])["cpu"])
+PY
+)
+docker pull "$image"
+tmp=$(mktemp -d)
+volume=$(docker volume create)
+cid=
+cleanup() {
+    if [[ -n "$cid" ]]; then docker rm -fv "$cid" >/dev/null; fi
+    docker volume rm "$volume" >/dev/null
+    rm -f "$tmp/qa.wav"
+    rmdir "$tmp"
+}
+trap cleanup EXIT
+
+# Populate only the model volume. The service starts separately in offline mode.
+docker run --rm -i --pull=never -v "$volume:/app/models" \
+    -e ANGEVOICE_MODELS_ROOT=/app/models -e ANGEVOICE_MODEL_SOURCE=huggingface \
+    -e KOKORO_MODEL_DIR=/app/models/models--hexgrad--Kokoro-82M-v1.1-zh \
+    -e MOSS_MODEL_DIR=/app/models/MOSS-TTS-Nano-100M-ONNX \
+    -e MOSS_AUDIO_TOKENIZER_MODEL_DIR=/app/models/MOSS-Audio-Tokenizer-Nano-ONNX \
+    -e HF_HOME=/app/models/.hf -e HF_HUB_CACHE=/app/models -e HF_HUB_DISABLE_XET=1 \
+    --entrypoint python3 "$image" - <<'PY'
+import subprocess
+from kokoro_tts.config import load_config
+from kokoro_tts.model_assets import ModelAssetService
+
+assets = ModelAssetService(load_config())
+for model in ("kokoro", "moss", "zipvoice"):
+    if not assets.repair(model)["ok"]:
+        raise SystemExit(f"Failed to prepare {model}")
+for model in ("cosyvoice3", "ming-omni"):
+    subprocess.run(["angevoice", "prepare-weights", model, "--source", "huggingface"], check=True)
+PY
+
+cid=$(docker run -d --pull=never -p 127.0.0.1::8000 -v "$volume:/app/models" \
+    -e ANGEVOICE_RUN_MODE=cpu -e ANGEVOICE_DEPLOYMENT_PROFILE=cpu \
+    -e ANGEVOICE_MODEL_SOURCE=offline -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+    -e ANGEVOICE_STARTUP_PRELOAD_ENABLED=false -e ANGEVOICE_UPDATE_CHECK_ENABLED=false \
+    -e KOKORO_ADMIN_ENABLED=false -e KOKORO_API_KEY=auto -e KOKORO_CACHE_ENABLED=false \
+    -e MING_OMNI_STREAMING_ENABLED=true -e ZIPVOICE_DOWNLOAD_ENABLED=false \
+    -e MOSS_AUTO_FALLBACK_CPU=false -e ZIPVOICE_AUTO_FALLBACK_CPU=false \
+    -e KOKORO_PROCESS_ISOLATION_ENABLED=true -e ZIPVOICE_PROCESS_ISOLATION_ENABLED=true \
+    -e MOSS_PROCESS_ISOLATION_ENABLED=true -e MOSS_PROCESS_ISOLATION_PROVIDERS=cpu,cuda "$image")
+base="http://$(docker port "$cid" 8000/tcp)"
+curl -fs --retry 40 --retry-delay 2 --retry-all-errors --max-time 3 "$base/livez" >/dev/null
+API_KEY=$(docker exec "$cid" cat /app/credentials/.angevoice-api-key)
+test -n "$API_KEY"
+echo "::add-mask::$API_KEY"
+export API_KEY SHARED_SMOKE_VOICE=qa-shared
+auth="Authorization: Bearer $API_KEY"
+text='今天天气很好，我们一起去散步吧。'
+curl -fsS --max-time 300 -H "$auth" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"kokoro\",\"voice\":\"zm_010\",\"input\":\"$text\",\"response_format\":\"wav\"}" \
+    -o "$tmp/qa.wav" "$base/v1/audio/speech"
+curl -fsS --max-time 30 -H "$auth" --form-string "voice_id=$SHARED_SMOKE_VOICE" \
+    --form-string "name=QA synthetic" --form-string "prompt_text=$text" \
+    -F "reference_audio=@$tmp/qa.wav;type=audio/wav" "$base/v1/voice-profiles/shared" |
+    python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["profile"]["duration_seconds"] <= 1)'
+python3 scripts/release_audio.py "$lock" --profile cpu --container "$cid" --out "$out"

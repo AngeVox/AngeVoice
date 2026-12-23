@@ -10,7 +10,7 @@ jobs:
   build:
     name: Native ${{ matrix.variant }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    timeout-minutes: ${{ matrix.cuda && 360 || 180 }}
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +58,9 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends ca-certificates git build-essential cmake ninja-build binutils
               if [ -z "$CUDA_PROFILE" ]; then
-                bash /scripts/build_native_cpu.sh "$ARCH" /inputs /outputs/runtime
+                cpu_options=()
+                if [[ "$ARCH" == amd64 ]]; then cpu_options+=(--with-avx2); fi
+                bash /scripts/build_native_cpu.sh "$ARCH" /inputs /outputs/runtime "${cpu_options[@]}"
               else
                 apt-get install -y --no-install-recommends python3-pip
                 python3 -m pip install --disable-pip-version-check --no-cache-dir cmake==3.31.10
