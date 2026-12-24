@@ -16,6 +16,8 @@ See the [2.7.3 release notes](docs/RELEASE_NOTES_2.7.3.md) for upgrade requireme
 
 Run `docker compose version` on your NAS or server first. A standard Docker deployment needs Docker Engine and the Compose plugin. We recommend **Compose 2.24.1 or later for CPU and 2.33.0 or later for either GPU mode**. [Check template compatibility](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复). On fnOS, use the [app wizard](docs/FNOS_FPK.md).
 
+For a stable install, download the release ZIP from the [latest release](https://github.com/AngeVox/AngeVoice/releases/latest). The online installer and Git commands below use the main branch. If its matching images have not been published yet, the image pull will fail.
+
 The installer and management menu require Bash and `flock` (usually part of `util-linux`). The online command below also needs `curl` and Git. Have Python 3 available when updating existing containers.
 
 ```bash
@@ -103,7 +105,7 @@ To cap container memory, set `ANGEVOICE_MEMORY_LIMIT` in your Compose `.env` fil
 
 **On CPU-only machines, turn off live playback for CosyVoice 3 and Ming-Omni.** Generate the whole clip before playing or downloading it. Use Kokoro for interactive speech. [Synthesis speed by device](docs/NATIVE_TTS_BENCHMARK.md)
 
-If long requests still time out after an upgrade, check **Admin → Settings → Service & Files → Synthesis Time Limit**. Set it to `0` and save to remove the overall limit for non-streaming requests. The default wait for progress is 600 seconds (`ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS`). Older or custom runtime libraries that cannot report progress must finish each call within that time. Queueing, model loading, streaming and your proxy have separate limits.
+If long requests still time out after an upgrade, check **Admin → Settings → Service & Files → Synthesis Time Limit**. Set it to `0` and save to remove the overall limit for non-streaming requests. The default wait for progress is 600 seconds (`ANGEVOICE_SYNTHESIS_IDLE_TIMEOUT_SECONDS`). Older or custom runtime libraries that cannot report progress must finish each call within that time. Queueing, model loading, streaming and your proxy have separate limits. If you still need sentence-by-sentence streaming on a slow CPU, set both `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS=600` and `ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600` in `docker/angevoice.local.env` and recreate the container. You can tune each from 5 to 3600 seconds for your hardware. These settings apply to all streaming requests in that container; they do not speed up inference.
 
 If you see `worker_draining`, the previous request is still finishing. Try again later. Switching models only helps if another synthesis slot is available.
 
@@ -127,6 +129,8 @@ The installer can set a hard cap if the host has Python 3 and Docker supports CP
 
 ## API quick start
 
+For [batch ZIP export](docs/API_REFERENCE.md#批量-zip-合成), the entire JSON request is limited to 2 MiB by default. If you get HTTP 413, split the items across smaller requests.
+
 Open **API Docs** in Studio for examples filled with your server address. To run the command below directly, replace the address and access key.
 
 ```bash
@@ -149,7 +153,7 @@ JSON
 | `/ws/v1/tts` | Initial JSON uses `text`; JSON/base64 or binary audio |
 | `/v1/voice-profiles` | Generic saved voice management |
 
-Temporary cloning with ZipVoice, CosyVoice 3 or Ming-Omni requires `prompt_text` matching the recording. MP3, OGG Opus and M4A require enabled FFmpeg conversion; WebSockets use PCM/WAV chunks. A `progress` message with `stage: "queued"` means your request is waiting for a slot. You can send `{"type":"cancel"}` while waiting. See [API reference](docs/API_REFERENCE.md) and [reader integration](docs/ANGE_READER_BACKEND_ADAPTER.md).
+When you upload a reference recording, include its transcript in `prompt_text` for ZipVoice, CosyVoice 3 and ordinary Ming-Omni voice cloning. Ming-Omni speech with background audio uses the recording only for the voice and ignores the transcript. MP3, OGG Opus and M4A require enabled FFmpeg conversion; WebSockets use PCM/WAV chunks. A `progress` message with `stage: "queued"` means your request is waiting for a slot. You can send `{"type":"cancel"}` while waiting. See [API reference](docs/API_REFERENCE.md) and [reader integration](docs/ANGE_READER_BACKEND_ADAPTER.md).
 
 To correct a Mandarin reading in Kokoro or ZipVoice, replace the character with a lowercase pinyin syllable and its tone number, such as `<chang2>` for cháng or `<zhang3>` for zhǎng. Put each syllable in its own pair of angle brackets. [Examples](docs/MODEL_RUNTIME.md#手动指定读音)
 

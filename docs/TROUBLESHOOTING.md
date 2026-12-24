@@ -107,7 +107,7 @@ OOM 时保持单 worker/单并发，核对其他 GPU 进程，缩短参考录音
 
 MOSS 参考录音通过 `/api/tts` multipart `prompt_audio`，或 WS 首包 `prompt_audio.data` 上传；它不是 Kokoro `.pt` 音色。服务端固定默认录音使用可读取的 `MOSS_PROMPT_AUDIO_PATH`。上传同时受总 HTTP 请求体限制和音频单文件限制，20 MiB 单文件上限不代表默认 2 MiB HTTP 请求允许 20 MiB 上传。
 
-ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆要同时提供录音和 `prompt_text`，不要再指定保存音色。使用已保存的音色时则无需上传录音。ZipVoice 和 CosyVoice 3 默认最长 15 秒，Ming-Omni 最长 8 秒；MOSS 默认裁剪至 8 秒。跨模型复用建议录 3–7 秒。网页录音需要 HTTPS 或 localhost。
+临时上传参考录音时，不要再指定已保存的音色。ZipVoice、CosyVoice 3 和 Ming-Omni 普通语音克隆还需填写录音原文 `prompt_text`；用 Ming-Omni 生成带背景的语音时不用填。使用已保存的音色时则无需上传录音。ZipVoice 和 CosyVoice 3 默认最长 15 秒，Ming-Omni 最长 8 秒；MOSS 默认裁剪至 8 秒。跨模型复用建议录 3–7 秒。网页录音需要 HTTPS 或 localhost。
 
 中英混合、音色相似度、吞字等需人工试听。先固定输入/种子，再小步改变分段和帧预算；网页卡顿但 WAV 正常时对照预缓冲。MOSS 已知混合语言限制及参数见 [音频调优](MOSS_AUDIO_QUALITY.md)。
 
@@ -129,7 +129,7 @@ Ming-Omni 显示「已切换为分句播放」时，只是从原生流式改成�
 
 普通 `cancel`/`stop` 不等于显式卸载。取消确认不代表底层线程已退出；有些独立进程会在中止任务时退出，下一次生成需要重新加载。请查看请求状态与实际 worker。反复失败先保存日志和状态，再重启，避免重启抹掉定位证据。
 
-默认情况下，排队和等待首个音频包分别最多 5 分钟。收到音频后，每次等下一包默认最多 120 秒。`started` 或进度消息不会重新计时。自定义设置见[合成超时](API_REFERENCE.md#合成超时)。只有收到 `done` 才算完整结束；`cancelled` 表示已取消，不能把部分音频当成完整文件。
+默认情况下，排队和等待首个音频包分别最多 5 分钟。收到音频后，每次等下一包默认最多 120 秒。`started` 或进度消息不会重新计时。在慢 CPU 上，如果需要使用分句流式，可按[合成超时](API_REFERENCE.md#合成超时)同时调整 WebSocket 与隔离 Worker 的两个等待时间；不需要边生成边播放时优先改用整段合成。只有收到 `done` 才算完整结束；`cancelled` 表示已取消，不能把部分音频当成完整文件。
 
 ## 输出、FFmpeg 与限流
 

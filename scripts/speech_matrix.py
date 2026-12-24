@@ -291,6 +291,9 @@ def main(argv=None):
             failed += int("error" in row)
             print(model, name, row.get("error", "review" if flags else "ok"), flush=True)
             if args.release_profile and failed:
+                # Compact numeric triage only. Never upload raw audio, IDs, or response bodies.
+                fields = ("status", "client_timeout_s", "elapsed_s", "seconds", "first_chunk_s", "chunks")
+                print({k: row[k] for k in fields if type(row.get(k)) in (int, float)}, flush=True)
                 break
     if args.gate:
         summary.update(passed=not failed, cache_enabled=False, completed=completed, failed=failed)

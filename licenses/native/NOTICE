@@ -20,6 +20,8 @@ reference-backed Ming scenes. Ordinary voice cloning keeps its acoustic history.
 scripts/native-scene/ming-sound-v1.patch changes the noise sequence and
 final solver output for standalone Ming-Omni sound effects only.
 Cached clone references account for the random seed and generator offset.
+scripts/native-scene/ming-music-v1.patch allows standalone music to stop at
+the requested length. Exhausting the available context remains an error.
 The original copyright and license notices are unchanged.
 The Legacy GPU build changes the CMake CUDA Toolkit requirement from 12.0
 to 11.8 in a temporary source copy. See scripts/build_native_cuda.sh.

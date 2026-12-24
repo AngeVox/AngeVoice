@@ -250,6 +250,7 @@ export const messages = Object.freeze({
     'profile.model_selected': '本模型音色：{name}',
     'profile.shared_empty': '暂无音色，请先录音或上传 WAV 保存',
     'profile.shared_using': '已选用保存的参考录音。取消选择可回到原来的音色或录音。',
+    'profile.shared_removed': '原音色库中已找不到所选音色，已取消选择。请重新确认音色后再生成。',
     'profile.shared_error': '部分音色未能加载。请收起后重新打开音色库。',
     'profile.shared_pending': '正在保存更改…',
     'profile.shared_clear': '取消选择',

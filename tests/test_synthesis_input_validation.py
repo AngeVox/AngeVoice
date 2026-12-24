@@ -73,3 +73,14 @@ def test_normalize_text_input_preserves_falsy_non_none_values():
     assert normalize_text_input(0) == "0"
     assert normalize_text_input(False) == "False"
     assert normalize_text_input(None) == ""
+
+
+@pytest.mark.parametrize("value", [0, 2.01, "NaN", float("inf")])
+def test_public_speed_limit_precedes_model_dispatch(value):
+    from kokoro_tts.validation import validate_model_speed
+
+    with pytest.raises(HTTPException) as error:
+        validate_model_speed("cosyvoice3", value)
+    assert error.value.status_code == 400
+    assert validate_model_speed("zipvoice", 0.5) == 0.5
+    assert validate_model_speed("cosyvoice3", "2") == 2.0

@@ -37,6 +37,7 @@ def collect_stream(events, *, trace=None):
     pcm = bytearray()
     started = None
     chunks = 0
+    last_audio = None
     for event in events:
         _observe(event, trace)
         kind = event["type"]
@@ -62,8 +63,12 @@ def collect_stream(events, *, trace=None):
             raise ValueError("stream failed or skipped a chunk")
         piece = decode_chunk(event, started)
         pcm.extend(piece)
-        if not chunks:
-            trace["first_chunk_s"] = round(time.monotonic() - start, 3)
+        now = time.monotonic()
+        if last_audio is None:
+            trace["first_chunk_s"] = round(now - start, 3)
+        else:
+            trace["max_chunk_gap_s"] = max(trace.get("max_chunk_gap_s", 0.0), round(now - last_audio, 3))
+        last_audio = now
         chunks += 1
         trace.update(chunks=chunks, stage="ws_receiving")
         if len(pcm) > 8 * 1024 * 1024:

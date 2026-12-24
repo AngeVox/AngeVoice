@@ -19,12 +19,12 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .admin_auth import make_verify_admin
-from .http_input import FORM_OVERHEAD_BYTES, limited_form
+from .http_input import FORM_OVERHEAD_BYTES, bounded_body_route, limited_form
 from .audio_formats import (
     ffmpeg_effective_enabled,
     normalize_response_format as normalize_public_audio_format,
@@ -181,11 +181,16 @@ def _register_batch_routes(
     mark_request, finish_request, is_cancelled, inc_stat, resolve_model_ids=list, omitted_voice="", reserve_batch_id=nullcontext,
 ):
     """Register batch synthesis without cache, engine or request-table access."""
-    @app.post("/v1/audio/batch")
-    async def batch_tts(req: BatchTTSRequest, request: Request, _=Depends(verify_api_key)):
-        """批量合成多条文本并返回 ZIP 文件。"""
+    async def authorize(request):
+        await verify_api_key(request)
         if not cfg.batch_enabled:
             raise HTTPException(status_code=404, detail="Batch API disabled")
+
+    router = APIRouter(route_class=bounded_body_route(authorize, lambda: cfg.tts_request_max_bytes))
+
+    @router.post("/v1/audio/batch")
+    async def batch_tts(req: BatchTTSRequest, request: Request):
+        """批量合成多条文本并返回 ZIP 文件。"""
         if not req.items:
             raise HTTPException(status_code=400, detail="items cannot be empty")
         if len(req.items) > cfg.batch_max_items:
@@ -255,6 +260,8 @@ def _register_batch_routes(
                 "Content-Disposition": f'attachment; filename="angevoice_batch_{batch_id}.zip"',
             },
         )
+
+    app.include_router(router)
 
 
 def _build_batch_zip(results) -> BytesIO:

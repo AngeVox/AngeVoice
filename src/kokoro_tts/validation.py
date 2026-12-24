@@ -127,17 +127,13 @@ def is_moss_model_id(model_id: object) -> bool:
 
 
 def validate_model_speed(model_id: object, speed: object) -> float:
-    """Validate ``speed`` and reject unsupported MOSS speed control.
-
-    MOSS-TTS-Nano runtime currently ignores/does not expose stable speed control.
-    Failing fast avoids the front-end being honest while API users can still pass
-    a misleading value.
-    """
-
+    """Apply the public range before dispatch, including non-Pydantic inputs."""
     try:
         value = float(speed)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=400, detail="speed 必须是数字") from None
+    if not 0.5 <= value <= 2.0:
+        raise HTTPException(status_code=400, detail="speed 必须在 0.5 到 2.0 之间")
     if is_moss_model_id(model_id) and abs(value - 1.0) > 1e-6:
         raise HTTPException(status_code=400, detail="MOSS-TTS-Nano 暂不支持语速调节，请使用 speed=1.0")
     return value
