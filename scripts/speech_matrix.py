@@ -240,6 +240,19 @@ def preflight(base, key):
     return None if stats.get("cache_enabled") is False else "disable_synthesis_cache"
 
 
+def failure_summary(row):
+    """Return only public error codes, fixed states and numeric timings."""
+    fields = ("status", "client_timeout_s", "elapsed_s", "seconds", "first_chunk_s", "chunks")
+    details = {key: row[key] for key in fields if type(row.get(key)) in (int, float)}
+    for key in ("http_code", "ws_code"):
+        value = row.get(key)
+        if isinstance(value, str) and value in PUBLIC_ERROR_CODES:
+            details[key] = value
+    if row.get("initial_state") in ("cold", "warm"):
+        details["initial_state"] = row["initial_state"]
+    return details
+
+
 def main(argv=None):
     args, cases = parse_plan(argv)
     base = os.getenv("BASE_URL", "http://127.0.0.1:8101")
@@ -290,10 +303,9 @@ def main(argv=None):
             completed += int(result.get("attempted", True))
             failed += int("error" in row)
             print(model, name, row.get("error", "review" if flags else "ok"), flush=True)
+            if "error" in row:
+                print(failure_summary(row), flush=True)
             if args.release_profile and failed:
-                # Compact numeric triage only. Never upload raw audio, IDs, or response bodies.
-                fields = ("status", "client_timeout_s", "elapsed_s", "seconds", "first_chunk_s", "chunks")
-                print({k: row[k] for k in fields if type(row.get(k)) in (int, float)}, flush=True)
                 break
     if args.gate:
         summary.update(passed=not failed, cache_enabled=False, completed=completed, failed=failed)

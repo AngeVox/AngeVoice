@@ -173,3 +173,37 @@ def test_release_stops_at_first_wrong_device(matrix, tmp_path, monkeypatch):
     report = tmp_path / "run"
     assert json.loads((report / "metrics.jsonl").read_text())["error"] == "unexpected_worker_or_stream"
     assert not json.loads((report / "gate.json").read_text())["passed"]
+
+
+def test_failure_summary_only_prints_public_codes_and_numeric_metadata(matrix):
+    row = {
+        "error": "HTTP", "status": 504, "client_timeout_s": 300,
+        "elapsed_s": 300.1, "first_chunk_s": 12.5, "chunks": 2,
+        "http_code": "worker_timeout", "ws_code": "private-token",
+        "initial_state": "cold", "body": "private-text",
+        "voice": "private-voice", "seconds": True,
+    }
+    assert matrix.failure_summary(row) == {
+        "status": 504, "client_timeout_s": 300, "elapsed_s": 300.1,
+        "first_chunk_s": 12.5, "chunks": 2, "http_code": "worker_timeout",
+        "initial_state": "cold",
+    }
+    assert matrix.failure_summary({"ws_code": "queue_timeout", "initial_state": "warm"}) == {
+        "ws_code": "queue_timeout", "initial_state": "warm",
+    }
+    assert matrix.failure_summary({
+        "http_code": ["private"], "ws_code": {"private": "value"},
+        "initial_state": "private-state", "elapsed_s": "private-value",
+    }) == {}
+
+
+def test_matrix_logs_public_failure_summary_without_changing_verdict(matrix, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(matrix, "preflight", lambda *_: None)
+    monkeypatch.setattr(matrix, "run_case", lambda *a, **kw: {
+        "error": "HTTP", "status": 504, "http_code": "worker_timeout",
+        "initial_state": "cold", "elapsed_s": 12.5,
+    })
+    assert matrix.main(["--gate", "--models", "kokoro", "--release-profile", "cpu"]) == 1
+    output = capsys.readouterr().out
+    assert "worker_timeout" in output and "cold" in output and "12.5" in output
+    assert not json.loads((tmp_path / "run/gate.json").read_text())["passed"]
