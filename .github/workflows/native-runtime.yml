@@ -2,6 +2,11 @@ name: Build pinned native runtime inputs
 
 on:
   workflow_dispatch:
+    inputs:
+      stage_images:
+        description: Build candidate images and test five models on native ARM64 (main only)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -89,6 +94,8 @@ jobs:
 
   bundle:
     needs: build
+    outputs:
+      manifest_sha: ${{ steps.manifest.outputs.sha }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -103,6 +110,7 @@ jobs:
           pattern: native-*
           path: ${{ runner.temp }}/collected-native
       - name: Bind exact binaries, model spec and source revisions
+        id: manifest
         run: |
           set -euo pipefail
           bash scripts/prepare_native_sources.sh "$RUNNER_TEMP/angevoice-native-src"
@@ -115,10 +123,25 @@ jobs:
           done
           python3 scripts/stage_native_runtime.py --bundle "$bundle" --write-manifest \
             --cosy-source "$src/cosyvoice3" --ming-source "$src/ming-omni" --ming-patch "$src/audio.cpp.patch"
-          echo "Native manifest SHA-256: $(sha256sum "$bundle/manifest.json" | cut -d ' ' -f 1)" >> "$GITHUB_STEP_SUMMARY"
-          echo "Build only. Run target-hardware and clean-install checks before approving this artifact for publication." >> "$GITHUB_STEP_SUMMARY"
+          sha=$(sha256sum "$bundle/manifest.json" | cut -d ' ' -f 1)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Native run $GITHUB_RUN_ID · manifest SHA-256: $sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: angevoice-native-runtime
           path: ${{ runner.temp }}/angevoice-native-runtime
           if-no-files-found: error
+
+  candidate:
+    needs: bundle
+    if: github.ref == 'refs/heads/main' && inputs.stage_images
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    uses: ./.github/workflows/stage-images.yml
+    with:
+      manifest_sha: ${{ needs.bundle.outputs.manifest_sha }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
