@@ -54,10 +54,12 @@ def check_rows(profile, gate, rows):
 
 def check_render(profile, r):
     check_worker_provider(profile, r)
-    if profile in ("gpu", "legacy-gpu") and r["model"] in NATIVE and r["case"] == "ws":
-        mode = "native" if r["model"] == "ming-omni" else "segmented"
-        require(r["stream_mode"] == mode == r["declared_stream"] and r["stream_fallback"] is False
-                and r["chunks"] >= (2 if mode == "native" else 1), f"{profile}/{r['model']}/ws: Invalid CUDA stream result")
+    if r["case"] == "ws" and r["model"] in NATIVE and (profile != "cpu" or r["model"] == "ming-omni"):
+        mode = "native" if profile != "cpu" and r["model"] == "ming-omni" else "segmented"
+        chunks = r.get("chunks")
+        require(r.get("stream_mode") == mode == r.get("declared_stream") and r.get("stream_fallback") is False
+                and type(chunks) is int and chunks >= (2 if mode == "native" else 1),
+                f"{profile}/{r['model']}/ws: Invalid {mode} stream result")
 
 
 def validate_reports(lock, reports):

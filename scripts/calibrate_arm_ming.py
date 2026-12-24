@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from release_audio import inspect_target
+from release_audio import check_render, inspect_target
 from release_images import require, validate_lock
 from speech_matrix import gate_flags, gate_probes, preflight, run_case
 
@@ -63,11 +63,10 @@ def calibrate(lock, container, case, out):
                        stream=case == "ws", observe=True, diagnostic=True, timeout=CEILINGS[case])
         row = {k: raw[k] for k in FIELDS if k in raw}
         flags = gate_flags(model, case, raw, {})
-        if (raw.get("provider_source"), raw.get("provider"), raw.get("fallback")) != ("worker", "cpu", False):
-            flags.append("wrong_worker")
-        if case == "ws" and not (raw.get("stream_mode") == raw.get("declared_stream") == "native"
-                                 and raw.get("stream_fallback") is False and raw.get("chunks", 0) >= 2):
-            flags.append("native_stream_unconfirmed")
+        try:
+            check_render("cpu", {**raw, "model": model, "case": case})
+        except ValueError:
+            flags.append("worker_or_stream_unconfirmed")
         try:
             require(inspect_target(lock, "cpu", container) == before, "Container changed")
             row["oom_delta"] = [end - start for start, end in zip(counters, memory_events(cid), strict=True)]
