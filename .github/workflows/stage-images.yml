@@ -1,7 +1,26 @@
 name: Stage release images by digest
 
 on:
+  workflow_call:
+    inputs:
+      manifest_sha:
+        type: string
+        required: true
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
   workflow_dispatch:
+    inputs:
+      bundle_run:
+        description: Successful native-only run on the same main commit
+        type: string
+        required: true
+      bundle_sha:
+        description: SHA-256 of that run's manifest.json
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -10,10 +29,6 @@ permissions:
 concurrency:
   group: angevoice-stage-${{ github.sha }}
   cancel-in-progress: false
-
-env:
-  NATIVE_SHA: ${{ vars.ANGEVOICE_NATIVE_MANIFEST_SHA256 }}
-  NATIVE_RUN: ${{ vars.ANGEVOICE_NATIVE_BUNDLE_RUN_ID }}
 
 jobs:
   preflight:
@@ -24,17 +39,19 @@ jobs:
       native-sha: ${{ steps.check.outputs.sha }}
       owner: ${{ steps.check.outputs.owner }}
     steps:
-      - name: Check the approved bundle against the exact main revision
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check main gates and bind the exact native artifact
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN: ${{ inputs.bundle_run || github.run_id }}
+          NATIVE_SHA: ${{ inputs.bundle_sha || inputs.manifest_sha }}
         run: |
           set -euo pipefail
           [[ "$NATIVE_RUN" =~ ^[0-9]+$ && "$NATIVE_SHA" =~ ^[0-9a-f]{64}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN" |
-            jq -e --arg sha "$GITHUB_SHA" '
-              .head_sha == $sha and .path == ".github/workflows/native-runtime.yml" and
-              .event == "workflow_dispatch" and .conclusion == "success"'
+          python3 scripts/check_native_run.py
           echo "run=$NATIVE_RUN" >> "$GITHUB_OUTPUT"
           echo "sha=$NATIVE_SHA" >> "$GITHUB_OUTPUT"
           echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
