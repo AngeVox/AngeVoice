@@ -23,6 +23,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
+# Source installs retain the pinned upstream archives. PyPI staging maps them
+# to published distributions; Docker profiles use their own locked dependencies.
 dependencies = [
     "filelock>=4.3.3,<5",
     "kokoro @ https://github.com/hexgrad/kokoro/archive/dfb907a02bba8152ca444717ca5d78747ccb4bec.zip#sha256=812ff60daa1b292a4e002d9ec016a4961b394f5b427f902714043aaee969757d",

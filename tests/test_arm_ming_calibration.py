@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("fault", [None, "oom", "provider", "replaced", "bad_stream", "http_error"])
+@pytest.mark.parametrize("fault", [None, "oom", "provider", "replaced", "native", "fallback", "no_audio", "http_error"])
 def test_real_candidate_is_required_and_never_yields_release_evidence(fault, tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     import calibrate_arm_ming as tool
@@ -28,8 +28,8 @@ def test_real_candidate_is_required_and_never_yields_release_evidence(fault, tmp
     def attempt(base, key, model, params, text, path, **kw):
         calls.append(kw)
         row = {"provider_source": "worker", "provider": "cpu" if fault != "provider" else "cuda",
-               "fallback": False, "stream_mode": "native", "declared_stream": "native",
-               "stream_fallback": False, "chunks": 1 if fault == "bad_stream" else 2, "admission_clear": True,
+               "fallback": False, "stream_mode": "native" if fault == "native" else "segmented", "declared_stream": "segmented",
+               "stream_fallback": fault == "fallback", "chunks": 0 if fault == "no_audio" else 1, "admission_clear": True,
                "seconds": 2.88, "rate": 44100, "channels": [{"active_ratio": .9, "clip_ratio": 0,
                                                              "longest_silence_s": 0, "tail_silence_s": .1}]}
         if fault == "http_error":

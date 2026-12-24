@@ -122,6 +122,10 @@ def test_promotion_checks_entire_matrix_before_first_write(monkeypatch, tmp_path
 @pytest.mark.parametrize("profile,model,case,change", [
     ("cpu", "kokoro", "short", dict(provider="cuda")),
     ("cpu", "moss", "long", dict(fallback=True)),
+    ("cpu", "ming-omni", "ws", dict(stream_mode="native", declared_stream="native")),
+    ("cpu", "ming-omni", "ws", dict(declared_stream="native")),
+    ("cpu", "ming-omni", "ws", dict(stream_fallback=True)),
+    ("cpu", "ming-omni", "ws", dict(chunks=0)),
     ("gpu", "moss", "ws", dict(provider="cpu", fallback=False)),
     ("gpu", "kokoro", "short", dict(provider=None, requested_provider="cuda")),
     ("gpu", "zipvoice", "ws", dict(provider="cuda")),
