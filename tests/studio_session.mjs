@@ -67,6 +67,7 @@ if (scenario === 'model') {
 if (scenario === 'logout') models[0].modes.push('voice_clone');
 if (scenario === 'shared-limit') {
   for (const i of [0, 2]) models[i].modes.push('voice_clone');
+  models[3].supports_saved_voice_profiles = true;
   models[0].reference_max_seconds = 15;
   models[2].reference_max_seconds = 8;
 }
@@ -75,6 +76,8 @@ el('angevoice-bootstrap').textContent = JSON.stringify({
   currentModel: models[0].id, voices: protectedCatalog ? [] : models[0].voices, defaultVoice: 'zf_test',
   maxTextLength: 1000, streamEnabled: true, authRequired: true, hasCookieSession: !protectedCatalog,
 });
+let sharedListing = 'normal', peerFailed = false;
+let counters = {requests_total: 24, active_requests: 2, cache_items: 4};
 let poll, logoutStatus, profile, loginStatus = 200, modelStatus = 200, statsStatus = 200;
 const writes = [];
 const requests = [], sent = {};
@@ -97,6 +100,7 @@ Object.assign(globalThis, {
         ? models.map(model => ({...model, actual_provider: null, fallback: false})) : models;
       return Response.json({status: 'ok', models: summary, current_model: models[0].id});
     }
+    if (url === '/stats' && scenario === 'providers') return Response.json(counters, {status: statsStatus});
     if (url === '/stats' && protectedCatalog) return Response.json({}, {status: statsStatus});
     if (url === '/v1/models' && (scenario === 'providers' || protectedCatalog)) {
       return Response.json({models, current_model: models[0].id}, {status: modelStatus});
@@ -130,7 +134,10 @@ Object.assign(globalThis, {
         return Response.json({profile});
       }
     }
+    if (scenario === 'shared-limit' && peerFailed && url.endsWith('?engine=' + models[3].id)) return Response.json({}, {status: 503});
     if (scenario === 'shared-limit' && url === '/v1/voice-profiles?engine=shared') {
+      if (sharedListing === 'failed') return Response.json({}, {status: 503});
+      if (sharedListing === 'empty') return Response.json({profiles: []});
       return Response.json({profiles: [
         {voice_id: 'long', name: 'Alex', duration_seconds: 9},
         {voice_id: 'second', name: 'Alex', duration_seconds: 9},
@@ -330,6 +337,19 @@ if (scenario === 'profiles') {
     ['DELETE', '/v1/voice-profiles/zipvoice/demo', 'same-origin'],
   ]);
 } else if (scenario === 'providers') {
+  assert.equal(el('metric-requests').textContent, '24');
+  statsStatus = 503;
+  await poll();
+  assert.equal(el('metric-requests').textContent, '24');
+  assert.equal(el('metric-active').textContent, '2');
+  assert.equal(el('metric-cache').textContent, '4');
+  statsStatus = 200;
+  counters = {requests_total: 0, active_requests: 0, cache_items: 0};
+  await poll();
+  assert.equal(el('metric-requests').textContent, '0');
+  assert.equal(el('metric-active').textContent, '0');
+  assert.equal(el('metric-cache').textContent, '0');
+
   const device = el('model-status');
   assert.equal(device.textContent, t('studio.model.fallback', {provider: 'CPU'}));
   modelStatus = 503;
@@ -442,6 +462,17 @@ if (scenario === 'profiles') {
   el('tts-form').dispatchEvent(new Event('submit'));
   await settle();
   assert.equal(sent.http, models[2].id);
+  const toggleLibrary = async () => { el('shared-open').dispatchEvent(new Event('click')); await settle(); };
+  sharedListing = 'failed';
+  await toggleLibrary();
+  assert.equal(picker.value, 'profile:shared:long', 'an unavailable source is not proof of deletion');
+  await toggleLibrary();
+  sharedListing = 'empty';
+  peerFailed = true;
+  await toggleLibrary();
+  assert.equal(picker.value, '', 'successful owner result supersedes old data, even if another source failed');
+  assert(!picker.options.some(option => option.value === 'profile:shared:long'));
+  assert.equal(el('progress-track').textContent, t('profile.shared_removed'));
 } else if (scenario === 'locale') {
   assert.match(html, /<textarea\b[^>]*\bid="text"[^>]*>\s*<\/textarea>/);
   assert.equal(text.value, t('studio.compose.default_text'));

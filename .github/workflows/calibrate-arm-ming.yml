@@ -1,0 +1,80 @@
+name: Measure Ming on the staged ARM64 CPU image
+
+on:
+  workflow_dispatch:
+    inputs:
+      staging_run:
+        description: Run which uploaded hardware-candidate after collecting all image digests
+        required: true
+        type: string
+      slow_ws_only:
+        description: Rerun only WebSocket with both documented slow-CPU idle limits at 600s
+        type: boolean
+        default: false
+      lock_sha256:
+        description: Reviewed SHA-256 of its release-images.json
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    environment: container-release
+    timeout-minutes: ${{ matrix.probe == 'long' && 150 || 75 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: ${{ fromJSON(inputs.slow_ws_only && '["ws"]' || '["short","long","ws"]') }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify candidate-producing run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.staging_run }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          read -r workflow branch event revision < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '[.path, .head_branch, .event, .head_sha] | @tsv')
+          [[ "$workflow" == .github/workflows/native-runtime.yml || "$workflow" == .github/workflows/stage-images.yml ]]
+          [[ "$event" == workflow_dispatch && "$branch" == main && "$revision" == "$GITHUB_SHA" ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: hardware-candidate
+          run-id: ${{ inputs.staging_run }}
+          github-token: ${{ github.token }}
+      - name: Check approved bytes and platform
+        env:
+          LOCK_SHA: ${{ inputs.lock_sha256 }}
+        run: |
+          [[ "$LOCK_SHA" =~ ^[0-9a-f]{64}$ && "$(uname -m)" == aarch64 ]]
+          printf '%s  release-images.json\n' "$LOCK_SHA" | sha256sum -c -
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install locked WebSocket client
+        if: matrix.probe == 'ws'
+        run: |
+          awk '/^websockets==/{p=1} p {print; if ($0 !~ /\\$/) exit}' requirements/test.lock > "$RUNNER_TEMP/ws.txt"
+          grep '^websockets==' "$RUNNER_TEMP/ws.txt"
+          python3 -m pip install --no-deps --require-hashes -r "$RUNNER_TEMP/ws.txt"
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Measure the exact staged image without runtime overrides
+        env:
+          CASE: ${{ matrix.probe }}
+          ARM_MING_SLOW_WS: ${{ inputs.slow_ws_only && '1' || '0' }}
+        run: bash scripts/run_cpu_candidate.sh release-images.json "$RUNNER_TEMP/calibration" --calibrate-arm-ming "$CASE"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: calibration-arm-ming-${{ matrix.probe }}-${{ inputs.slow_ws_only && 'offline600' || 'default' }}
+          path: ${{ runner.temp }}/calibration/calibration.json
+          if-no-files-found: warn

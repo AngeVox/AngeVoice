@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # Native Linux CPU acceptance. Only the validated JSON report leaves the runner.
 set -euo pipefail
+if [[ $# != 2 ]] && ! [[ $# == 4 && ${3:-} == --calibrate-arm-ming && ${4:-} =~ ^(short|long|ws)$ ]]; then
+    echo "Usage: $0 lock.json output-dir [--calibrate-arm-ming short|long|ws]" >&2
+    exit 2
+fi
+calibrate=0
+if [[ $# == 4 ]]; then
+    [[ "$(uname -m)" == aarch64 ]] || { echo "ARM64 CPU required" >&2; exit 1; }
+    calibrate=1
+fi
 lock=${1:?candidate lock required}
 out=${2:?new report directory required}
 image=$(python3 - "$lock" <<'PY'
@@ -32,21 +41,28 @@ docker run --rm -i --pull=never -v "$volume:/app/models" \
     -e KOKORO_MODEL_DIR=/app/models/models--hexgrad--Kokoro-82M-v1.1-zh \
     -e MOSS_MODEL_DIR=/app/models/MOSS-TTS-Nano-100M-ONNX \
     -e MOSS_AUDIO_TOKENIZER_MODEL_DIR=/app/models/MOSS-Audio-Tokenizer-Nano-ONNX \
-    -e HF_HOME=/app/models/.hf -e HF_HUB_CACHE=/app/models -e HF_HUB_DISABLE_XET=1 \
+    -e "CALIBRATE_ARM_MING=$calibrate" -e HF_HOME=/app/models/.hf -e HF_HUB_CACHE=/app/models -e HF_HUB_DISABLE_XET=1 \
     --entrypoint python3 "$image" - <<'PY'
+import os
 import subprocess
 from kokoro_tts.config import load_config
 from kokoro_tts.model_assets import ModelAssetService
 
 assets = ModelAssetService(load_config())
-for model in ("kokoro", "moss", "zipvoice"):
+calibrate = os.environ["CALIBRATE_ARM_MING"] == "1"
+for model in (("kokoro",) if calibrate else ("kokoro", "moss", "zipvoice")):
     if not assets.repair(model)["ok"]:
         raise SystemExit(f"Failed to prepare {model}")
-for model in ("cosyvoice3", "ming-omni"):
+for model in (("ming-omni",) if calibrate else ("cosyvoice3", "ming-omni")):
     subprocess.run(["angevoice", "prepare-weights", model, "--source", "huggingface"], check=True)
 PY
 
-cid=$(docker run -d --pull=never -p 127.0.0.1::8000 -v "$volume:/app/models" \
+ws_env=()
+if [[ "$calibrate" == 1 && ${4:-} == ws && ${ARM_MING_SLOW_WS:-0} == 1 ]]; then
+    ws_env=(-e ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS=600
+            -e ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600)
+fi
+cid=$(docker run -d "${ws_env[@]}" --pull=never -p 127.0.0.1::8000 -v "$volume:/app/models" \
     -e ANGEVOICE_RUN_MODE=cpu -e ANGEVOICE_DEPLOYMENT_PROFILE=cpu \
     -e ANGEVOICE_MODEL_SOURCE=offline -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
     -e ANGEVOICE_STARTUP_PRELOAD_ENABLED=false -e ANGEVOICE_UPDATE_CHECK_ENABLED=false \
@@ -70,4 +86,10 @@ curl -fsS --max-time 30 -H "$auth" --form-string "voice_id=$SHARED_SMOKE_VOICE" 
     --form-string "name=QA synthetic" --form-string "prompt_text=$text" \
     -F "reference_audio=@$tmp/qa.wav;type=audio/wav" "$base/v1/voice-profiles/shared" |
     python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["profile"]["duration_seconds"] <= 1)'
-python3 scripts/release_audio.py "$lock" --profile cpu --container "$cid" --out "$out"
+if [[ $# == 4 ]]; then
+    export CALIBRATION_REFERENCE_SHA256
+    CALIBRATION_REFERENCE_SHA256=$(sha256sum "$tmp/qa.wav" | cut -c1-64)
+    python3 scripts/calibrate_arm_ming.py "$lock" --container "$cid" --case "$4" --out "$out"
+else
+    python3 scripts/release_audio.py "$lock" --profile cpu --container "$cid" --out "$out"
+fi

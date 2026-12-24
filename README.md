@@ -16,6 +16,8 @@
 
 先在 NAS 或服务器上运行 `docker compose version`。普通 Docker 部署需要 Docker Engine 和 Compose 插件。建议 **CPU 使用 Compose 2.24.1 或更新版，标准 GPU 和 Legacy GPU 使用 2.33.0 或更新版**。[检查模板兼容性](docs/DEPLOYMENT_PROFILES.md#安装器更新与恢复)。飞牛用户直接用[安装向导](docs/FNOS_FPK.md)。
 
+想装稳定版，请从[最新发行页](https://github.com/AngeVox/AngeVoice/releases/latest)下载该版本的发行 ZIP。下面的在线安装和 Git 命令使用主分支；如果对应版本的镜像尚未发布，会拉取失败。
+
 一键安装和管理都需要 Bash 和 `flock`（通常由 `util-linux` 提供）。下面的在线安装还需要 `curl` 和 Git，更新已有容器请备好 Python 3。
 
 ```bash
@@ -119,6 +121,8 @@ Docker 和 fnOS 会在第一次生成时加载模型。点击「停止」后可�
 
 ## API 快速接入
 
+[批量导出 ZIP](docs/API_REFERENCE.md#批量-zip-合成)时，整个 JSON 请求默认最多 2 MiB。收到 HTTP 413 就把条目拆成几批再发。
+
 在工作台点「API 文档」即可复制已填好访问地址的示例。下面也可手动运行，把地址和访问密钥换成自己的。
 
 ```bash
@@ -141,7 +145,7 @@ JSON
 | `/ws/v1/tts` | 流式首包使用 `text`，支持 JSON/base64 或 binary 音频 |
 | `/v1/voice-profiles` | 通用保存音色管理 |
 
-ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆须提供与录音对应的 `prompt_text`。MP3、OGG Opus、M4A 需要 FFmpeg 转码开关；WS 使用 PCM/WAV 分包。完整字段、认证和错误见 [API 参考](docs/API_REFERENCE.md)，阅读器集成见 [接入指南](docs/ANGE_READER_BACKEND_ADAPTER.md)。
+临时上传参考录音时，ZipVoice、CosyVoice 3 和 Ming-Omni 普通语音克隆需填写录音原文 `prompt_text`；Ming-Omni 的带背景语音只从录音提取音色，不用填原文。MP3、OGG Opus、M4A 需要 FFmpeg 转码开关；WS 使用 PCM/WAV 分包。完整字段、认证和错误见 [API 参考](docs/API_REFERENCE.md)，阅读器集成见 [接入指南](docs/ANGE_READER_BACKEND_ADAPTER.md)。
 
 遇到多音字误读，可在 Kokoro 或 ZipVoice 的合成正文中把汉字换成拼音标记，例如 `录音的时<chang2>约三秒。`。[手动指定读音](docs/MODEL_RUNTIME.md#手动指定读音)
 

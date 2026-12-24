@@ -147,7 +147,8 @@ export function createSharedVoices(options) {
     list.hidden = false;
     loading = true;
     render();
-    const results = await Promise.allSettled(sources.map(async source => {
+    const queried = [...sources];
+    const results = await Promise.allSettled(queried.map(async source => {
       const response = await requests.list({ engineId: source.id });
       if (!response.ok) throw new Error();
       const { profiles } = await response.json();
@@ -157,14 +158,20 @@ export function createSharedVoices(options) {
     loading = false;
     failed = results.some(item => item.status === 'rejected');
     entries = results.flatMap(item => item.value || []);
+    let removed = false;
     if (selected) {
-      // Never switch silently to the old preset on a partial list failure.
+      const owner = queried.findIndex(source => source.id === selected.source.id);
       const found = entries.find(item => key(item) === key(selected));
       if (found) selected = found;
+      else if (results[owner]?.status === 'fulfilled') { selected = null; removed = true; }
       else { entries.unshift(selected); failed = true; }
     }
     renderOptions();
     playReference();
+    if (removed) {
+      onChange();
+      onProgress('profile.shared_removed', null, false, { kind: 'warning' });
+    }
     if (root.activeElement === toggle && !select.disabled) select.focus();
   }
 

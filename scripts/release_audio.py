@@ -139,7 +139,8 @@ def probe(lock, profile, container, out, oci_blobs=None):
         wav = out / f"{row['model']}-{row['case']}.wav"
         require(sha256(wav.read_bytes()).hexdigest() == row["sha256"], "Audio checksum mismatch")
     public = ("model", "case", "review", "sha256", "provider_source", "provider", "fallback", "stream_mode",
-              "declared_stream", "stream_fallback", "chunks")
+              "declared_stream", "stream_fallback", "chunks", "client_timeout_s", "elapsed_s", "seconds",
+              "first_chunk_s", "max_chunk_gap_s")
     report = {"profile": profile, "arch": before[-2], "digest": lock["images"][profile],
               "set_sha256": sha256(canonical(lock)).hexdigest(), "gate": gate,
               "rows": [{k: r[k] for k in public if k in r} for r in rows]}

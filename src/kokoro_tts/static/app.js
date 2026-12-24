@@ -1338,16 +1338,16 @@ function updateCounter() {
 }
 
 function updateMetrics(stats = {}) {
-  animateNumber(els.metricRequests, stats.requests_total || 0);
-  animateNumber(els.metricCache, stats.cache_items || 0);
-  animateNumber(els.metricVoices, state.voices.length);
-  animateNumber(els.metricActive, stats.active_requests || 0);
+  animateNumber(els.metricRequests, stats.requests_total);
+  animateNumber(els.metricCache, stats.cache_items);
+  if (state.catalogLoaded) animateNumber(els.metricVoices, state.voices.length);
+  animateNumber(els.metricActive, stats.active_requests);
 }
 
 function animateNumber(el, value) {
-  const next = Number(value) || 0;
-  const prev = Number(el.dataset.value || '0');
-  if (prev === next) return;
+  if (!Number.isFinite(value) || value < 0) return;
+  const next = value;
+  if (el.dataset.value === String(next)) return;
   el.dataset.value = String(next);
   el.animate?.([{ transform: 'translateY(4px)', opacity: 0.5 }, { transform: 'translateY(0)', opacity: 1 }], {
     duration: 180,
@@ -1407,7 +1407,7 @@ async function refreshServiceState() {
       : connected ? t('studio.health.ready')
         : status === 'degraded' ? t('studio.health.degraded') : t('studio.health.loading');
     setHealth(connected && !needsKey ? 'ok' : '', healthLabel);
-    updateMetrics({ cache_items: health.cache_items || 0 });
+    updateMetrics({ cache_items: health.cache_items });
   } catch (_) {
     if (isCurrent()) setHealth('error', () => t('studio.health.offline'));
     return;

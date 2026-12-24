@@ -40,7 +40,7 @@ for family in cosyvoice3 ming-omni; do
 done
 
 scene_dir=$(realpath -e "$(dirname -- "$0")/native-scene")
-(cd "$scene_dir" && echo 'afdbbb5ee2794a1d751ae58e3c6b4bc0fcd89aec3530c0daa451e43873501624  ming-omni-v1.patch' | sha256sum -c -)
+(cd "$scene_dir" && echo '592fe08cd15ecb382fa16a6e747835c379cd946720da7aadc26afaa95441c809  ming-omni-v1.patch' | sha256sum -c -)
 git -C "$root/ming-omni" apply --check "$scene_dir/ming-omni-v1.patch"
 git -C "$root/ming-omni" apply "$scene_dir/ming-omni-v1.patch"
 (cd "$scene_dir" && echo '5ee405ef2da5f777baf311970fbadeb5ee532a8420379f2287395a59d8b9a42e  ming-sound-v1.patch' | sha256sum -c -)

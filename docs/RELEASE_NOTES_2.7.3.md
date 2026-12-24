@@ -2,7 +2,7 @@
 
 ## 中文
 
-- **五个模型默认开放。** CosyVoice 3 适合参考音色克隆与分句播放；Ming-Omni-TTS 0.5B 支持朗读、克隆、音乐、音效和带背景的语音。Docker 和飞牛 FPK 默认开放五个模型，正式 Docker 镜像内置两款模型所需的运行库及 Ming 配置，权重仍按需下载；飞牛 FPK 使用同版本镜像。
+- **五个模型默认开放。** CosyVoice 3 适合参考音色克隆与分句播放；Ming-Omni-TTS 0.5B 支持朗读、克隆、音乐和音效。带背景的语音仍属实验功能，背景可能很弱或听不见。Docker 和飞牛 FPK 默认开放五个模型，正式 Docker 镜像内置两款模型所需的运行库及 Ming 配置，权重仍按需下载；飞牛 FPK 使用同版本镜像。
 - **录音保存一次，各模型复用。** ZipVoice、MOSS、CosyVoice 3 和 Ming-Omni 共用音色库。原模型专用音色不迁移。新建音色不会覆盖已有 ID；ZipVoice 和 CosyVoice 3 的模型专用音色可在确认后替换录音和原文，名称不变。克隆他人声音前请取得授权。
 - **内存管理。** Docker 和飞牛可单独设置容器内存上限。
 - **显卡加速。** 标准 GPU（CUDA 12.6）和 Legacy GPU（CUDA 11.8）下，五个模型默认请求 CUDA。为减小镜像体积，两种 GPU 镜像都没有额外打包 CosyVoice 3 和 Ming-Omni 的 CPU 运行库，所以这两个模型不会自动改跑 CPU。需要纯 CPU 时请选择 CPU 镜像。
@@ -18,7 +18,7 @@
 
 ## English
 
-- **Five engines on Docker and fnOS:** CosyVoice 3 for reference-voice cloning and sentence-based playback; Ming-Omni-TTS 0.5B for speech, cloning, music, sound effects and speech with a generated background track. Kokoro remains the default voice engine. All five engines are enabled by default. Release images include both native runtimes and the Ming configuration. Prepare weights on demand. The fnOS package uses the corresponding images.
+- **Five engines on Docker and fnOS:** CosyVoice 3 for reference-voice cloning and sentence-based playback; Ming-Omni-TTS 0.5B for speech, cloning, music and sound effects. Speech with a generated background is experimental; the background can be faint or inaudible. Kokoro remains the default voice engine. All five engines are enabled by default. Release images include both native runtimes and the Ming configuration. Prepare weights on demand. The fnOS package uses the corresponding images.
 - **Shared voice profiles:** save one authorized recording and transcript and reuse them across all four clone-capable engines. Existing engine-specific profiles stay in place. Creating a new voice never overwrites an existing ID. For ZipVoice and CosyVoice 3, you can confirm a replacement recording and transcript for a model-specific voice without changing its name.
 - **GPU acceleration:** both standard (CUDA 12.6) and Legacy (CUDA 11.8) request CUDA for all five engines by default. To keep the images smaller, neither includes the two extra CPU libraries for CosyVoice 3 and Ming-Omni. Neither engine switches to CPU automatically. For CPU-only use, choose the CPU image.
 - **Ming-Omni streaming:** speech plays sentence by sentence by default. With native streaming enabled on CUDA, the service can switch back to sentences if streaming fails before the first audio arrives. This does not switch devices.

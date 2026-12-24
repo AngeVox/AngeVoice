@@ -144,7 +144,7 @@ index 21b5e14..e7f160e 100644
          if (!speaker_) {
              modules::CampplusEncoderConfig config;
              config.weight_layout = modules::CampplusEncoderWeightLayout::Fused;
-@@ -363,8 +395,12 @@ private:
+@@ -363,12 +395,19 @@ private:
              audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
                  audio.samples, audio.sample_rate, audio.channels, 16000));
          MingReference reference;
@@ -157,3 +157,11 @@ index 21b5e14..e7f160e 100644
          auto waveform = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
              audio.samples, audio.sample_rate, audio.channels, sample_rate_);
          const auto & codec = assets_->config.codec;
+-        const size_t alignment = codec.encoder.hop_size * codec.patch_size;
++        // The codec emits one latent per codec block. Omni conditions on groups
++        // of latent frames, so pad the waveform once to a full flow patch.
++        const size_t alignment = static_cast<size_t>(codec.encoder.hop_size) * codec.patch_size
++            * assets_->config.flow.patch_size;
+         if (waveform.size() % alignment) {
+             const auto pad = alignment - waveform.size() % alignment;
+             if (assets_->config.flow.fp32_solver) waveform.insert(waveform.end(), pad, 0.0f);

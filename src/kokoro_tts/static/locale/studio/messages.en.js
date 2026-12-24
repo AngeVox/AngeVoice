@@ -250,6 +250,7 @@ export const messages = Object.freeze({
     'profile.model_selected': 'Model voice: {name}',
     'profile.shared_empty': 'No voices yet. Record or upload a WAV first.',
     'profile.shared_using': 'Using a saved recording. Clear the selection to return to your previous voice or upload.',
+    'profile.shared_removed': 'The selected voice is no longer in its library. Its selection was cleared; choose a voice before generating.',
     'profile.shared_error': 'Some voices could not be loaded. Close and reopen the library to retry.',
     'profile.shared_pending': 'Applying changes…',
     'profile.shared_clear': 'Clear selection',

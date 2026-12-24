@@ -46,7 +46,7 @@ Authorization: Bearer YOUR_TOKEN
 
 `response_encoding=base64` 返回 JSON，`audio` 是裸 base64，`audio_base64` 是 data URL，可赋给 `<audio>.src`。同时返回 `request_id`、`model`、`voice`、`media_type`、`sample_rate`、`channels` 和 `bytes`。默认 `binary` 直接返回音频字节。
 
-MOSS 克隆使用 `/api/tts` multipart：`model=moss`、`text`、`voice=Junhao`、`prompt_audio=@reference.wav`。ZipVoice 临时克隆还须传入录音对应的 `prompt_text`。CosyVoice 3 和 Ming-Omni 临时克隆也需要这个字段。重复朗读建议先[保存一份共用音色](MODEL_RUNTIME.md#保存和复用音色)，在这四个模型中用 `"voice":"profile:shared:音色ID"` 复用。
+MOSS 克隆使用 `/api/tts` multipart：`model=moss`、`text`、`voice=Junhao`、`prompt_audio=@reference.wav`。ZipVoice 临时克隆还须传入录音对应的 `prompt_text`。CosyVoice 3 和 Ming-Omni 普通语音克隆也需要这个字段。Ming-Omni 的带背景语音只用参考音色，无需原文。重复朗读建议先[保存一份共用音色](MODEL_RUNTIME.md#保存和复用音色)，在这四个模型中用 `"voice":"profile:shared:音色ID"` 复用。
 
 ## WS 播放与停止
 

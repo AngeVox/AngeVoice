@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate_run:
-        description: "Digest staging run ID. Leave empty for validation only."
+        description: "Successful tag preflight run ID containing angevoice-release-set (not the image staging run). Leave empty for validation only."
         type: string
         required: false
       audio_reports:

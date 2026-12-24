@@ -265,7 +265,7 @@ curl -X POST "$BASE_URL/v1/audio/speech" \
 
 ## 旧版 `/api/tts` 接口
 
-`/api/tts` 支持 JSON、query-string 和表单数据三种格式。上传录音文件时使用 multipart 表单。ZipVoice、CosyVoice 3 和 Ming-Omni 克隆还需填写录音原文 `prompt_text`。
+`/api/tts` 支持 JSON、query-string 和表单数据三种格式。上传录音文件时使用 multipart 表单。ZipVoice、CosyVoice 3 和 Ming-Omni 普通语音克隆还需填写录音原文 `prompt_text`。Ming-Omni 的带背景语音只使用参考音色，不需要录音原文。
 
 JSON 请求：
 
@@ -321,7 +321,7 @@ MOSS 参考音频**不是** Kokoro 音色文件，不要放到 `models/models--h
 
 上传同时受 `KOKORO_TTS_REQUEST_MAX_BYTES` 总请求体上限（默认 2 MiB）和参考音频单文件上限约束；需要更大文件时合理调整服务及代理两处限制。
 
-MOSS 临时克隆只用录音，会忽略 `prompt_text`。ZipVoice、CosyVoice 3 和 Ming-Omni 临时克隆时，`prompt_text` 要和录音里说的话一致。
+MOSS 临时克隆只用录音，会忽略 `prompt_text`。ZipVoice、CosyVoice 3 和 Ming-Omni 普通语音克隆使用与录音一致的原文。Ming-Omni 在 `speech_music` 和 `speech_sound` 模式下忽略原文。
 
 相关环境变量：
 
@@ -475,6 +475,15 @@ WebSocket 排队最多 300 秒。排队超过 2 秒时，服务会发送带有 `
 
 - 默认情况下，排队结束后才开始计算等待首个音频包的时间，取 300 秒和流式空闲时间中较长的一项。
 - 如果 `KOKORO_REQUEST_TIMEOUT_SECONDS` 为正数，排队和首包共用一次时限，取该值和流式空闲时间中较长的一项。
+
+慢 CPU（包括部分 ARM64 设备）使用 CosyVoice 3 或 Ming-Omni 时，首句或两句之间可能需要几分钟，推荐关闭「边生成边播放」，用 HTTP 等待完整音频。如果确实要使用分句流式，可在 CPU 部署的 `docker/angevoice.local.env` 中同时设置两个等待时间，再重建容器：
+
+```dotenv
+ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS=600
+ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600
+```
+
+这两个值都可设为 5–3600 秒，会影响该容器内的所有流式请求，只调整其中一个可能仍然超时。可以先设为 600 秒，再按设备实测调整，并确认客户端和反向代理能等待足够久。这不会加快合成或改变音质，排队仍有独立的时限。「合成总时限」可保留为 0，不必为慢 CPU 流式增加 HTTP 的总时限。
 
 ## WebSocket 流式合成
 
@@ -697,6 +706,8 @@ curl -X POST "$BASE_URL/v1/audio/batch" \
   --output angevoice_batch.zip
 ```
 
+单个批量 JSON 请求默认最多 2 MiB（`KOKORO_TTS_REQUEST_MAX_BYTES`），按整个请求体的字节数计算，不是每段文字的字数。批量接口不要求 `Content-Length`，分块上传也受同一上限约束。超限会返回 HTTP 413（`{"detail":"请求体过大"}`），请把条目拆到多个请求中。
+
 响应为 `application/zip` 格式，包含：
 
 - 每个成功项生成一个音频文件
@@ -841,7 +852,7 @@ curl "$BASE_URL/admin/api/diagnostics/bundle" \
 | `KOKORO_WS_MAX_MESSAGE_BYTES` | `33554432` | WebSocket 单条 JSON 消息上限；默认兼容 20 MiB 参考音频经 base64 传输 |
 | `KOKORO_BROWSER_ALLOWED_ORIGINS` | 空 | Cookie/Basic 写请求及 Cookie WebSocket 额外允许的精确外部来源，英文逗号分隔。单进程保存立即生效，多 worker 部署需重启加载。持久配置优先于环境变量。非空时独立于 CORS，空时兼容旧精确 CORS 来源。 |
 | `KOKORO_TRUST_PROXY_HEADERS` | `false` | 是否信任 `X-Forwarded-For`/`X-Real-IP`；裸露公网保持 false，反代后确认可信再开启 |
-| `KOKORO_TTS_REQUEST_MAX_BYTES` | `2097152` | `/api/tts` 与 `/v1/audio/speech` 请求体统一上限，要求 `Content-Length`；缺失 411、超限 413。multipart 总体也受此限制，和参考音频单文件 20 MiB 上限分别生效 |
+| `KOKORO_TTS_REQUEST_MAX_BYTES` | `2097152` | `/api/tts`、`/v1/audio/speech` 和 `/v1/audio/batch` 的请求体上限，超限返回 413。前两者缺少 `Content-Length` 返回 411；批量接口可按分块实收字节计数。multipart 总大小与参考音频单文件上限分别生效 |
 | `KOKORO_PUBLIC_STATUS_ENDPOINTS` | `true` | 是否公开 `/v1/models`、`/v1/models/current`、`/v1/audio/voices` 和页面模型目录 bootstrap；设为 false 后目录接口需要 Bearer Token，`/health` 仅返回最小健康信息 |
 | `MOSS_STREAM_BUDGET_THRESHOLD_LOW` | `0.25` | 音频播放余量低阈值（秒）：低于此值每次只解码 1 帧，优先保证点生成后尽快出声 |
 | `MOSS_STREAM_BUDGET_THRESHOLD_MID` | `0.65` | 音频播放余量中阈值（秒）：低于此值每次解码 2 帧 |
@@ -851,9 +862,9 @@ curl "$BASE_URL/admin/api/diagnostics/bundle" \
 | `MOSS_OUTPUT_EDGE_FADE_MS` | `1.5` | MOSS 片段边缘淡入淡出毫秒数，减少爆音但避免过度抹平辅音 |
 | `MOSS_APPLY_ANGEVOICE_RULES` | `auto` | MOSS 文本规则：`auto` 中文为主走完整规则，中英文/技术文本保守处理；`true` 强制完整规则；`false` 仅温和清理 |
 | `MOSS_VRAM_SNAPSHOT_TTL_SECONDS` | `10` | MOSS 显存快照缓存 TTL（秒），避免流式过程中频繁 torch.cuda/nvidia-smi 查询造成同步卡顿；0=每次查询 |
-| `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | WebSocket 收到首个音频包后，等待下一包的最长时间（秒）。[排队与首包时限](#合成超时) |
+| `ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | WebSocket 两个音频包之间的最长等待时间（5–3600 秒）；也参与首包时限计算。[排队与首包时限](#合成超时) |
 | `ANGEVOICE_ENGINE_PROCESS_STREAM_DRAIN_SECONDS` | `30` | 隔离 Worker 取消流式请求后的排空等待窗口 |
-| `ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | 隔离 Worker 流式等待下一帧的空闲窗口，避免慢帧被误判为卡死 |
+| `ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | 隔离 Worker 等待流式音频的空闲时间（5–3600 秒）；慢 CPU 流式需与 WebSocket 空闲时间一并调整 |
 
 这三个阈值（`LOW` < `MID` < `HIGH`）不是显存占用比例，而是“已生成音频领先实时播放的秒数”。余量越少，解码越小块，优先降低首包延迟；余量越充足，解码块越大，减少块间抖动。
 

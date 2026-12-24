@@ -79,6 +79,15 @@ def test_optional_route_composition_preserves_http_contracts(tmp_path, monkeypat
             {"text": "失败"},
         ]}
         assert client.post("/v1/audio/batch", json=payload).status_code == 401
+        # A tiny local policy exercises the boundary without allocating a large body.
+        with monkeypatch.context() as settings:
+            settings.setattr(cfg, "tts_request_max_bytes", 12)
+            headers = {"Authorization": "Bearer synthetic-route-key", "Content-Type": "application/json"}
+            chunks = (part for part in (b'{"items":', b'[ ]}'))
+            assert client.post("/v1/audio/batch", content=chunks, headers=headers).status_code == 413
+            assert client.post("/v1/audio/batch", json=payload, headers=headers).status_code == 413
+            assert client.post("/v1/audio/batch", content=b"{", headers={"Content-Type": "application/json"}).status_code == 401
+            assert client.post("/v1/audio/batch", content=b"{}", headers=headers).status_code == 422
         assert client.delete("/admin/cache").status_code == 401
         assert cache == {"old": b"audio"}
         response = client.post("/v1/audio/batch", json=payload, headers={"Authorization": "Bearer synthetic-route-key"})
