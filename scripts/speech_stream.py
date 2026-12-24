@@ -58,6 +58,9 @@ def collect_stream(events, *, trace=None):
         if kind == "done":
             if not chunks or event["total_audio_chunks"] != chunks:
                 raise ValueError("incomplete stream")
+            now = time.monotonic()
+            trace["done_gap_s"] = round(now - last_audio, 3)
+            trace["ws_total_s"] = round(now - start, 3)
             break
         if kind != "audio" or event["index"] != chunks:
             raise ValueError("stream failed or skipped a chunk")
@@ -104,7 +107,7 @@ def decode_chunk(event, started):
     return data
 
 
-def request_stream(base, key, model, params, text, *, trace=None, timeout=300):
+def request_stream(base, key, model, params, text, *, trace=None, timeout=300, idle_timeout=None):
     # Only the optional --stream probe needs the app's websockets dependency.
     from websockets.sync.client import connect
 
@@ -118,11 +121,21 @@ def request_stream(base, key, model, params, text, *, trace=None, timeout=300):
         deadline = time.monotonic() + timeout
 
         def events():
+            audio_chunks = 0
+            until = deadline
             while True:
-                remaining = deadline - time.monotonic()
+                remaining = until - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError
-                yield json.loads(ws.recv(timeout=remaining))
+                event = json.loads(ws.recv(timeout=remaining))
+                if time.monotonic() >= until:
+                    raise TimeoutError
+                yield event
+                # Only collect_stream accepting a real PCM frame counts as progress.
+                # Metadata and waiting notices must not extend the deadline.
+                if idle_timeout is not None and trace["chunks"] > audio_chunks:
+                    audio_chunks = trace["chunks"]
+                    until = min(deadline, time.monotonic() + idle_timeout)
 
         try:
             return collect_stream(events(), trace=trace)

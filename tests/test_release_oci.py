@@ -91,3 +91,17 @@ def test_inconsistent_public_copy_blocks_every_tag(monkeypatch, fault):
     monkeypatch.setattr(release.subprocess, "run", lambda *a, **kw: pytest.fail("Unexpected registry operation"))
     with pytest.raises(ValueError, match="Different tested"):
         release.promote({"images": {}, "tag": "v2.7.3"}, "owner", [report])
+
+
+def test_arm_candidate_config_must_match_slow_profile_before_render(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(audio, "inspect_target",
+                        lambda *a: ("cid", "image", "start", {}, "arm64", "http://127.0.0.1:1234"))
+    monkeypatch.setattr(audio.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    monkeypatch.setattr(audio, "configured_budgets", lambda cid: dict(
+        request_timeout_seconds=0, synthesis_idle_timeout_seconds=600,
+        websocket_stream_idle_timeout_seconds=600, engine_process_stream_idle_timeout_seconds=120))
+    with pytest.raises(ValueError, match="ARM CPU requires both"):
+        audio.probe({"tag": "v2.7.3"}, "cpu", "candidate", tmp_path)
+    assert len(calls) == 1 and calls[0][:4] == ["docker", "exec", "-i", "cid"]
+    assert not (tmp_path / "evidence.json").exists()

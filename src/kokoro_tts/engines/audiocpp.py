@@ -16,7 +16,8 @@ _Handle = c.c_void_p
 _HandleOutput = c.POINTER(_Handle)
 _FloatPointer = c.POINTER(c.c_float)
 _SegmentCallback = c.CFUNCTYPE(c.c_int, c.c_uint64, c.c_void_p)
-_PROGRESS_API = "angevoice_session_run_v1"
+_PROGRESS_APIS = (("angevoice_session_run_v2", "native_units_v2"),
+                  ("angevoice_session_run_v1", "native_segments_v1"))
 
 
 class AudioCppError(RuntimeError):
@@ -106,9 +107,12 @@ class AudioCppRuntime:
         )
         self._bind("session_run", c.c_int, _Handle, _Handle, _HandleOutput)
         self.synthesis_progress = "opaque"
-        if hasattr(self._api, f"audiocpp_{_PROGRESS_API}"):
-            self._bind(_PROGRESS_API, c.c_int, _Handle, _Handle, _HandleOutput, _SegmentCallback, _Handle)
-            self.synthesis_progress = "native_segments_v1"
+        self._progress_api = None
+        for symbol, capability in _PROGRESS_APIS:
+            if hasattr(self._api, f"audiocpp_{symbol}"):
+                self._bind(symbol, c.c_int, _Handle, _Handle, _HandleOutput, _SegmentCallback, _Handle)
+                self._progress_api, self.synthesis_progress = symbol, capability
+                break
         self._bind("request_create", _Handle)
         self._bind("request_set_text", c.c_int, _Handle, c.c_char_p, c.c_char_p)
         self._bind("request_set_option", c.c_int, _Handle, c.c_char_p, c.c_char_p)
@@ -131,8 +135,8 @@ class AudioCppRuntime:
         return hasattr(self._api, f"audiocpp_{symbol}") and self._bind(symbol, c.c_int)() == 1
 
     def run_offline(self, session, request, result):
-        """A v1 callback is borrowed only for this synchronous call, never stored on the session."""
-        if self.synthesis_progress == "opaque":
+        """The progress callback is borrowed only for this synchronous call, never stored on the session."""
+        if self._progress_api is None:
             return self.call("session_run", session, request, result)
         active, owner, expected, failure = True, get_ident(), 1, None
 
@@ -153,7 +157,7 @@ class AudioCppRuntime:
                 return 1
 
         try:
-            self.call(_PROGRESS_API, session, request, result, notify, None)
+            self.call(self._progress_api, session, request, result, notify, None)
         finally:
             active = False
             if failure is not None:

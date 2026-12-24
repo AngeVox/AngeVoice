@@ -1,0 +1,114 @@
+diff --git a/include/audiocpp.h b/include/audiocpp.h
+index 18513a9..5d49d3e 100644
+--- a/include/audiocpp.h
++++ b/include/audiocpp.h
+@@ -327,6 +327,12 @@ AUDIOCPP_API audiocpp_status audiocpp_angevoice_session_run_v1(
+     audiocpp_session * session, const audiocpp_request * request,
+     audiocpp_result ** out_result, audiocpp_angevoice_progress_v1 callback,
+     void * user_data);
++/* v2 observes completed nonempty acoustic patches as well as decoded segments;
++ * sequence counts actual work units, not delivered audio. Same lifetime as v1. */
++AUDIOCPP_API audiocpp_status audiocpp_angevoice_session_run_v2(
++    audiocpp_session * session, const audiocpp_request * request,
++    audiocpp_result ** out_result, audiocpp_angevoice_progress_v1 callback,
++    void * user_data);
+
+ /* Added in ABI 0.7. Returns 1 when `session` is an offline session that
+  * supports native batching (IBatchedOfflineVoiceTaskSession), and 0 otherwise
+diff --git a/include/engine/framework/runtime/session.h b/include/engine/framework/runtime/session.h
+index 28cf4ae..2b90288 100644
+--- a/include/engine/framework/runtime/session.h
++++ b/include/engine/framework/runtime/session.h
+@@ -174,7 +174,8 @@ struct TaskRequest {
+     /// option types the spec schema already declares are carried here.
+     std::unordered_map<std::string, std::vector<std::string>> option_arrays;
+     // Synchronous, invocation-local observer. Never retain it in a session.
+-    std::function<void()> audio_segment_completed;
++    std::function<void()> render_unit_completed;
++    bool observe_acoustic_patches = false;
+ };
+
+ struct AudioPreparationContract {
+diff --git a/src/capi/audiocpp.cpp b/src/capi/audiocpp.cpp
+index 0498afc..e197f0a 100644
+--- a/src/capi/audiocpp.cpp
++++ b/src/capi/audiocpp.cpp
+@@ -793,10 +793,10 @@ int audiocpp_angevoice_ming_scene_speaker_only_v1(void) { return 1; }
+ int audiocpp_angevoice_ming_sound_sampling_v1(void) { return 1; }
+ int audiocpp_angevoice_ming_music_budget_v1(void) { return 1; }
+
+-audiocpp_status audiocpp_angevoice_session_run_v1(
++static audiocpp_status angevoice_run_with_progress(
+     audiocpp_session * session, const audiocpp_request * request,
+     audiocpp_result ** out_result, audiocpp_angevoice_progress_v1 callback,
+-    void * user_data) {
++    void * user_data, bool observe_patches) {
+     if (session == nullptr || out_result == nullptr) {
+         return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session and out_result must be non-null");
+     }
+@@ -810,7 +810,8 @@ audiocpp_status audiocpp_angevoice_session_run_v1(
+         rt::TaskRequest local;
+         if (callback != nullptr) {
+             if (request != nullptr) local = request->request;
+-            local.audio_segment_completed = [callback, user_data, sequence = uint64_t{0}]() mutable {
++            local.observe_acoustic_patches = observe_patches;
++            local.render_unit_completed = [callback, user_data, sequence = uint64_t{0}]() mutable {
+                 if (callback(++sequence, user_data) != 0) {
+                     throw std::runtime_error("Offline synthesis interrupted");
+                 }
+@@ -830,6 +831,20 @@ audiocpp_status audiocpp_angevoice_session_run_v1(
+     });
+ }
+
++audiocpp_status audiocpp_angevoice_session_run_v1(
++    audiocpp_session * session, const audiocpp_request * request,
++    audiocpp_result ** out_result, audiocpp_angevoice_progress_v1 callback,
++    void * user_data) {
++    return angevoice_run_with_progress(session, request, out_result, callback, user_data, false);
++}
++
++audiocpp_status audiocpp_angevoice_session_run_v2(
++    audiocpp_session * session, const audiocpp_request * request,
++    audiocpp_result ** out_result, audiocpp_angevoice_progress_v1 callback,
++    void * user_data) {
++    return angevoice_run_with_progress(session, request, out_result, callback, user_data, true);
++}
++
+ namespace {
+
+ std::vector<rt::TaskRequest> build_batch_task_requests(
+diff --git a/src/models/ming3_tts/session.cpp b/src/models/ming3_tts/session.cpp
+index a2fec7b..50dc8b1 100644
+--- a/src/models/ming3_tts/session.cpp
++++ b/src/models/ming3_tts/session.cpp
+@@ -317,10 +317,15 @@ private:
+                     }
+                 });
+             }
+-            const auto latent = generator_.generate(embeddings, sampling, random_offset, history,
+-                streaming ? std::function<void(const std::vector<float> &)>([&](const auto & patch) {
+-                    streaming_audio_.push(patch);
+-                }) : std::function<void(const std::vector<float> &)>{});
++            std::function<void(const std::vector<float> &)> on_patch;
++            if (streaming) {
++                on_patch = [&](const auto & patch) { streaming_audio_.push(patch); };
++            } else if (request.observe_acoustic_patches && request.render_unit_completed) {
++                on_patch = [&](const auto & patch) {
++                    if (!patch.empty()) request.render_unit_completed();
++                };
++            }
++            const auto latent = generator_.generate(embeddings, sampling, random_offset, history, on_patch);
+             auto audio = streaming ? streaming_audio_.finish().samples : decoder_.decode(latent);
+             const size_t frame = static_cast<size_t>(sample_rate_ / 10);
+             const size_t frames = audio.size() / frame;
+@@ -342,8 +347,8 @@ private:
+                 stream_event_sink()(output);
+             }
+             waveform.insert(waveform.end(), audio.begin(), audio.end());
+-            if (!streaming && !audio.empty() && request.audio_segment_completed) {
+-                request.audio_segment_completed();
++            if (!streaming && !audio.empty() && request.render_unit_completed) {
++                request.render_unit_completed();
+             }
+             // Anchor later chunks to the first voice, excluding its trailing silence.
+             if (anchor_voice && &chunk == &chunks.front() && last > 0) {

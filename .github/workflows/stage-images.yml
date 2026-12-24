@@ -178,7 +178,7 @@ jobs:
   arm64-audio:
     needs: collect
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 75
     environment: container-release
     steps:
       - uses: actions/checkout@v6

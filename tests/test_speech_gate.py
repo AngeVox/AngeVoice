@@ -101,3 +101,135 @@ def test_audio_gate_rejects_catalog_only_or_unknown_provider(matrix):
               "provider": "cuda", "fallback": False}
     for variant in [result, {**result, "provider": None, "provider_source": "worker"}]:
         assert "missing_worker_evidence" in matrix.gate_flags("kokoro", "short", variant, {})
+
+
+@pytest.mark.parametrize("profile,arch", [("cpu", "arm64"), ("cpu", "amd64"), ("gpu", "amd64"),
+                                          ("legacy-gpu", "amd64")])
+def test_release_cli_applies_deadlines_without_skipping_any_case(matrix, monkeypatch, tmp_path, profile, arch):
+    monkeypatch.setenv("OUT_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("SHARED_SMOKE_VOICE", "test-voice")
+    monkeypatch.setattr(matrix, "preflight", lambda *_: None)
+    attempts = []
+
+    def render(base, key, model, params, text, path, *, stream, timeout, stream_idle_timeout, **kw):
+        attempts.append((model, "ws" if stream else ("long" if text == matrix.CI_PROMPTS["long"] else "short"),
+                         timeout, stream_idle_timeout))
+        native = profile != "cpu" and model == "ming-omni"
+        provider = ("cpu" if profile == "cpu" else "cuda") if model != "zipvoice" else (
+            "cpu_onnx_int8" if profile == "cpu" else "cuda_pytorch")
+        rate, channels = matrix.FORMATS[model]
+        result = dict(client_timeout_s=timeout, provider=provider, provider_source="worker", fallback=False,
+                      seconds=8 if text == matrix.CI_PROMPTS["long"] else 4, rate=rate,
+                      channels=[dict(active_ratio=1, clip_ratio=0, longest_silence_s=0, tail_silence_s=0)] * channels,
+                      sha256="a" * 64)
+        if stream:
+            result.update(chunks=2, stream_mode="native" if native else "segmented",
+                          declared_stream="native" if native else "segmented", stream_fallback=False,
+                          stream_idle_timeout_s=stream_idle_timeout, first_chunk_s=2,
+                          max_chunk_gap_s=0.1, done_gap_s=0.1, ws_total_s=2.2, elapsed_s=2.3)
+        return result
+    monkeypatch.setattr(matrix, "run_case", render)
+    assert matrix.main(["--gate", "--models", ",".join(matrix.FORMATS), "--stream",
+                        "--release-profile", profile, "--release-arch", arch]) == 0
+    expected = []
+    for model in matrix.FORMATS:
+        for case in ("short", "long", "ws"):
+            slow = (profile, arch, model) == ("cpu", "arm64", "ming-omni")
+            timeout = {"short": 600, "long": 1800, "ws": 600}[case] if slow else 300
+            idle = (600 if slow else 120) if arch == "arm64" and case == "ws" else None
+            expected.append((model, case, timeout, idle))
+    assert attempts == expected
+    summary = json.loads((tmp_path / "run/gate.json").read_text())
+    assert summary["passed"] is True and summary["completed"] == 15
+
+    with pytest.raises(SystemExit):
+        matrix.parse_plan(["--gate", "--models", "ming-omni", "--release-arch", "arm64"])
+
+
+@pytest.mark.parametrize("first,extra_gap,terminal,timeout,idle,success", [
+    (388, 0.1, True, 600, 600, True),   # Calibrated slow Ming PCM, not progress.
+    (301, 0.1, True, 300, 120, False),  # Other ARM model must not exceed original first PCM cap.
+    (1, 121, False, 300, 120, False),   # Progress notices cannot refresh the next PCM window.
+    (1, 121, True, 300, 120, False),    # Nor the wait for terminal done after PCM.
+    (1, 119, False, 300, 120, True),    # A complete stream within those limits remains valid.
+])
+def test_stream_client_deadline_counts_only_actual_pcm(matrix, monkeypatch, first, extra_gap,
+                                                      terminal, timeout, idle, success):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import speech_stream
+    import websockets.sync.client
+
+    fmt = dict(sample_rate=44100, channels=1, format="pcm_s16le", request_id="test-id")
+    pcm = base64.b64encode(struct.pack("<h", 1000) * 16).decode()
+    start = dict(fmt, type="started", stream_mode="segmented")
+    audio = dict(fmt, type="audio", index=0, data=pcm)
+    done = dict(type="done", total_audio_chunks=1 if terminal else 2)
+    events = [(0.1, start), (0.2, {"type": "progress"}), (first, audio),
+              (first + extra_gap / 2, {"type": "progress"})]
+    if not terminal:
+        events.append((first + extra_gap, dict(audio, index=1)))
+    events.append((first + extra_gap + 0.01, done))
+
+    now, sent = [0.0], []
+
+    class Socket:
+        def send(self, data):
+            sent.append(json.loads(data))
+
+        def recv(self, timeout):
+            when, event = events.pop(0)
+            if when - now[0] >= timeout:
+                now[0] += timeout
+                raise TimeoutError
+            now[0] = when
+            return json.dumps(event)
+
+    monkeypatch.setattr(websockets.sync.client, "connect", lambda *a, **kw: nullcontext(Socket()))
+    monkeypatch.setattr(speech_stream, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    trace = {}
+    if success:
+        wav, meta = speech_stream.request_stream("http://127.0.0.1", "", "ming-omni", {}, "text",
+                                                 trace=trace, timeout=timeout, idle_timeout=idle)
+        assert wav and meta["chunks"] == done["total_audio_chunks"]
+        assert trace["first_chunk_s"] == first
+        assert trace["done_gap_s"] <= idle
+        assert trace["ws_total_s"] == round(first + extra_gap + 0.01, 3)
+    else:
+        with pytest.raises(TimeoutError):
+            speech_stream.request_stream("http://127.0.0.1", "", "ming-omni", {}, "text",
+                                         trace=trace, timeout=timeout, idle_timeout=idle)
+        assert sent[-1] == {"type": "cancel"} and trace["cancel_sent"] is True
+        assert trace["chunks"] == (0 if first >= timeout else 1)
+
+
+def test_arm_ming_long_http_receives_budget_and_still_fails_on_service_error(matrix, monkeypatch, tmp_path):
+    monkeypatch.setenv("OUT_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("SHARED_SMOKE_VOICE", "test-voice")
+    calls = []
+
+    def request(base, path, key, payload=None, *, receipt=None, timeout=300):
+        if path == "/stats":
+            return 200, b'{"cache_enabled":false}', "application/json"
+        if path == "/v1/models":
+            return 200, b'{"models":[{"id":"ming-omni","loaded":true,"stream_mode":"segmented"}]}', "application/json"
+        assert path == "/v1/audio/speech"
+        calls.append(timeout)
+        if payload["input"] == matrix.CI_PROMPTS["long"]:
+            return 503, b'{"detail":{"code":"worker_draining"}}', "application/json"
+        receipt.update(provider="cpu", provider_source="worker", fallback=False)
+        data = io.BytesIO()
+        with wave.open(data, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", 0))
+            wav.writeframes(struct.pack("<hh", 5000, -5000) * 44100)
+        return 200, data.getvalue(), "audio/wav"
+
+    monkeypatch.setattr(matrix, "request", request)
+    assert matrix.main(["--gate", "--models", "ming-omni", "--stream",
+                        "--release-profile", "cpu", "--release-arch", "arm64"]) == 1
+    assert calls == [600, 1800]
+    result = tmp_path / "run"
+    short, long = map(json.loads, (result / "metrics.jsonl").read_text().splitlines())
+    assert short["review"] == [] and long["status"] == 503
+    assert not json.loads((result / "gate.json").read_text())["passed"]
