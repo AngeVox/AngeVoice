@@ -154,7 +154,11 @@ def test_model_reuses_weights_for_task_sessions_and_releases_handles_in_order(mo
         model.get_session(task="clon", provider="cpu", threads=4)
 
 
-def test_native_progress_is_synchronous_request_scoped_and_fails_closed(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("symbol", "capability"), [
+    ("angevoice_session_run_v1", "native_segments_v1"),
+    ("angevoice_session_run_v2", "native_units_v2"),
+])
+def test_native_progress_is_synchronous_request_scoped_and_fails_closed(monkeypatch, tmp_path, symbol, capability):
     from concurrent.futures import ThreadPoolExecutor
 
     from kokoro_tts.workers.watchdog import reporting
@@ -177,11 +181,12 @@ def test_native_progress_is_synchronous_request_scoped_and_fails_closed(monkeypa
             assert callback(1, context) != 0
         return fake.session_run(session, request, output)
 
-    fake._install("angevoice_session_run_v1", run)
+    fake._install("angevoice_session_run_v1", lambda *_: pytest.fail("v2 should take precedence"))
+    fake._install(symbol, run)
     model = audiocpp.AudioCppModel(library, weights, family="cosyvoice3")
     try:
         session = model.get_session(task="clon", provider="cpu", threads=1)
-        assert session.synthesis_progress == "native_segments_v1"
+        assert session.synthesis_progress == capability
         with reporting(lambda: units.append(len(callbacks))):
             assert session.render("第一句。第二句。", options={}).frames == 4
             for _ in range(2):

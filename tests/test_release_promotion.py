@@ -48,15 +48,28 @@ def fixtures():
                 rows.append(dict(model=model, case=case, sha256="c" * 64, review=[], provider_source="worker",
                                  provider=WORKERS[profile][model], fallback=False, chunks=2,
                                  declared_stream=mode, stream_mode=mode, stream_fallback=False))
-            reports.append(dict(profile=profile, arch=arch, digest=lock["images"][profile],
-                                set_sha256=sha256(release.canonical(lock)).hexdigest(), rows=rows,
-                                gate=dict(passed=True, cache_enabled=False, stream=True, failed=0, completed=15)))
+            report = dict(profile=profile, arch=arch, digest=lock["images"][profile],
+                          set_sha256=sha256(release.canonical(lock)).hexdigest(), rows=rows,
+                          gate=dict(passed=True, cache_enabled=False, stream=True, failed=0, completed=15))
+            if arch == "arm64":
+                report["service_budgets"] = dict(request_timeout_seconds=0, synthesis_idle_timeout_seconds=600,
+                                                 websocket_stream_idle_timeout_seconds=600,
+                                                 engine_process_stream_idle_timeout_seconds=600)
+                for row in rows:
+                    ming = row["model"] == "ming-omni"
+                    row["client_timeout_s"] = {"short": 600, "long": 1800, "ws": 600}[row["case"]] if ming else 300
+                    if row["case"] == "ws":
+                        first = 388.773 if ming else 1.0
+                        row.update(stream_idle_timeout_s=600 if ming else 120, first_chunk_s=first,
+                                   max_chunk_gap_s=0.3, done_gap_s=0.1,
+                                   ws_total_s=round(first + 0.4, 3), elapsed_s=round(first + 0.5, 3))
+            reports.append(report)
     return lock, reports
 
 
 @pytest.mark.parametrize("fault", ["missing-arm", "wrong-digest", "unsigned", "repeated-audio",
                                   "unknown-worker", "cpu-fallback", "silent-zip-cpu",
-                                  "missing-platform", "version-conflict", None])
+                                  "missing-platform", "version-conflict", "arm-config", None])
 def test_promotion_checks_entire_matrix_before_first_write(monkeypatch, tmp_path, fault):
     lock, reports = fixtures()
     gpu = next(r for r in reports if r["profile"] == "gpu")
@@ -66,6 +79,8 @@ def test_promotion_checks_entire_matrix_before_first_write(monkeypatch, tmp_path
         gpu["digest"] = lock["images"]["cpu"]
     elif fault == "repeated-audio":
         gpu["rows"][1] = gpu["rows"][0]
+    elif fault == "arm-config":
+        next(r for r in reports if r["arch"] == "arm64")["service_budgets"]["engine_process_stream_idle_timeout_seconds"] = 120
     elif fault == "unknown-worker":
         gpu["rows"][0]["provider_source"] = "requested"
     elif fault == "cpu-fallback":
@@ -278,3 +293,65 @@ def test_native_index_is_digest_only_and_identical_in_both_registries(tmp_path, 
     assert (tmp_path / "cpu.txt").read_text().strip() == digest
     for profile in ("gpu", "legacy-gpu"):
         assert (tmp_path / f"{profile}.txt").read_text().strip() == (tmp_path / f"{profile}-amd64.txt").read_text()
+
+
+@pytest.mark.parametrize("fault", [None, "missing_budgets", "misconfigured_ws", "wrong_http_idle",
+                                  "other_first_cap", "other_idle_cap", "bad_pcm_gap", "bad_done_gap",
+                                  "ming_default_client", "ming_missing_first_pcm", "wrong_ming_long_budget",
+                                  "missing_ws_total", "bad_ws_total", "missing_elapsed", "impossible_ws_total",
+                                  "underclaimed_ws_total", "excessive_ws_total", "short_elapsed", "bad_single_pcm_gap"])
+def test_arm_slow_streaming_profile_is_bound_to_report(fault):
+    from scripts.release_audio import validate_reports
+
+    lock, reports = fixtures()
+    arm = next(r for r in reports if r["arch"] == "arm64")
+    def row(model, case):
+        return next(r for r in arm["rows"] if (r["model"], r["case"]) == (model, case))
+    if fault == "missing_budgets":
+        arm.pop("service_budgets")
+    elif fault == "misconfigured_ws":
+        arm["service_budgets"]["websocket_stream_idle_timeout_seconds"] = 120
+    elif fault == "wrong_http_idle":
+        arm["service_budgets"]["synthesis_idle_timeout_seconds"] = 1200
+    elif fault == "other_first_cap":
+        row("moss", "ws").update(first_chunk_s=301)
+    elif fault == "other_idle_cap":
+        row("zipvoice", "ws").update(stream_idle_timeout_s=600)
+    elif fault == "bad_pcm_gap":
+        row("kokoro", "ws").update(max_chunk_gap_s=121)
+    elif fault == "bad_done_gap":
+        row("cosyvoice3", "ws").update(done_gap_s=121)
+    elif fault == "ming_default_client":
+        row("ming-omni", "ws").update(client_timeout_s=300)
+    elif fault == "ming_missing_first_pcm":
+        row("ming-omni", "ws").pop("first_chunk_s")
+    elif fault == "wrong_ming_long_budget":
+        row("ming-omni", "long").update(client_timeout_s=600)
+    elif fault == "missing_ws_total":
+        row("ming-omni", "ws").pop("ws_total_s")
+    elif fault == "bad_ws_total":
+        row("ming-omni", "ws").update(ws_total_s=float("nan"))
+    elif fault == "missing_elapsed":
+        row("ming-omni", "ws").pop("elapsed_s")
+    elif fault == "impossible_ws_total":
+        row("ming-omni", "ws").update(first_chunk_s=590, max_chunk_gap_s=100, done_gap_s=100,
+                                      ws_total_s=790, elapsed_s=790)
+    elif fault == "underclaimed_ws_total":
+        row("ming-omni", "ws").update(first_chunk_s=590, max_chunk_gap_s=100, done_gap_s=100,
+                                      ws_total_s=599, elapsed_s=790)
+    elif fault == "excessive_ws_total":
+        row("kokoro", "ws").update(ws_total_s=200, elapsed_s=201)
+    elif fault == "short_elapsed":
+        row("kokoro", "ws").update(elapsed_s=1.0)
+    elif fault == "bad_single_pcm_gap":
+        row("ming-omni", "ws").update(chunks=1, ws_total_s=388.873)
+    if fault:
+        with pytest.raises(ValueError):
+            validate_reports(lock, reports)
+    else:
+        # Legacy x86/GPU report schema remains valid; ARM alone requires new evidence.
+        validate_reports(lock, reports)
+        # The observed Ming ARM stream has only one PCM chunk, so no inter-chunk gap.
+        row("ming-omni", "ws").update(chunks=1, ws_total_s=388.873, elapsed_s=388.9)
+        row("ming-omni", "ws").pop("max_chunk_gap_s")
+        validate_reports(lock, reports)

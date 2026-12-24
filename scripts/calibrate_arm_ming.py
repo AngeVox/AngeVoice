@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from release_audio import check_render, inspect_target
+from release_audio import ARM_WS_IDLE, check_render, configured_budgets, inspect_target
 from release_images import require, validate_lock
 from speech_matrix import gate_flags, gate_probes, preflight, run_case
 
@@ -26,15 +26,6 @@ def memory_events(cid):
     return tuple(int(values[k]) for k in ("oom", "oom_kill"))
 
 
-def configured_budgets(cid):
-    names = ("request_timeout_seconds", "websocket_stream_idle_timeout_seconds",
-             "engine_process_stream_idle_timeout_seconds", "synthesis_idle_timeout_seconds")
-    code = ("import json; from kokoro_tts.config import load_config; c=load_config(); "
-            f"print(json.dumps({{n:getattr(c,n) for n in {names!r}}}))")
-    raw = subprocess.check_output(["docker", "exec", cid, "python3", "-IB", "-c", code], timeout=30)
-    return json.loads(raw)
-
-
 def calibrate(lock, container, case, out):
     validate_lock(lock, lock["tag"])
     before = inspect_target(lock, "cpu", container)
@@ -50,7 +41,7 @@ def calibrate(lock, container, case, out):
     budgets = configured_budgets(cid)
     offline = case == "ws" and os.getenv("ARM_MING_SLOW_WS") == "1"
     if offline:
-        require(all(budgets[k] == 600 for k in ("websocket_stream_idle_timeout_seconds",
+        require(all(budgets[k] == ARM_WS_IDLE for k in ("websocket_stream_idle_timeout_seconds",
                                                 "engine_process_stream_idle_timeout_seconds")),
                 "Slow-CPU WebSocket limits were not applied")
     require(budgets["request_timeout_seconds"] == 0, "Do not change the service-wide wall timeout")

@@ -15,6 +15,8 @@ The source distribution includes scripts/native-progress/cosyvoice3-v1.patch
 and scripts/native-progress/ming-omni-v1.patch. These patches add an optional
 callback that runs synchronously for each decoded offline audio segment with
 PCM samples. It does not deliver audio or signal that synthesis is complete.
+scripts/native-progress/ming-render-units-v2.patch adds a separate Ming v2
+callback which also reports completed acoustic patches before PCM decoding.
 scripts/native-scene/ming-omni-v1.patch adds speaker-only conditioning for
 reference-backed Ming scenes. Ordinary voice cloning keeps its acoustic history.
 scripts/native-scene/ming-sound-v1.patch changes the noise sequence and

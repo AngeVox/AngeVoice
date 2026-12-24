@@ -64,11 +64,12 @@ def _runtime(base, key, model):
     return next((m for m in models if m["id"] == model), {})
 
 
-def _render(base, key, model, params, text, stream, timeout, result):
+def _render(base, key, model, params, text, stream, timeout, result, stream_idle_timeout=None):
     if stream:
         from speech_stream import request_stream
 
-        wav, meta = request_stream(base, key, model, params, text, trace=result, timeout=timeout)
+        wav, meta = request_stream(base, key, model, params, text, trace=result, timeout=timeout,
+                                   idle_timeout=stream_idle_timeout)
         result.update(meta)
         return 200, wav, "audio/wav"
     extra = {"timeout": timeout} if timeout != 300 else {}
@@ -87,8 +88,11 @@ def _safe_receipt(result):
         result.pop("fallback", None)
 
 
-def run_case(base, key, model, params, text, path, *, stream=False, observe=False, diagnostic=False, timeout=300):
+def run_case(base, key, model, params, text, path, *, stream=False, observe=False, diagnostic=False, timeout=300,
+             stream_idle_timeout=None):
     result = {"client_timeout_s": timeout}
+    if stream_idle_timeout is not None:
+        result["stream_idle_timeout_s"] = stream_idle_timeout
     if observe:
         before = _runtime(base, key, model)
         loaded = before.get("loaded")
@@ -97,7 +101,7 @@ def run_case(base, key, model, params, text, path, *, stream=False, observe=Fals
             return {**result, "error": "not_idle", "admission_clear": False, "attempted": False}
     start = time.monotonic()
     try:
-        response = _render(base, key, model, params, text, stream, timeout, result)
+        response = _render(base, key, model, params, text, stream, timeout, result, stream_idle_timeout)
         if not stream:
             result["status"] = response[0]
         if response[0] != 200:
@@ -197,6 +201,8 @@ def parse_plan(argv):
     parser.add_argument("--stream", action="store_true", help="also require a complete PCM WebSocket probe")
     parser.add_argument("--release-profile", choices=("cpu", "gpu", "legacy-gpu"),
                         help="check worker and stream after each gate case and stop on failure")
+    parser.add_argument("--release-arch", choices=("amd64", "arm64"),
+                        help="actual native architecture of the release candidate")
     parser.add_argument("--diagnose", choices=("short", "long", "ws", "document"),
                         help="repeat a fixed case or read one document, never produce gate evidence")
     parser.add_argument("--text-file", type=Path, help="UTF-8 input for --diagnose document")
@@ -209,6 +215,8 @@ def parse_plan(argv):
         args.client_timeout = 300
     if args.release_profile and not args.gate:
         parser.error("--release-profile requires --gate")
+    if args.release_arch and not args.release_profile:
+        parser.error("--release-arch requires --release-profile")
     if args.first_timeout is not None and (not args.diagnose or not 1 <= args.first_timeout <= 300):
         parser.error("--first-timeout requires --diagnose and a value in 1..300")
     if args.diagnose:
@@ -280,8 +288,14 @@ def main(argv=None):
             else:
                 try:
                     timeout = args.first_timeout if attempt == 1 and args.first_timeout else args.client_timeout
+                    idle = None
+                    if args.release_profile:
+                        from release_audio import release_deadlines
+
+                        timeout, idle = release_deadlines(args.release_profile, args.release_arch, model, name)
                     result = run_case(base, key, model, params, text, path, stream=name == "ws",
-                                      observe=observe, diagnostic=bool(args.diagnose), timeout=timeout)
+                                      observe=observe, diagnostic=bool(args.diagnose), timeout=timeout,
+                                      stream_idle_timeout=idle)
                 except Exception as exc:
                     # Never log server responses, credentials or private voice IDs.
                     result = {"error": type(exc).__name__, "stage": "observation", "attempted": False,
@@ -294,9 +308,11 @@ def main(argv=None):
                 result.setdefault("error", "quality")
             row = {"corpus": 1, "model": model, "case": name, "review": flags, **result}
             if args.release_profile and "error" not in row:
-                from release_audio import check_render
+                from release_audio import check_arm_case, check_render
                 try:
                     check_render(args.release_profile, row)
+                    if (args.release_profile, args.release_arch) == ("cpu", "arm64"):
+                        check_arm_case(row)
                 except (ValueError, KeyError, TypeError):
                     row["error"] = "unexpected_worker_or_stream"
             print(json.dumps(row), file=report, flush=True)

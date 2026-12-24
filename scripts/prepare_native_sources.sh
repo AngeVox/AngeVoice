@@ -49,6 +49,9 @@ git -C "$root/ming-omni" apply "$scene_dir/ming-sound-v1.patch"
 (cd "$scene_dir" && echo 'c5f8ff3db2b08e47be4d9a3f580fb34893d2bd97c0afc6309e570661207218ce  ming-music-v1.patch' | sha256sum -c -)
 git -C "$root/ming-omni" apply --check "$scene_dir/ming-music-v1.patch"
 git -C "$root/ming-omni" apply "$scene_dir/ming-music-v1.patch"
+(cd "$progress_dir" && echo 'a216e8fc990778eb9fadb11e6ed7daff57184f6794c61d19e13692fa59ee79d1  ming-render-units-v2.patch' | sha256sum -c -)
+git -C "$root/ming-omni" apply --check "$progress_dir/ming-render-units-v2.patch"
+git -C "$root/ming-omni" apply "$progress_dir/ming-render-units-v2.patch"
 # Copy the prepared spec, not the downloaded upstream version, into the bundle.
 cp -- "$root/ming-omni/model_specs/ming_omni_tts.json" "$root/model_specs/"
 (cd "$root" && echo '47dfb8b341ecb48fc72bd7782cdaf078411108266b82113a24089e6bcc8b528d  model_specs/ming_omni_tts.json' | sha256sum -c -)

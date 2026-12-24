@@ -58,7 +58,11 @@ for model in (("ming-omni",) if calibrate else ("cosyvoice3", "ming-omni")):
 PY
 
 ws_env=()
-if [[ "$calibrate" == 1 && ${4:-} == ws && ${ARM_MING_SLOW_WS:-0} == 1 ]]; then
+# ARM release acceptance uses the documented slow-CPU WS settings. The
+# matrix client still enforces the original 300s total/120s PCM-idle
+# ceilings for all other ARM models.
+if [[ "$calibrate" == 0 && "$(uname -m)" == aarch64 ]] ||
+   [[ "$calibrate" == 1 && ${4:-} == ws && ${ARM_MING_SLOW_WS:-0} == 1 ]]; then
     ws_env=(-e ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS=600
             -e ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600)
 fi

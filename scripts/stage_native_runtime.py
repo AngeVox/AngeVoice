@@ -19,7 +19,8 @@ PINS = {
     "cosyvoice3-v1.patch": "d4919d497635fce6099667cfe25fb6ae3a1bec81dc82260647b06fa6e489aa76",
     "cosyvoice3.diff": "6be02ff138af90b679020dd295a8e9a258da4a4eb7925966d96131df2e078653",
     "ming-omni-v1.patch": "7e11f8209dbfa1fbda05863a50df2837833732d12688d52245b976aa199a50d1",
-    "ming-omni.diff": "c3f35c9c5392f149fecae2feca5253ab1c58b7c31d8cb02b0f8857fdd97cd00f",
+    "ming-render-units-v2.patch": "a216e8fc990778eb9fadb11e6ed7daff57184f6794c61d19e13692fa59ee79d1",
+    "ming-omni.diff": "89b4b9864bafccd60255d9aba834afebdfaed10f6b1da907a2b02d8058bbff99",
     "cosyvoice3": "12fdf0fc1ddaf6960a3b31b05ea1d53fca610b36",
     "ming-omni": "2b19fdec9a1507610fa423ecc88bb49a52a1a07d",
     "audio.cpp.patch": "1a952fc2b36d364b11c4ec654c7f11f149fd75d73f90628163c18384b1e72ff9",
@@ -83,6 +84,8 @@ def check_sources(cosy, ming, patch):
         extension = regular(Path(__file__).resolve().parent / "native-progress", name)
         require(digest(extension) == PINS[name], f"Unexpected progress patch for {model}")
         if model == "ming-omni":
+            units = regular(extension.parent, "ming-render-units-v2.patch")
+            require(digest(units) == PINS[units.name], "Unexpected Ming progress units patch")
             scene = regular(Path(__file__).resolve().parent / "native-scene", "ming-omni-v1.patch")
             require(digest(scene) == PINS["ming-scene-v1.patch"], "Unexpected Ming scene patch")
             sound = regular(scene.parent, "ming-sound-v1.patch")
@@ -107,6 +110,7 @@ def check_build(path, model, backend):
         require("audiocpp_angevoice_ming_scene_speaker_only_v1" in symbols, f"Missing Ming scene C API: {path}")
         require("audiocpp_angevoice_ming_sound_sampling_v1" in symbols, f"Missing Ming sound sampler: {path}")
         require("audiocpp_angevoice_ming_music_budget_v1" in symbols, f"Missing Ming music budget: {path}")
+        require("audiocpp_angevoice_session_run_v2" in symbols, f"Missing Ming progress units API: {path}")
     with path.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as data:
         require(data.find(MODELS[model] + b"\0") >= 0, f"Missing {model} marker: {path}")
     needed = set(re.findall(r"NEEDED.*?\[(.*?)\]", info))
