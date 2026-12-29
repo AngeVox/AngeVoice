@@ -84,8 +84,7 @@ ws_env=()
 if [[ "$calibrate" == 0 && "$(uname -m)" == aarch64 ]] ||
    [[ "$calibrate" == 1 && ${4:-} == ws && ${ARM_MING_SLOW_WS:-0} == 1 ]]; then
     ws_env=(-e ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS=600
-    \
-        -e ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600)
+            -e ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600)
 fi
 cid=$(docker run -d "${ws_env[@]}" --pull=never -p 127.0.0.1::8000 -v "$volume:/app/models" \
     -e ANGEVOICE_RUN_MODE=cpu -e ANGEVOICE_DEPLOYMENT_PROFILE=cpu \
