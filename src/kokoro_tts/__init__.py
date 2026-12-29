@@ -15,7 +15,7 @@ Usage:
     angevoice voices
 """
 
-__version__ = "2.7.3"
+__version__ = "2.7.3.post1"
 
 
 def __getattr__(name):

@@ -6,10 +6,12 @@ Those packages include runtime components that a Python wheel does not.
 
 ## Python distribution
 
-Use a fresh CPython 3.12 virtual environment. When version 2.7.3 is available on PyPI:
+Version 2.7.3.post1 fixes the first Kokoro download from ModelScope and corrects the default MOSS audio tokenizer source.
+
+Use a fresh CPython 3.12 virtual environment.
 
 ```sh
-python -m pip install "angevoice==2.7.3"
+python -m pip install "angevoice==2.7.3.post1"
 export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```

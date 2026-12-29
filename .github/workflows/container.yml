@@ -3,7 +3,7 @@ name: Container Images and Source Release
 on:
   push:
     branches: ['dev/**', 'release/**']
-    tags: ['v*']
+    tags: ['v*', '!v*.post*']  # Python-only post releases
   workflow_dispatch:
     inputs:
       candidate_run:
