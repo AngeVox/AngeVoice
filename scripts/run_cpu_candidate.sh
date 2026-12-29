@@ -35,6 +35,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Exercise the fnOS default before the independent Hugging Face/offline matrix.
+if [[ "$calibrate" == 0 ]]; then
+    cid=$(docker run -d --pull=never --env-file packaging/fnos/AngeVoice/app/docker/angevoice.env \
+        -e ANGEVOICE_MODEL_SOURCE=modelscope -e ANGEVOICE_DEPLOYMENT_PROFILE=cpu \
+        -e KOKORO_PROCESS_ISOLATION_ENABLED=true -e KOKORO_API_KEY=auto \
+        -e ANGEVOICE_STARTUP_PRELOAD_ENABLED=false -e KOKORO_CACHE_ENABLED=false "$image")
+    docker exec "$cid" python3 -c 'import time, socket
+for _ in range(90):
+    try:
+        socket.create_connection(("127.0.0.1", 8000), timeout=2).close()
+        break
+    except OSError:
+        time.sleep(1)
+else:
+    raise SystemExit("Cold service did not start")'
+    docker exec -i "$cid" python3 - < scripts/check_kokoro_cold.py
+    docker rm -fv "$cid" >/dev/null
+    cid=
+fi
+
 # Populate only the model volume. The service starts separately in offline mode.
 docker run --rm -i --pull=never -v "$volume:/app/models" \
     -e ANGEVOICE_MODELS_ROOT=/app/models -e ANGEVOICE_MODEL_SOURCE=huggingface \
@@ -64,7 +84,8 @@ ws_env=()
 if [[ "$calibrate" == 0 && "$(uname -m)" == aarch64 ]] ||
    [[ "$calibrate" == 1 && ${4:-} == ws && ${ARM_MING_SLOW_WS:-0} == 1 ]]; then
     ws_env=(-e ANGEVOICE_WEBSOCKET_STREAM_IDLE_TIMEOUT_SECONDS=600
-            -e ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600)
+    \
+        -e ANGEVOICE_ENGINE_PROCESS_STREAM_IDLE_TIMEOUT_SECONDS=600)
 fi
 cid=$(docker run -d "${ws_env[@]}" --pull=never -p 127.0.0.1::8000 -v "$volume:/app/models" \
     -e ANGEVOICE_RUN_MODE=cpu -e ANGEVOICE_DEPLOYMENT_PROFILE=cpu \
