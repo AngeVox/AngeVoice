@@ -319,6 +319,12 @@ def resolve_model_source(config, *, artifact_urls: Mapping[str, str] | None = No
 def _modelscope_snapshot_download(
     repo_id: str, target_dir: Path, *, logger: logging.Logger, revision: str | None = None
 ) -> Path | None:
+    if revision and revision == managed_kokoro_provider_revision("modelscope", repo_id):
+        from .kokoro_modelscope import download_snapshot
+
+        logger.info("Model source download started: provider=modelscope (pinned Kokoro)")
+        return download_snapshot(target_dir)
+
     try:
         from modelscope.hub.snapshot_download import snapshot_download
     except Exception:
