@@ -165,6 +165,9 @@ def test_ttsconfig_shape_matches_checked_in_2_6_7_snapshot(tmp_path) -> None:
     timeout = next(field for field in expected if field["name"] == "request_timeout_seconds")
     assert timeout["default"] == 300.0
     timeout["default"] = 0.0
+    tokenizer = next(field for field in expected if field["name"] == "moss_audio_tokenizer_hf_repo")
+    assert tokenizer["default"] == "openmoss/MOSS-Audio-Tokenizer-Nano-ONNX"
+    tokenizer["default"] = ""
     assert current == {**SNAPSHOT, "fields": expected}
     assert SNAPSHOT["field_count"] == 179
     assert SNAPSHOT["model_dir_factory"] == {
