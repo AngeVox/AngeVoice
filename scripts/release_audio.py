@@ -177,7 +177,7 @@ def inspect_target(lock, profile, container, oci_blobs=None):
     fmt = '{{.Os}}|{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{json .RepoDigests}}'
     info = subprocess.check_output(["docker", "image", "inspect", "--format", fmt, image], text=True).strip()
     system, arch, revision, digests = info.split("|", 3)
-    require(system == "linux" and arch == {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    require(system == "linux" and arch == {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine().lower()]
             and arch in TARGETS[profile] and revision == lock["revision"], "Wrong platform or revision")
     receipt = {}
     if oci_blobs is None:

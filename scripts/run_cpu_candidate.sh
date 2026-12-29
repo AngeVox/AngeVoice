@@ -38,7 +38,7 @@ trap cleanup EXIT
 # Exercise the fnOS default before the independent Hugging Face/offline matrix.
 if [[ "$calibrate" == 0 ]]; then
     cid=$(docker run -d --pull=never --env-file packaging/fnos/AngeVoice/app/docker/angevoice.env \
-        -e ANGEVOICE_MODEL_SOURCE=modelscope -e ANGEVOICE_DEPLOYMENT_PROFILE=cpu \
+        -e ANGEVOICE_MODEL_SOURCE=modelscope -e HF_HUB_OFFLINE=1 -e ANGEVOICE_DEPLOYMENT_PROFILE=cpu \
         -e KOKORO_PROCESS_ISOLATION_ENABLED=true -e KOKORO_API_KEY=auto \
         -e ANGEVOICE_STARTUP_PRELOAD_ENABLED=false -e KOKORO_CACHE_ENABLED=false "$image")
     docker exec "$cid" python3 -c 'import time, socket

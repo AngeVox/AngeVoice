@@ -677,6 +677,18 @@ class TestMossModelFallback:
 class TestMossTokenizerFallback:
     """Independent execution contracts for the MOSS audio tokenizer."""
 
+    def test_only_explicit_hf_mirror_is_tried(self, tmp_path):
+        from kokoro_tts.config import TTSConfig
+
+        cfg = TTSConfig(model_dir=tmp_path, model_source="huggingface")
+        official = ("modelscope", "openmoss/MOSS-Audio-Tokenizer-Nano-ONNX")
+        assert model_sources._moss_audio_tokenizer_download_plan(cfg) == [official]
+        cfg.moss_audio_tokenizer_hf_repo = "operator/tokenizer"
+        assert model_sources._moss_audio_tokenizer_download_plan(cfg) == [
+            ("huggingface", "operator/tokenizer"),
+            official,
+        ]
+
     def test_clean_failure_permits_ordered_fallback(self, monkeypatch, tmp_path):
         calls: list[str] = []
         fallback = tmp_path / "tokenizer-fallback"
