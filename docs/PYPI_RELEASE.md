@@ -1,9 +1,9 @@
 # 通过 PyPI 安装 AngeVoice
 
-AngeVoice 的 PyPI 包名是 `angevoice`。2.7.3 上架 [PyPI](https://pypi.org/project/angevoice/) 后，可在已激活的 Python 3.12 虚拟环境中运行：
+AngeVoice 的 PyPI 包名是 `angevoice`。请在 Python 3.12 虚拟环境中安装 [PyPI 修复版](https://pypi.org/project/angevoice/2.7.3.post1/)，以解决首次从魔搭下载 Kokoro 失败的问题。
 
 ```bash
-python -m pip install "angevoice==2.7.3"
+python -m pip install "angevoice==2.7.3.post1"
 export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```

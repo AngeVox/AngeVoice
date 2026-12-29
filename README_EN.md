@@ -59,10 +59,10 @@ Templates use `maxblack777/angevoice-*:v2.7.3`. The release ZIP also pins the im
 
 ### Install with pip (Python 3.12)
 
-Once 2.7.3 is available on [PyPI](https://pypi.org/project/angevoice/), run these commands in an active Python 3.12 virtual environment:
+Install the [PyPI update](https://pypi.org/project/angevoice/2.7.3.post1/) in a Python 3.12 virtual environment to fix the first Kokoro download from ModelScope.
 
 ```bash
-python -m pip install "angevoice==2.7.3"
+python -m pip install "angevoice==2.7.3.post1"
 export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```
