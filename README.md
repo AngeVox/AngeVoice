@@ -59,10 +59,10 @@ docker compose up -d
 
 ### 用 pip 安装（Python 3.12）
 
-请在 Python 3.12 虚拟环境中安装 [PyPI 修复版](https://pypi.org/project/angevoice/2.7.3.post1/)，以解决首次从魔搭下载 Kokoro 失败的问题。
+[PyPI 版 2.7.3.post2](https://pypi.org/project/angevoice/2.7.3.post2/) 对应 v2.7.3-r1。请在 Python 3.12 虚拟环境中安装。
 
 ```bash
-python -m pip install "angevoice==2.7.3.post1"
+python -m pip install "angevoice==2.7.3.post2"
 export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```
