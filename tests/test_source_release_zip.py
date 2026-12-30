@@ -23,6 +23,7 @@ def test_source_archive_keeps_public_source_but_not_runtime_state(tmp_path, mode
     root.mkdir()
     (root / "scripts").mkdir()
     shutil.copy2(SCRIPT, root / "scripts/build_source_release_zip.py")
+    shutil.copy2(SCRIPT.with_name("release_images.py"), root / "scripts/release_images.py")
     _write(root, "pyproject.toml", '[project]\nname="fixture"\nversion="1.2.3"\n')
     fixture = {
         "docker/.env.example", "docker/angevoice.env", "docker/angevoice.local.env.example",
@@ -50,7 +51,7 @@ def test_source_archive_keeps_public_source_but_not_runtime_state(tmp_path, mode
     link_target = _write(tmp_path, "outside.txt", "SYNTHETIC_PRIVATE_MARKER")
     (root / "src/kokoro_tts/outside.txt").symlink_to(link_target)
     (root / "src/kokoro_tts/inside.txt").symlink_to(root / "README.md")
-    expected = fixture | {"scripts/build_source_release_zip.py", "pyproject.toml"}
+    expected = fixture | {"scripts/build_source_release_zip.py", "scripts/release_images.py", "pyproject.toml"}
     _write(root, "README.md")
     expected.add("README.md")
     if mode != "extracted":

@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-from kokoro_tts import __version__
+from scripts.release_images import image_version
+
+IMAGE_VERSION = image_version(Path(__file__).resolve().parents[1])
 from kokoro_tts.admin_config_schema import load_runtime_config
 from kokoro_tts.config import TTSConfig
 from kokoro_tts.engines.parameters import EngineParameter, EngineParameterSchema
@@ -154,7 +156,7 @@ def test_fnos_keeps_verified_profiles_and_versioned_image_contract():
     assert compose.count("profiles:") == 3
     for name in ("cpu", "gpu", "legacy-gpu"):
         assert f'profiles: ["{name}"]' in compose
-        assert f"maxblack777/angevoice-{name}:v{__version__}" in extract_image_references(compose)
+        assert f"maxblack777/angevoice-{name}:v{IMAGE_VERSION}" in extract_image_references(compose)
     assert "COMPOSE_PROFILES" in wizard
     assert "wizard_run_mode" not in wizard
 
