@@ -55,7 +55,7 @@ cd docker/cpu
 docker compose up -d
 ```
 
-Templates use `maxblack777/angevoice-*:v2.7.3`. The release ZIP also pins the image digest. The installer will not build a developer image if download fails. Try the standard GPU profile first on x86-64 NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
+Templates use `maxblack777/angevoice-*:v2.7.3-r1`. The release ZIP also pins the image digest. The installer will not build a developer image if download fails. Try the standard GPU profile first on x86-64 NVIDIA hosts. Tested Tesla P4 behavior does not guarantee every old card or driver. For slow networks, configure a trusted registry mirror and verify image tags or digests. See [Docker deployment](docs/DEPLOYMENT_PROFILES.md) and [fnOS / FPK](docs/FNOS_FPK.md).
 
 ### Install with pip (Python 3.12)
 

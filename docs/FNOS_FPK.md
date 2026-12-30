@@ -2,11 +2,13 @@
 
 同一个签名 FPK 可在 fnOS 和 FygoOS 手动安装。应用介绍和安装、设置、升级、卸载向导按系统界面语言显示简体中文或英文。
 
+本次修订要求 fnOS 1.2.1200 或更高版本。安装时系统会检查所选端口。应用使用 Docker 内置的桥接网络。
+
 ## 第一次使用
 
 1. 先在应用中心搜索 **AngeVoice**，核对版本后安装。手动安装时只用对应版本的已签名 FPK。[GitHub 发行页](https://github.com/AngeVox/AngeVoice/releases/latest) 不一定有 FPK，源码 ZIP 不是安装包。
 2. 安装向导中，ARM64 设备或没有 NVIDIA 显卡的设备选 **CPU**，x86-64 设备有 NVIDIA 显卡先选 **NVIDIA GPU**。只有标准 GPU 模式无法运行时才选 **Legacy GPU**。
-3. 安装完成后从 fnOS 应用入口打开语音工作台。页面要求访问密钥时，用向导中设置的管理员账号和密码登录后台，在「访问与安全 → 登录与密钥」获取密钥。若保留默认密码，请立即修改。已在后台改过密码的用户请用原凭据，升级向导不会覆盖已保存的密码。
+3. 安装完成后从 fnOS 应用入口打开语音工作台。页面要求访问密钥时，用向导中设置的管理员账号和密码登录后台，在「访问与安全 → 登录与密钥」获取密钥。如果从未在后台改过密码，升级时请保留或重新填写原安装密码。已在后台改过密码的用户请用原凭据，升级向导不会覆盖已保存的密码。
 4. 保留 Kokoro 和示例文字，点「立即生成」。第一次可能要下载模型。生成完成后点击「下载」，保存一段 WAV。
 
 升级前备份[持久化目录](#持久化目录)，再使用同一安装入口升级。如果提示 `Missing fnOS data directory`，请先确认应用所在的存储空间已挂载，再从应用中心重试。不要手动创建同名空目录。
@@ -19,9 +21,9 @@
 
 | 向导选项 | Compose 模式和服务名 | 镜像 | 默认运行设备 |
 |---|---|---|---|
-| CPU | `cpu` / `angevoice-cpu` | `maxblack777/angevoice-cpu:v2.7.3` | 五个模型均走 CPU |
-| NVIDIA GPU | `gpu` / `angevoice-gpu` | `maxblack777/angevoice-gpu:v2.7.3` | 五个模型优先使用 CUDA，MOSS 和 ZipVoice 可回退 CPU |
-| Legacy GPU | `legacy-gpu` / `angevoice-legacy-gpu` | `maxblack777/angevoice-legacy-gpu:v2.7.3` | 五个模型默认请求 CUDA，MOSS 和 ZipVoice 可回退 CPU |
+| CPU | `cpu` / `angevoice-cpu` | `maxblack777/angevoice-cpu:v2.7.3-r1` | 五个模型均走 CPU |
+| NVIDIA GPU | `gpu` / `angevoice-gpu` | `maxblack777/angevoice-gpu:v2.7.3-r1` | 五个模型优先使用 CUDA，MOSS 和 ZipVoice 可回退 CPU |
+| Legacy GPU | `legacy-gpu` / `angevoice-legacy-gpu` | `maxblack777/angevoice-legacy-gpu:v2.7.3-r1` | 五个模型默认请求 CUDA，MOSS 和 ZipVoice 可回退 CPU |
 
 GPU 镜像只支持 x86-64，ARM64 请选 **CPU**。标准 GPU 使用 CUDA 12.6，Legacy GPU 使用 CUDA 11.8。为减小镜像体积，这两种 GPU 镜像都不额外打包 CosyVoice 3 和 Ming-Omni 的 CPU 运行库。两款模型都能用 CPU，但不会自动回退。需要纯 CPU 合成时，在应用设置向导中选 **CPU**，按提示重建容器。
 

@@ -9,6 +9,8 @@ from contextlib import contextmanager
 
 from fastapi import HTTPException
 
+from ...synthesis_log import lifecycle
+
 _CLIENT_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{5,63}$")
 # An HTTP stop may arrive before its submission. These short-lived markers
 # have no runtime owner, so they must never count as active jobs.
@@ -71,6 +73,8 @@ class RequestRegistryMixin:
     def mark_request(self, request_id: str, status: str, **extra) -> None:
         with self.request_lock:
             self._mark_request_locked(request_id, status, **extra)
+        if status == "queued":
+            lifecycle(request_id, status, extra)
 
     def _mark_request_locked(self, request_id: str, status: str, **extra) -> None:
         if status in _ACTIVE_REQUEST_STATUSES:
@@ -145,6 +149,8 @@ class RequestRegistryMixin:
             if status in _TERMINAL_REQUEST_STATUSES:
                 self.cancelled_requests.discard(request_id)
                 self.pending_cancellations.pop(request_id, None)
+        if not extra.get("items"):
+            lifecycle(request_id, status, extra)
         self._prune_request_history()
 
     def is_cancelled(self, request_id: str) -> bool:

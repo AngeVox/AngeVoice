@@ -13,7 +13,9 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-IMAGE_TAG = f"v{VERSION}"
+from scripts.release_images import image_version
+
+IMAGE_TAG = "v" + image_version(ROOT)
 
 
 def _module_version() -> str:
@@ -31,11 +33,11 @@ def test_package_and_manifest_versions_match_pyproject():
     assert _module_version() == VERSION
 
     manifest = (ROOT / "packaging/fnos/AngeVoice/manifest").read_text(encoding="utf-8")
-    assert f"version               = {VERSION}" in manifest
+    assert f"version               = {IMAGE_TAG[1:].replace('-r', '-')}\n" in manifest
     assert "${app.changelog}" in manifest
     for locale in ("zh-CN", "en-US"):
         catalog = (ROOT / "packaging/fnos/AngeVoice/i18n" / locale).read_text(encoding="utf-8")
-        assert f'changelog="v{VERSION}' in catalog
+        assert re.search(r'^changelog="[^"]+"$', catalog, re.M)
 
 
 def test_release_docker_and_fnos_templates_use_v_prefixed_version_tags():

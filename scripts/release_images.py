@@ -13,7 +13,7 @@ import tomllib
 TARGETS = {"cpu": ("amd64", "arm64"), "gpu": ("amd64",), "legacy-gpu": ("amd64",)}
 SHA = r"[a-f0-9]{64}"
 DIGEST = "sha256:" + SHA
-TAG = r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][a-zA-Z0-9.-]+)?"
+TAG = r"v[0-9]+\.[0-9]+\.[0-9]+(?:r[1-9][0-9]*|[-.][a-zA-Z0-9.-]+)?"
 
 
 def require(ok, message):
@@ -23,6 +23,16 @@ def require(ok, message):
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def image_version(root):
+    """Keep distribution and image revisions independent of PyPI normalization."""
+    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    version = data["project"]["version"]
+    marker = root / "docker/IMAGE_REVISION"
+    revision = marker.read_text(encoding="utf-8").strip() if marker.exists() else ""
+    require(re.fullmatch(r"(?:r[1-9][0-9]*)?", revision), "Invalid image revision")
+    return f"{version}-{revision}" if revision else version
 
 
 def validate_lock(lock, tag):
@@ -143,7 +153,7 @@ def main():
     if args.action == "collect":
         if env.get("GITHUB_REF") == "refs/heads/main":
             project = Path(__file__).resolve().parents[1] / "pyproject.toml"
-            tag = "v" + tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+            tag = "v" + image_version(project.parent)
         images = {p: (args.digests / f"{p}.txt").read_text().strip() for p in TARGETS}
         lock = {"revision": revision, "tag": tag, "native_sha256": native, "images": images}
         validate_lock(lock, tag)

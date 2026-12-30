@@ -8,18 +8,16 @@ import os
 import re
 import subprocess
 from pathlib import Path
-import tomllib
 
 if __package__:
-    from .release_images import canonical, repositories, require, validate_lock, verify_remote
+    from .release_images import canonical, image_version, repositories, require, validate_lock, verify_remote
 else:
-    from release_images import canonical, repositories, require, validate_lock, verify_remote
+    from release_images import canonical, image_version, repositories, require, validate_lock, verify_remote
 
 
 def approved_lock():
     env = os.environ
-    version = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf-8"))
-    tag = "v" + version["project"]["version"]
+    tag = "v" + image_version(Path(__file__).resolve().parents[1])
     lock = json.loads(env["APPROVED_IMAGE_LOCK"])
     validate_lock(lock, tag)
     require(lock.keys() == {"tag", "revision", "native_sha256", "images"}
@@ -33,13 +31,13 @@ def verify_candidate(lock, run, published_tags):
     require(run["path"] == ".github/workflows/container.yml" and run["event"] in ("push", "workflow_dispatch")
             and run["head_sha"] == lock["revision"] and run["status"] == "completed"
             and run["conclusion"] == "success", "Expected a successful candidate run for this workflow and revision")
-    stable = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)")
+    stable = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-r([1-9][0-9]*))?")
     current = stable.fullmatch(lock["tag"])
     require(current, "Only stable versions may update latest")
-    version = tuple(map(int, current.groups()))
+    version = tuple(map(int, current.groups("0")))
     for tag in published_tags:
         match = stable.fullmatch(tag)
-        require(not match or tuple(map(int, match.groups())) <= version,
+        require(not match or tuple(map(int, match.groups("0"))) <= version,
                 f"Refusing to replace a newer release ({tag}) with {lock['tag']}")
 
 

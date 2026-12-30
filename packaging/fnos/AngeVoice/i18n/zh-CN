@@ -1,6 +1,6 @@
 [app]
-desc="在 NAS 上生成语音和克隆音色。支持 Kokoro、MOSS-TTS-Nano、ZipVoice、CosyVoice 3 和 Ming-Omni，提供语音工作台与 OpenAI 兼容 API。"
-changelog="v2.7.3：默认启用五个模型，新增 CosyVoice 3 和 Ming-Omni，支持共用音色库和双源权重下载。"
+desc="<p><strong>AngeVoice 是一款运行在 NAS 上的本地语音合成应用，可用于小说朗读、视频配音、语音播报和智能家居等场景。</strong></p><ul><li><strong>文字转语音</strong>　支持五款语音模型，提供多种预设音色。</li><li><strong>声音克隆</strong>　使用经授权的参考录音创建音色，保存后可在支持克隆的模型间共用。</li><li><strong>音乐与音效</strong>　通过文字描述生成音乐和环境音效，当前为实验功能。</li><li><strong>本地运行</strong>　支持 CPU 和 NVIDIA 显卡加速，模型按需下载。</li><li><strong>应用接入</strong>　提供兼容 OpenAI 的语音合成接口和 WebSocket 流式输出。</li></ul><p>支持 Kokoro、MOSS-TTS-Nano、ZipVoice、CosyVoice 3 和 Ming-Omni。</p>"
+changelog="改用 Docker 内置网络，安装时检查端口。新增合成进度和耗时日志，减少重复的显卡提示。<br/><br/>1. 新增 CosyVoice 3 和 Ming-Omni 两款模型。<br/>2. 新增共用音色库，保存的克隆音色可跨支持克隆的模型使用。<br/>3. 新增音乐和音效生成功能（实验性）。<br/>4. 优化语音工作台、模型下载和资源管理。<br/><br/><strong>合成速度参考</strong><br/>生成约 9 秒语音，CosyVoice 3 和 Ming-Omni 分别用时：<br/>• RTX 3070：均约 2 秒<br/>• Tesla P4：约 4.5 秒、6.9 秒<br/>• Ryzen 5 5600X：约 31 秒、45 秒<br/><br/>首次加载时间另计；使用 CPU 运行这两款模型时，建议离线合成。"
 
 [setup]
 cpuQuota="容器 CPU 硬上限（核，0 不设；4 线程的 80% 填 3.2）"
@@ -12,8 +12,8 @@ portRequired="请输入端口号"
 portFormat="请输入 1024 到 65535 之间的端口号"
 mode="运行模式"
 cpu="CPU（适合无 NVIDIA 显卡或 ARM64 的 NAS）"
-gpu="NVIDIA GPU（有 NVIDIA 显卡时优先选择）"
-legacyGpu="旧版 NVIDIA GPU（标准模式无法运行时使用）"
+gpu="NVIDIA GPU（仅 x86-64）"
+legacyGpu="旧版 NVIDIA GPU（仅 x86-64，标准模式不兼容时使用）"
 modeRequired="请选择运行模式"
 modelSource="模型下载源"
 nativeModels="启用的模型（权重按需下载）"
@@ -34,25 +34,25 @@ usernameRequired="请输入管理员用户名"
 usernameLength="用户名长度须为 2 至 64 个字符"
 password="首次登录密码"
 passwordRequired="请输入管理员密码"
-passwordLength="密码长度须为 8 至 128 个字符"
+initialLength="请设置 10 至 128 个字符的密码"
 
 [install]
 title="安装设置"
-description="默认选择 Kokoro，启动时不预加载模型。使用 CosyVoice 3 或 Ming-Omni 前，请按管理后台提示准备权重。建议 4 核 CPU 和 8 GB 内存。"
+description="默认选择 Kokoro，启动时不预加载模型。在管理后台准备好 CosyVoice 3 或 Ming-Omni 的模型文件。只用 CPU 时建议先试 Kokoro；使用这两款新模型合成长文时，关闭「边生成边播放」，等整段生成后再听。建议 4 核 CPU 和 8 GB 内存。"
 adminTitle="管理员登录"
-adminDescription="默认账号为 admin，密码为 admin123。首次登录后请修改密码，公网访问前必须完成修改。"
+adminDescription="请设置管理员密码，使用 10 至 128 个字符，至少包含大写字母、小写字母、数字、符号中的两类。保留数据重装时，后台已保存的凭据优先。"
 
 [config]
 title="AngeVoice 设置"
 description="可更改服务端口、运行模式、启用的模型、下载源和转码设置。已保存的运行配置与登录凭据继续有效。"
 adminTitle="首次登录凭据"
-adminDescription="这些值仅用于初始化。已在后台修改密码时，继续使用已保存的凭据。"
+adminDescription="已在管理后台改过密码？此处可留空，升级后仍用最近设置的账号和密码登录。若一直使用安装时的密码，请保留或填入原值。"
 
 [upgrade]
 title="升级设置"
 description="升级会保留模型、音色、输出、访问密钥、凭据和配置。请确认运行模式与当前设备匹配。"
 adminTitle="管理员凭据"
-adminDescription="已保存的管理员凭据会在升级后继续使用。"
+adminDescription="已在管理后台改过密码？此处可留空，升级后仍用最近设置的账号和密码登录。若一直使用安装时的密码，请保留或填入原值。"
 
 [uninstall]
 title="卸载 AngeVoice"

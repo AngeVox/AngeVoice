@@ -172,6 +172,7 @@ RUN --mount=type=bind,source=.,target=/release-inputs,ro \
 COPY licenses/native/ /opt/angevoice/native-licenses/
 ENV ANGEVOICE_NATIVE_ROOT=/opt/angevoice/native ANGEVOICE_NATIVE_PROVIDER=cuda
 
+COPY docker/IMAGE_REVISION /app/IMAGE_REVISION
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

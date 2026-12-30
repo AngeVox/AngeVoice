@@ -2,6 +2,7 @@
 # 从单一 Compose 文件构建 AngeVoice fnOS/FPK 包，并校验 profile 路由。
 # 包版本来自 pyproject.toml；运行镜像固定使用同版本标签。
 set -euo pipefail
+umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="$ROOT/packaging/fnos/AngeVoice"
 SIGN=false
@@ -22,26 +23,16 @@ if [[ "$SIGN" == true ]] && ! command -v fnpack >/dev/null; then
   echo "签名打包需要支持签名的 fnpack" >&2
   exit 1
 fi
-VERSION="$(ROOT_PATH="$ROOT" python3 - <<'PYV'
-import os
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 使用现有开发依赖。
-    import tomli as tomllib
-from pathlib import Path
-root = Path(os.environ['ROOT_PATH'])
-print(tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version'])
-PYV
-)"
-RELEASE_TAG="${GITHUB_REF_NAME:-v${VERSION}}"
-if [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+([-.].*)?$ ]]; then
-  if [[ "$SIGN" == true && "$RELEASE_TAG" != "v$VERSION" ]]; then
-    echo "签名包版本 v$VERSION 与镜像标签 $RELEASE_TAG 不一致" >&2
-    exit 1
-  fi
-  IMAGE_TAG="$RELEASE_TAG"
-else
-  IMAGE_TAG="v${VERSION}"
+IMAGE_TAG="v$(PYTHONPATH="$ROOT/scripts" python3 -c 'from pathlib import Path; import sys; from release_images import image_version; print(image_version(Path(sys.argv[1])))' "$ROOT")"
+VERSION="${IMAGE_TAG#v}"
+VERSION="${VERSION/-r/-}"
+[[ "$(awk '$1=="version" {print $3}' "$PKG/manifest")" == "$VERSION" ]] || {
+  echo "飞牛包修订号与镜像不一致" >&2
+  exit 1
+}
+if [[ "${GITHUB_REF_NAME:-}" == v[0-9]* && "$GITHUB_REF_NAME" != "$IMAGE_TAG" ]]; then
+  echo "签名包 $VERSION 与镜像标签 $GITHUB_REF_NAME 不一致" >&2
+  exit 1
 fi
 if [[ "$SIGN" == true && ! -f "$IMAGE_LOCK" ]]; then
   echo "签名前必须使用 --image-lock 指定已核验的 release-images.json。" >&2
@@ -51,7 +42,7 @@ OUT="${1:-$ROOT/dist/AngeVoice_v${VERSION}.fpk}"
 OUT_DIR="$(dirname -- "$OUT")"
 OUT_NAME="$(basename -- "$OUT")"
 mkdir -p "$OUT_DIR"
-[[ -f "$PKG/manifest" && -f "$PKG/LICENSE" && -f "$PKG/NOTICE" && -f "$PKG/app/docker/docker-compose.yaml" && -f "$PKG/app/docker/angevoice.env" ]] || {
+[[ -f "$PKG/manifest" && -f "$PKG/LICENSE" && -f "$PKG/NOTICE" && -f "$PKG/app/docker/docker-compose.yaml" && -f "$PKG/app/docker/angevoice.env" && -f "$PKG/app/docker/fnos_bootstrap.py" ]] || {
   echo "fnOS 打包目录不完整" >&2
   exit 1
 }
@@ -120,6 +111,7 @@ STAGE="$(mktemp -d -- "$OUT_DIR/.angevoice-fpk.XXXXXX")"
 trap 'rm -rf -- "$STAGE"' EXIT
 mkdir -p "$STAGE/root"
 cp -a "$PKG/app" "$STAGE/app"
+chmod 644 "$STAGE/app/docker/fnos_bootstrap.py"
 IMAGE_TAG="$IMAGE_TAG" IMAGE_LOCK="$IMAGE_LOCK" PYTHONPATH="$ROOT/scripts" python3 - "$STAGE/app/docker/docker-compose.yaml" <<'PYCOMPOSE'
 import json, os, sys
 from pathlib import Path

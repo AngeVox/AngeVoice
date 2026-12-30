@@ -55,7 +55,7 @@ cd docker/cpu
 docker compose up -d
 ```
 
-模板使用 `maxblack777/angevoice-*:v2.7.3`，发行 ZIP 还固定镜像摘要。拉取失败不会自动改用本地开发构建。x86-64 NVIDIA 主机先尝试标准 GPU；Tesla P4 的实测不代表所有驱动/旧卡兼容。网络较慢时配置可信 Docker registry mirror，核对版本标签或 digest。部署覆盖、持久化及 fnOS 安装见 [Docker 指南](docs/DEPLOYMENT_PROFILES.md)、[fnOS / FPK](docs/FNOS_FPK.md)。
+模板使用 `maxblack777/angevoice-*:v2.7.3-r1`，发行 ZIP 还固定镜像摘要。拉取失败不会自动改用本地开发构建。x86-64 NVIDIA 主机先尝试标准 GPU；Tesla P4 的实测不代表所有驱动/旧卡兼容。网络较慢时配置可信 Docker registry mirror，核对版本标签或 digest。部署覆盖、持久化及 fnOS 安装见 [Docker 指南](docs/DEPLOYMENT_PROFILES.md)、[fnOS / FPK](docs/FNOS_FPK.md)。
 
 ### 用 pip 安装（Python 3.12）
 

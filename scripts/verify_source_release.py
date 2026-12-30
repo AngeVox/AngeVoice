@@ -43,7 +43,15 @@ def check_config(path, profile, tag, state=None, *, images=None):
     expected_mounts = {f"/app/{folder}": base / folder for folder in folders}
     mounts = service["volumes"]
     actual = {m["target"]: Path(m["source"]) for m in mounts if m["type"] == "bind" and not m.get("read_only")}
-    if len(mounts) != len(expected_mounts) or actual != expected_mounts:
+    if state:
+        if service.get("network_mode") != "bridge" or service.get("networks"):
+            raise ValueError(f"{profile}: fnOS must use the built-in bridge")
+        boot = [m for m in mounts if m["target"] == "/fnos-bootstrap.py"]
+        if (len(boot) != 1 or not boot[0].get("read_only") or boot[0]["type"] != "bind"
+                or Path(boot[0]["source"]) != Path("fnos_bootstrap.py")
+                or not (path.parent / "fnos_bootstrap.py").is_file()):
+            raise ValueError(f"{profile}: missing read-only fnOS bootstrap")
+    if len(mounts) != len(expected_mounts) + int(bool(state)) or actual != expected_mounts:
         raise ValueError(f"{profile}: incorrect persistent data bindings")
     settings = service["environment"]
     if settings.get("ANGEVOICE_ENABLED_MODELS") != CATALOG or settings.get("ANGEVOICE_DEPLOYMENT_PROFILE") != profile:
@@ -89,7 +97,7 @@ def verify_zip(path: Path, lock_path=None):
         with tarfile.open(fpk) as bundle:
             app = bundle.extractfile("./app.tgz").read()
             with tarfile.open(fileobj=io.BytesIO(app)) as inner:
-                for name in ("angevoice.env", "docker-compose.yaml"):
+                for name in ("angevoice.env", "docker-compose.yaml", "fnos_bootstrap.py"):
                     (payload / name).write_bytes(inner.extractfile("./docker/" + name).read())
         for profile in PROFILES:
             check_config(payload / "docker-compose.yaml", profile, tag, Path(tmp) / "state", images=images)

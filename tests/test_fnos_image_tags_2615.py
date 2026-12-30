@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from kokoro_tts import __version__
+from scripts.release_images import image_version
+
+IMAGE_VERSION = image_version(Path(__file__).resolve().parents[1])
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,8 +58,8 @@ def test_current_compose_files_use_v_prefixed_release_image_tags():
         images = validator.extract_image_references(path.read_text(encoding="utf-8"))
         assert images
         assert not validator.validate_images(images), path
-        assert all(image.endswith(f":v{__version__}") for image in images if "maxblack777/angevoice-" in image)
-        assert all(not image.endswith(f":{__version__}") for image in images)
+        assert all(image.endswith(f":v{IMAGE_VERSION}") for image in images if "maxblack777/angevoice-" in image)
+        assert all(not image.endswith(f":{IMAGE_VERSION}") for image in images)
 
 
 def test_validate_script_cli_reports_current_fnos_images():
@@ -67,9 +69,9 @@ def test_validate_script_cli_reports_current_fnos_images():
         capture_output=True,
         check=True,
     )
-    assert f"maxblack777/angevoice-cpu:v{__version__}" in result.stdout
-    assert f"maxblack777/angevoice-gpu:v{__version__}" in result.stdout
-    assert f"maxblack777/angevoice-legacy-gpu:v{__version__}" in result.stdout
+    assert f"maxblack777/angevoice-cpu:v{IMAGE_VERSION}" in result.stdout
+    assert f"maxblack777/angevoice-gpu:v{IMAGE_VERSION}" in result.stdout
+    assert f"maxblack777/angevoice-legacy-gpu:v{IMAGE_VERSION}" in result.stdout
 
 
 def test_validate_script_reads_nested_fpk_app_tgz(tmp_path):
@@ -107,7 +109,7 @@ def test_sign_mode_rejects_unsigned_output_without_overwriting_existing_package(
     # still run after the new digest and platform checks pass.
     lock = tmp_path / "release-images.json"
     lock.write_text(json.dumps({
-        "revision": "a" * 40, "native_sha256": "b" * 64, "tag": f"v{__version__}",
+        "revision": "a" * 40, "native_sha256": "b" * 64, "tag": f"v{IMAGE_VERSION}",
         "images": {p: "sha256:" + str(i) * 64 for i, p in enumerate(("cpu", "gpu", "legacy-gpu"), 1)},
     }))
     docker = tmp_path / "docker"

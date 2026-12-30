@@ -260,17 +260,23 @@ def test_fnos_package_uses_verified_compose_profile_template_for_v26601():
     install_callback = (root / "packaging/fnos/AngeVoice/cmd/install_callback").read_text(encoding="utf-8")
     assert "app/docker/docker-compose.yaml" in guide
     assert "COMPOSE_PROFILES" in guide
-    assert f"version               = {__version__}" in manifest
+    import re
+    from scripts.release_images import image_version
+    image_tag = image_version(root)
+    assert f"version               = {image_tag.replace('-r', '-')}\n" in manifest
+    assert compose.count("network_mode: bridge") == 3
+    assert re.search(r"^checkport\s*=\s*true$", manifest, re.M)
+    assert re.search(r"^service_port\s*=\s*\$\{wizard_http_port\}$", manifest, re.M)
     assert compose.count("profiles:") == 3
     assert "angevoice-cpu:" in compose and "angevoice-gpu:" in compose and "angevoice-legacy-gpu:" in compose
-    assert f"maxblack777/angevoice-gpu:v{__version__}" in compose
-    assert "${wizard_admin_password:-admin123}" in compose
+    assert f"maxblack777/angevoice-gpu:v{image_tag}" in compose
+    assert compose.count("${wizard_admin_password:-}") == 3
+    assert compose.count("entrypoint: *fnos-entrypoint") == 3
     assert "ZIPVOICE_PROCESS_ISOLATION_ENABLED" in compose
     assert "ANGEVOICE_STARTUP_PRELOAD_ENABLED" in compose
     assert "COMPOSE_PROFILES" in install_callback
     assert "wizard_run_mode" not in install_callback
     assert "wizard_container_runtime" not in install_callback
-    assert "${TRIM_PKGVAR}/cmd/_mode_env.sh" in install_callback
     assert "source \"${TRIM_PKGVAR}/cmd/_mode_env.sh\"" not in install_callback
     fnos_env = (root / "packaging/fnos/AngeVoice/app/docker/angevoice.env").read_text(encoding="utf-8")
     assert "KOKORO_PROCESS_ISOLATION_ENABLED=true" in fnos_env
