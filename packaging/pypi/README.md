@@ -6,10 +6,12 @@ Those packages include runtime components that a Python wheel does not.
 
 ## Python distribution
 
+The Python package 2.7.3.post2 corresponds to [AngeVoice v2.7.3-r1](https://github.com/AngeVox/AngeVoice/releases/tag/v2.7.3-r1). Synthesis logs now show when audio starts, progress on longer requests and total processing time. Repeated CUDA architecture notices appear only once.
+
 Use a fresh CPython 3.12 virtual environment.
 
 ```sh
-python -m pip install "angevoice==2.7.3.post1"
+python -m pip install "angevoice==2.7.3.post2"
 export ANGEVOICE_MODELS_ROOT="$HOME/.angevoice/models"
 angevoice serve --host 127.0.0.1 --port 8100
 ```
