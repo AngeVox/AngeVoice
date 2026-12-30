@@ -24,6 +24,7 @@ from ..contracts.errors import (
     OfflineAssetError,
     WorkerFailureEnvelope,
 )
+from ..synthesis_log import WorkerProgress
 from .phase_timings import phase_span
 from .spec import EngineWorkerSpec, create_worker_engine
 from .watchdog import FIRST_AUDIO_SECONDS, CommandProgress, child_reporter, idle_seconds, reporting
@@ -537,6 +538,7 @@ class EngineProcessClient:
         return time.monotonic() + max(idle_timeout, float(timeout) or FIRST_AUDIO_SECONDS)
 
     def _receive_stream(self, request_id, stream_generation, timeout, cancel_check, terminate_on_cancel):
+        report = WorkerProgress(self.engine_id, streaming=True)
         idle_timeout, drain_timeout = self._stream_timeouts(timeout)
         queue_done_grace = min(5.0, max(0.5, drain_timeout))
         queue_done_hard_limit = idle_timeout
@@ -561,10 +563,11 @@ class EngineProcessClient:
                         return
                     self._stream_timeout(terminate_on_cancel)
                 result = self._poll_stream(request_id, remaining)
+                audio = self._observe_frame(report, result, drain_deadline)
                 if result is None:
                     continue
                 if result.kind == "event":
-                    if self._audio_progress(result.payload):
+                    if audio:
                         deadline = time.monotonic() + idle_timeout
                     if drain_deadline is None:
                         yield result.payload
@@ -579,6 +582,12 @@ class EngineProcessClient:
         finally:
             if not completed and not terminate_on_cancel:
                 self._finish_abandoned_stream(request_id, stream_generation, drain_deadline, timeout)
+
+    def _observe_frame(self, report, result, drain_deadline):
+        audio = result is not None and result.kind == "event" and self._audio_progress(result.payload)
+        if drain_deadline is None:
+            report.poll(audio=audio)
+        return audio
 
     def _stream_timeout(self, exclusive):
         if not exclusive:
@@ -663,11 +672,14 @@ class EngineProcessClient:
         progress: CommandProgress | None = None,
     ) -> WorkerResult:
         deadline = progress.window.expires if progress else time.monotonic() + float(timeout)
+        report = WorkerProgress(self.engine_id, streaming=False) if progress else None
         cancelled = False
         while True:
             # Non-interruptible calls must drain under the original lock. Only a hard
             # deadline retires the process; ordinary cancellation just drops the result.
             if not cancelled:
+                if report:
+                    report.poll(sequence=progress.sequence)
                 cancelled, deadline = self._offline_cancel(cancel_check, deadline)
             remaining = deadline - time.monotonic()
             if remaining <= 0:

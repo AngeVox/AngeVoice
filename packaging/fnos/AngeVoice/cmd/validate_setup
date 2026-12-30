@@ -8,6 +8,36 @@ fail() {
   exit 1
 }
 
+setup_error() {
+  case "${TRIM_SYS_LANGUAGE:-}" in
+    en*|EN*) fail "$2" ;;
+    *) fail "$1" ;;
+  esac
+}
+
+# Existing installations may still use their original bootstrap credentials.
+validate_initial_password() {
+  local username="${wizard_admin_username-admin}"
+  if (( ${#username} < 2 || ${#username} > 64 )) || [[ "$username" =~ ^[[:space:]]|[[:space:]]$|[[:cntrl:]] ]]; then
+    setup_error "用户名应为 2 至 64 个字符，首尾不能有空格。" "Use 2 to 64 characters without leading or trailing whitespace."
+  fi
+  local password="${wizard_admin_password:-}" policy classes=0
+  [[ "$password" =~ [[:lower:]] ]] && ((classes+=1))
+  [[ "$password" =~ [[:upper:]] ]] && ((classes+=1))
+  [[ "$password" =~ [[:digit:]] ]] && ((classes+=1))
+  [[ "$password" =~ [^[:alnum:][:space:]] ]] && ((classes+=1))
+  if (( ${#password} < 10 || ${#password} > 128 || classes < 2 )); then
+    setup_error "密码须为 10 至 128 个字符，至少包含两类字符。" "Use 10 to 128 characters and at least two character types."
+  fi
+  policy="${password#"${password%%[![:space:]]*}"}"
+  policy="${policy%"${policy##*[![:space:]]}"}"
+  [[ "$policy" == "$password" ]] || setup_error "密码首尾不能有空格。" "Remove leading or trailing whitespace from the password."
+  case "${policy,,}" in
+    admin123|change-me|你的真实强密码|change-me-please-use-a-strong-password|your-real-strong-password|strong-password|'<strong-password>'|请改为至少16位强密码)
+      setup_error "请勿使用示例密码。" "Choose a password other than the example." ;;
+  esac
+}
+
 validate_setup() {
   PROFILE="${1:-cpu}"
   PORT="${wizard_http_port-8101}"
@@ -28,6 +58,12 @@ validate_setup() {
   MODEL_SOURCE="${wizard_model_source:-modelscope}"
   FFMPEG_ENABLED="${wizard_ffmpeg_enabled:-false}"
   case "$PROFILE" in cpu|gpu|legacy-gpu) ;; *) fail "运行模式无效。" ;; esac
+  if [[ "$PROFILE" != cpu ]]; then
+    case "${TRIM_SYS_ARCH:-$(uname -m)}" in
+      x86|x86_64|amd64) ;;
+      *) setup_error "仅 x86-64 支持显卡加速，请选择 CPU 模式。" "GPU mode requires x86-64. Select CPU mode." ;;
+    esac
+  fi
   [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && (( PORT >= 1024 && PORT <= 65535 )) \
     || fail "服务端口必须在 1024 到 65535 之间。"
   case "$MODEL_SOURCE" in auto|modelscope|huggingface) ;; *) fail "模型下载源无效。" ;; esac
@@ -37,10 +73,47 @@ validate_setup() {
   esac
   case "$FFMPEG_ENABLED" in true|false) ;; *) fail "FFmpeg 转码开关无效。" ;; esac
   [ -n "${wizard_admin_username-admin}" ] || fail "管理员用户名不能为空。"
-  [ -n "${wizard_admin_password-admin123}" ] || fail "管理员密码不能为空。"
 }
 
 require_data_root() {
+  local part
+  for part in credentials config models outputs prompts logs; do
+    [[ ! -L "$TRIM_PKGVAR/$part" ]] || fail "应用数据子目录不能是符号链接。"
+  done
   [[ "${TRIM_PKGVAR:-}" == /* && -d "$TRIM_PKGVAR" && ! "$TRIM_PKGVAR" -ef / ]] \
     || fail "未找到有效的应用数据目录。"
+}
+
+# A blank bootstrap field is only meaningful if the existing credential store is mounted.
+# The service validates its schema under the runtime UID before listening.
+validate_existing_credentials() {
+  [[ -n "${wizard_admin_password:-}" ]] && return 0
+  require_data_root
+  local dir="${TRIM_PKGVAR}/credentials" file="${TRIM_PKGVAR}/credentials/admin-credentials.json"
+  [[ ! -L "$dir" && ! -L "$file" && -f "$file" && -s "$file" ]] ||
+    setup_error "没有找到已保存的管理员凭据，请检查原数据目录或填写原安装密码。" "No saved administrator credential file. Check the original data directory or enter the original installation password."
+}
+
+# A profile switch can legitimately reuse a port bound by the previous profile.
+validate_port() {
+  command -v ss >/dev/null 2>&1 || return 0
+  ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${PORT}$" || return 0
+  if [[ "$1" != install ]]; then
+    if ! command -v docker >/dev/null 2>&1 || ! docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+      printf '[AngeVoice] Port %s is in use. Docker will verify the binding when the application starts.\n' "$PORT" >&2
+      return 0
+    fi
+    local profile details state service config ports
+    for profile in cpu gpu legacy-gpu; do
+      details=$(docker inspect --type container --format \
+        '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.service"}}|{{range .Mounts}}{{if eq .Destination "/app/config"}}{{.Source}}{{end}}{{end}}|{{range (index .NetworkSettings.Ports "8000/tcp")}}{{.HostPort}} {{end}}' \
+        "angevoice-$profile" 2>/dev/null) || continue
+      IFS='|' read -r state service config ports <<< "$details"
+      if [[ "$state" == true && "$service" == "angevoice-$profile" && -n "${TRIM_PKGVAR:-}" &&
+            "$config" -ef "$TRIM_PKGVAR/config" && " $ports " == *" $PORT "* ]]; then
+        return 0
+      fi
+    done
+  fi
+  setup_error "端口 ${PORT} 已被占用，请选择其他端口。" "Port ${PORT} is in use. Choose another port."
 }

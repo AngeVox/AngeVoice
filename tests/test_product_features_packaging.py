@@ -24,7 +24,9 @@ from fastapi.testclient import TestClient
 
 from scripts.validate_fnos_package_images import extract_image_references
 
-from kokoro_tts import __version__
+from scripts.release_images import image_version
+
+IMAGE_VERSION = image_version(Path(__file__).resolve().parents[1])
 from kokoro_tts.admin_credentials import AdminCredentialStore
 from kokoro_tts.config import TTSConfig
 from kokoro_tts.engine_manager import EngineManager
@@ -131,12 +133,12 @@ def test_fnos_fpk_preserves_release_licenses_and_app_checksum(tmp_path):
         fields = dict(line.split("=", 1) for line in manifest.splitlines() if "=" in line)
         fields = {key.strip(): value.strip() for key, value in fields.items()}
         assert fields["checksum"] == hashlib.md5(payload).hexdigest()
-        assert fields["version"] == __version__
+        assert fields["version"] == IMAGE_VERSION.replace("-r", "-")
         with tarfile.open(fileobj=BytesIO(payload)) as app:
             compose = app.extractfile("./docker/docker-compose.yaml").read().decode("utf-8")
         for profile in ("cpu", "gpu", "legacy-gpu"):
             assert f'profiles: ["{profile}"]' in compose
-            assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
+            assert f"maxblack777/angevoice-{profile}:v{IMAGE_VERSION}" in extract_image_references(compose)
 
 
 def _cfg(tmp_path: Path) -> TTSConfig:
@@ -356,22 +358,23 @@ def test_update_checker_reports_new_release_without_auto_update():
     assert status["auto_update"] is False
 
 
-def test_version_and_fnos_wizards_expose_verified_profile_modes_and_safe_default_warning():
+def test_version_and_fnos_wizards_expose_verified_profile_modes_and_required_initial_password():
     root = Path(__file__).resolve().parents[1]
     install = json.loads((root / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8"))
     text = json.dumps(install, ensure_ascii=False)
     mode = next(item for item in install[0]["items"] if item["field"] == "COMPOSE_PROFILES")
     assert [option["value"] for option in mode["options"]] == ["cpu", "gpu", "legacy-gpu"]
     assert "COMPOSE_PROFILES" in text and "wizard_run_mode" not in text and "wizard_container_runtime" not in text
-    assert "admin123" in text and "${install.adminDescription}" in text
+    assert "admin123" not in text and "${install.adminDescription}" in text
     cn_catalog = (root / "packaging/fnos/AngeVoice/i18n/zh-CN").read_text(encoding="utf-8")
-    assert "公网访问前必须完成修改" in cn_catalog
+    assert "10 至 128" in cn_catalog
     compose = (root / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     assert 'profiles: ["cpu"]' in compose and 'profiles: ["gpu"]' in compose and 'profiles: ["legacy-gpu"]' in compose
     for profile in ("cpu", "gpu", "legacy-gpu"):
-        assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
-    assert "${wizard_admin_password:-admin123}" in compose
+        assert f"maxblack777/angevoice-{profile}:v{IMAGE_VERSION}" in extract_image_references(compose)
+    assert compose.count("${wizard_admin_password:-}") == 3
+    assert compose.count("entrypoint: *fnos-entrypoint") == 3
     assert compose.count("${TRIM_PKGVAR:?Missing fnOS data directory}/credentials:/app/credentials") == 3
     assert compose.count("${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts") == 3
 
@@ -384,7 +387,7 @@ def test_fnos_uses_verified_compose_profiles_and_release_workflow_publishes_sour
     workflow = (root / ".github/workflows/container.yml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     for profile in ("cpu", "gpu", "legacy-gpu"):
-        assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
+        assert f"maxblack777/angevoice-{profile}:v{IMAGE_VERSION}" in extract_image_references(compose)
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert "COMPOSE_PROFILES" in callback and "wizard_run_mode" not in callback
     assert not (root / "packaging/fnos/AngeVoice/cmd/_mode_env.sh").exists()

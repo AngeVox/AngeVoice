@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import re
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from scripts.build_source_release_zip import _PUBLIC_TEMPLATES
 from scripts.validate_fnos_package_images import extract_image_references
 
-from kokoro_tts import __version__
+from scripts.release_images import image_version
+
+IMAGE_VERSION = image_version(Path(__file__).resolve().parents[1])
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,11 +76,11 @@ def test_runtime_templates_use_versioned_images_and_fnos_uses_verified_profile_r
         assert "ghcr.io/maxblack777/angevoice-" not in text
         assert "maxblack777/angevoice-" in text
         images = extract_image_references(text)
-        assert images and all(image.endswith(f":v{__version__}") for image in images), (path, images)
+        assert images and all(image.endswith(f":v{IMAGE_VERSION}") for image in images), (path, images)
     compose = (ROOT / "packaging/fnos/AngeVoice/app/docker/docker-compose.yaml").read_text(encoding="utf-8")
     assert compose.count("profiles:") == 3
     for profile in ("cpu", "gpu", "legacy-gpu"):
-        assert f"maxblack777/angevoice-{profile}:v{__version__}" in extract_image_references(compose)
+        assert f"maxblack777/angevoice-{profile}:v{IMAGE_VERSION}" in extract_image_references(compose)
     install = (ROOT / "packaging/fnos/AngeVoice/wizard/install").read_text(encoding="utf-8")
     assert "COMPOSE_PROFILES" in install and "wizard_run_mode" not in install
     assert not (ROOT / "packaging/fnos/AngeVoice/app/docker/.env").exists()
@@ -94,21 +97,13 @@ def test_update_repository_stays_on_github_project_while_images_use_dockerhub_na
         assert "ANGEVOICE_UPDATE_REPOSITORY=maxblack777/AngeVoice" not in text
 
 
-def test_fnos_upgrade_cleans_only_legacy_routing_files():
-    cleanup_files = [
-        "${TRIM_PKGVAR}/docker-compose.yaml",
-        "${TRIM_PKGVAR}/docker-compose.yml",
-        "${TRIM_PKGVAR}/docker/.env",
-        "${TRIM_PKGVAR}/app/docker/.env",
-        "${TRIM_PKGVAR}/cmd/_mode_env.sh",
-    ]
-    for rel in ["cmd/install_callback", "cmd/upgrade_callback"]:
-        text = (ROOT / "packaging/fnos/AngeVoice" / rel).read_text(encoding="utf-8")
-        for item in cleanup_files:
-            assert item in text
-        assert "${TRIM_PKGVAR}/models" in text
-        assert "${TRIM_PKGVAR}/credentials" in text
-        assert "rm -rf" not in text
+def test_fnos_project_uses_the_packaged_docker_directory():
+    package = ROOT / "packaging/fnos/AngeVoice"
+    resource = json.loads((package / "config/resource").read_text(encoding="utf-8"))
+    assert resource["docker-project"]["projects"] == [{"name": "angevoice", "path": "docker"}]
+    compose = (package / "app/docker/docker-compose.yaml").read_text(encoding="utf-8")
+    assert compose.count("- ./angevoice.env") == 3
+    assert "_mode_env.sh" not in compose
 
 
 def test_xiaozhi_release_assets_include_zipvoice_clone_presets():

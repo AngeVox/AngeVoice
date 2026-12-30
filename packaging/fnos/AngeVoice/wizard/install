@@ -176,16 +176,15 @@
         "type": "password",
         "field": "wizard_admin_password",
         "label": "${setup.password}",
-        "initValue": "admin123",
         "rules": [
           {
             "required": true,
             "message": "${setup.passwordRequired}"
           },
           {
-            "min": 8,
+            "min": 10,
             "max": 128,
-            "message": "${setup.passwordLength}"
+            "message": "${setup.initialLength}"
           }
         ]
       }

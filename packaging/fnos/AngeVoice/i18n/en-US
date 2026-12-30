@@ -1,6 +1,6 @@
 [app]
-desc="Generate speech and clone voices on your NAS with Kokoro, MOSS-TTS-Nano, ZipVoice, CosyVoice 3 and Ming-Omni. Includes a web studio and an OpenAI-compatible API."
-changelog="v2.7.3: Five models enabled by default, including the new CosyVoice 3 and Ming-Omni. Shared voice profiles and dual-source weight downloads."
+desc="<p><strong>AngeVoice is a local text-to-speech app that runs on your NAS. Use it for audiobooks, video dubbing, voice announcements and smart home automation.</strong></p><ul><li><strong>Text to speech</strong> — Choose from five speech models and a variety of preset voices.</li><li><strong>Voice cloning</strong> — Create voices from authorized reference recordings. Save a voice and reuse it across models that support cloning.</li><li><strong>Music and sound effects</strong> — Generate music and ambient sounds from text descriptions. This feature is experimental.</li><li><strong>Local processing</strong> — Run on CPU or use NVIDIA GPU acceleration. Download models on demand.</li><li><strong>App integration</strong> — Use an OpenAI-compatible text-to-speech API and WebSocket streaming.</li></ul><p>Supported models: Kokoro, MOSS-TTS-Nano, ZipVoice, CosyVoice 3 and Ming-Omni.</p>"
+changelog="Uses the built-in Docker network and checks the port during installation. Shows synthesis progress and elapsed time while reducing repeated GPU notices.<br/><br/>1. Added two models: CosyVoice 3 and Ming-Omni.<br/>2. Added a shared voice library; saved cloned voices can be reused across models that support cloning.<br/>3. Added music and sound effect generation (experimental).<br/>4. Improved the speech studio, model downloads and resource management.<br/><br/><strong>Synthesis speed reference</strong><br/>Time to generate about 9 seconds of speech with CosyVoice 3 and Ming-Omni, respectively:<br/>• RTX 3070: about 2 seconds each<br/>• Tesla P4: about 4.5 and 6.9 seconds<br/>• Ryzen 5 5600X: about 31 and 45 seconds<br/><br/>First model loading time is not included. Offline synthesis is recommended when running these two models on a CPU."
 
 [setup]
 cpuQuota="Container CPU ceiling in cores (0: off; 3.2 for 80% of 4 logical CPUs)"
@@ -12,8 +12,8 @@ portRequired="Enter a port number"
 portFormat="Enter a port from 1024 to 65535"
 mode="Run mode"
 cpu="CPU (for ARM64 or systems without an NVIDIA GPU)"
-gpu="NVIDIA GPU (recommended if available)"
-legacyGpu="Legacy NVIDIA GPU (if standard mode cannot run)"
+gpu="NVIDIA GPU (x86-64 only)"
+legacyGpu="Legacy NVIDIA GPU (x86-64 only, if standard mode fails)"
 modeRequired="Choose a run mode"
 modelSource="Model download source"
 nativeModels="Enabled models (download weights as needed)"
@@ -34,25 +34,25 @@ usernameRequired="Enter an administrator username"
 usernameLength="The username must have 2 to 64 characters"
 password="Initial password"
 passwordRequired="Enter an administrator password"
-passwordLength="The password must have 8 to 128 characters"
+initialLength="Use 10 to 128 characters for the password"
 
 [install]
 title="Installation settings"
-description="Kokoro is selected by default. No models are preloaded. Follow the instructions in Admin to prepare CosyVoice 3 or Ming-Omni weights before use. We recommend a 4-core CPU and 8 GB of memory."
+description="Kokoro is selected by default. No models are preloaded. Get the CosyVoice 3 or Ming-Omni model files ready in Admin. On CPU, try Kokoro first. For long texts with either new model, turn off live playback and listen after generation finishes. We recommend a 4-core CPU and 8 GB of memory."
 adminTitle="Administrator sign-in"
-adminDescription="The default username is admin and the password is admin123. Change the password after signing in and before allowing public access."
+adminDescription="Set an administrator password of 10 to 128 characters. Use at least two of uppercase letters, lowercase letters, digits and symbols. Saved credentials take priority when reinstalling with existing data."
 
 [config]
 title="AngeVoice settings"
 description="Change the service port, run mode, enabled models, download source and audio conversion. Saved runtime settings and sign-in credentials remain in effect."
 adminTitle="Initial sign-in credentials"
-adminDescription="These values are used for initial setup. If you already changed the password in Admin, continue using the saved credentials."
+adminDescription="If you changed the password in Admin, leave this field blank and sign in with your current credentials. Otherwise, keep or enter the original installation password."
 
 [upgrade]
 title="Upgrade settings"
 description="The upgrade keeps models, saved voices, generated audio, access keys, credentials, and settings. Confirm the run mode matches this NAS."
 adminTitle="Administrator credentials"
-adminDescription="Your saved administrator credentials remain valid after upgrading."
+adminDescription="If you changed the password in Admin, leave this field blank and sign in with your current credentials. Otherwise, keep or enter the original installation password."
 
 [uninstall]
 title="Uninstall AngeVoice"

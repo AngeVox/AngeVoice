@@ -7,7 +7,10 @@ import fnmatch
 import json
 import shutil
 import subprocess
-import tomllib
+if __package__:
+    from .release_images import image_version as version
+else:
+    from release_images import image_version as version
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -109,11 +112,6 @@ def source_files(root: Path, output: Path, *, tracked_only: bool = False) -> tup
         candidates = root.rglob("*")
         mode = "extracted-release"
     return sorted({path for path in candidates if _include_file(root, path, output)}), mode
-
-
-def version(root: Path) -> str:
-    with (root / "pyproject.toml").open("rb") as handle:
-        return str(tomllib.load(handle)["project"]["version"])
 
 
 def main() -> int:

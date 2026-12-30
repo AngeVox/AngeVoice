@@ -88,7 +88,7 @@ jobs:
         id: inputs
         run: |
           echo "$NATIVE_SHA  docker/native-bundle/manifest.json" | sha256sum -c -
-          python3 -c 'import tomllib; print("version=" + tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])' >> "$GITHUB_OUTPUT"
+          python3 -c 'from pathlib import Path; from scripts.release_images import image_version; print("version=" + image_version(Path.cwd()))' >> "$GITHUB_OUTPUT"
       - name: Require native architecture
         run: test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
       - uses: docker/setup-buildx-action@v4

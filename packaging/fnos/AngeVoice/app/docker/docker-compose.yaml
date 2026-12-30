@@ -3,11 +3,18 @@
 # 安装机制；可部署镜像固定到当前版本标签，避免安装时漂移。
 name: angevoice-fnos
 
+x-fnos-entrypoint: &fnos-entrypoint ["python3", "/fnos-bootstrap.py"]
+
 services:
   angevoice-cpu:
     profiles: ["cpu"]
-    image: maxblack777/angevoice-cpu:v2.7.3
+    image: maxblack777/angevoice-cpu:v2.7.3-r1
     container_name: angevoice-cpu
+    entrypoint: *fnos-entrypoint
+    network_mode: bridge
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID"]
     mem_limit: "${wizard_memory_limit_gib:-0}g"
     cpus: "${wizard_cpu_quota_cores:-0}"
     ports:
@@ -18,7 +25,7 @@ services:
       ANGEVOICE_FNOS_CPU_QUOTA_CORES: "${wizard_cpu_quota_cores:-0}"
       KOKORO_ADMIN_ENABLED: "true"
       ANGEVOICE_ADMIN_USERNAME: "${wizard_admin_username:-admin}"
-      ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-admin123}"
+      ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-}"
       ANGEVOICE_MODEL_SOURCE: "${wizard_model_source:-modelscope}"
       ANGEVOICE_FFMPEG_ENABLED: "${wizard_ffmpeg_enabled:-false}"
       ANGEVOICE_FFMPEG_BINARY: "ffmpeg"
@@ -47,6 +54,7 @@ services:
       ANGEVOICE_API_KEY_FILE: "/app/credentials/.angevoice-api-key"
       ANGEVOICE_RUNTIME_CONFIG_FILE: "/app/config/runtime-config.json"
     volumes:
+      - "./fnos_bootstrap.py:/fnos-bootstrap.py:ro"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/models:/app/models"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/outputs:/app/outputs"
@@ -63,8 +71,13 @@ services:
 
   angevoice-gpu:
     profiles: ["gpu"]
-    image: maxblack777/angevoice-gpu:v2.7.3
+    image: maxblack777/angevoice-gpu:v2.7.3-r1
     container_name: angevoice-gpu
+    entrypoint: *fnos-entrypoint
+    network_mode: bridge
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID"]
     mem_limit: "${wizard_memory_limit_gib:-0}g"
     cpus: "${wizard_cpu_quota_cores:-0}"
     ports:
@@ -75,7 +88,7 @@ services:
       ANGEVOICE_FNOS_CPU_QUOTA_CORES: "${wizard_cpu_quota_cores:-0}"
       KOKORO_ADMIN_ENABLED: "true"
       ANGEVOICE_ADMIN_USERNAME: "${wizard_admin_username:-admin}"
-      ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-admin123}"
+      ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-}"
       ANGEVOICE_MODEL_SOURCE: "${wizard_model_source:-modelscope}"
       ANGEVOICE_FFMPEG_ENABLED: "${wizard_ffmpeg_enabled:-false}"
       ANGEVOICE_FFMPEG_BINARY: "ffmpeg"
@@ -109,6 +122,7 @@ services:
       NVIDIA_VISIBLE_DEVICES: "all"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
     volumes:
+      - "./fnos_bootstrap.py:/fnos-bootstrap.py:ro"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/models:/app/models"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/outputs:/app/outputs"
@@ -132,8 +146,13 @@ services:
 
   angevoice-legacy-gpu:
     profiles: ["legacy-gpu"]
-    image: maxblack777/angevoice-legacy-gpu:v2.7.3
+    image: maxblack777/angevoice-legacy-gpu:v2.7.3-r1
     container_name: angevoice-legacy-gpu
+    entrypoint: *fnos-entrypoint
+    network_mode: bridge
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID"]
     mem_limit: "${wizard_memory_limit_gib:-0}g"
     cpus: "${wizard_cpu_quota_cores:-0}"
     ports:
@@ -144,7 +163,7 @@ services:
       ANGEVOICE_FNOS_CPU_QUOTA_CORES: "${wizard_cpu_quota_cores:-0}"
       KOKORO_ADMIN_ENABLED: "true"
       ANGEVOICE_ADMIN_USERNAME: "${wizard_admin_username:-admin}"
-      ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-admin123}"
+      ANGEVOICE_ADMIN_PASSWORD: "${wizard_admin_password:-}"
       ANGEVOICE_MODEL_SOURCE: "${wizard_model_source:-modelscope}"
       ANGEVOICE_FFMPEG_ENABLED: "${wizard_ffmpeg_enabled:-false}"
       ANGEVOICE_FFMPEG_BINARY: "ffmpeg"
@@ -176,6 +195,7 @@ services:
       NVIDIA_VISIBLE_DEVICES: "all"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
     volumes:
+      - "./fnos_bootstrap.py:/fnos-bootstrap.py:ro"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/models:/app/models"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/prompts:/app/prompts"
       - "${TRIM_PKGVAR:?Missing fnOS data directory}/outputs:/app/outputs"

@@ -5,5 +5,7 @@ hook_dir="${BASH_SOURCE[0]%/*}"
 [[ "$hook_dir" != "${BASH_SOURCE[0]}" ]] || hook_dir=.
 source "$hook_dir/validate_setup"
 validate_setup "${COMPOSE_PROFILES:-}"
+validate_existing_credentials
+validate_port config
 echo "[AngeVoice] 设置已保存：profile=${PROFILE}, port=${PORT}, ffmpeg=${FFMPEG_ENABLED}。请停止并重新启动应用以应用新的容器模式。"
 exit 0

@@ -66,4 +66,10 @@ mkdir -p \
   "$(dirname "${ANGEVOICE_RUNTIME_CONFIG_FILE}")" \
   "/app/logs"
 
+# Native libraries bypass Python logging. Keep the service as PID 1.
+case "${ANGEVOICE_DEPLOYMENT_PROFILE:-cpu}" in
+  gpu|legacy-gpu)
+    exec 2> >(python3 -I -S /app/src/kokoro_tts/native_stderr.py >&2)
+    ;;
+esac
 exec angevoice serve

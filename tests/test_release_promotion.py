@@ -26,6 +26,11 @@ def test_candidate_source_and_latest_guard():
     run = {"path": ".github/workflows/container.yml", "conclusion": "success",
            "status": "completed", "head_sha": lock["revision"], "event": "push"}
     verify_candidate(lock, run, ["v2.7.2", "v2.7.3", "v2.8.0-rc1"])
+    verify_candidate({**lock, "tag": "v2.7.3-r1"}, run, ["v2.7.3"])
+    with pytest.raises(ValueError, match="newer"):
+        verify_candidate(lock, run, ["v2.7.3-r1"])
+    with pytest.raises(ValueError, match="newer"):
+        verify_candidate({**lock, "tag": "v2.7.3-r2"}, run, ["v2.7.3-r10"])
     for change in ({"head_sha": "b" * 40}, {"path": ".github/workflows/ci.yml"},
                    {"event": "pull_request"}, {"conclusion": "failure"}, {"status": "in_progress"}):
         with pytest.raises(ValueError):
@@ -177,10 +182,11 @@ def test_legacy_rejects_wrong_variant_from_same_bundle():
                                   "APPROVED_IMAGE_SHA", "APPROVED_IMAGE_LOCK", "last-registry"])
 def test_prebuilt_release_has_no_unapproved_fallback(monkeypatch, tmp_path, capsys, fault):
     from scripts import verify_prebuilt as prebuilt
-    from kokoro_tts import __version__
+    from scripts.release_images import image_version
+    from pathlib import Path
 
     lock, _ = fixtures()
-    lock["tag"] = tag = "v" + __version__
+    lock["tag"] = tag = "v" + image_version(Path(__file__).resolve().parents[1])
     data = release.canonical(lock)
     env = dict(GITHUB_REF="refs/tags/" + tag, GITHUB_REF_NAME=tag, GITHUB_SHA=lock["revision"],
                GITHUB_REPOSITORY_OWNER="Example", NATIVE_SHA=lock["native_sha256"],
@@ -229,10 +235,11 @@ def test_prebuilt_release_has_no_unapproved_fallback(monkeypatch, tmp_path, caps
 
 @pytest.mark.parametrize("mismatch", [False, True])
 def test_main_collect_checks_both_registries_before_saving(tmp_path, monkeypatch, mismatch):
-    from kokoro_tts import __version__
+    from scripts.release_images import image_version
+    from pathlib import Path
 
     lock, _ = fixtures()
-    lock["tag"] = "v" + __version__
+    lock["tag"] = "v" + image_version(Path(__file__).resolve().parents[1])
     for profile, digest in lock["images"].items():
         (tmp_path / f"{profile}.txt").write_text(digest + "\n")
     for key, value in dict(GITHUB_REF="refs/heads/main", GITHUB_REF_NAME="main",

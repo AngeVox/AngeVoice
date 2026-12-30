@@ -2,7 +2,7 @@ name: angevoice-gpu
 
 services:
   angevoice-gpu:
-    image: maxblack777/angevoice-gpu:v2.7.3
+    image: maxblack777/angevoice-gpu:v2.7.3-r1
     mem_limit: "${ANGEVOICE_MEMORY_LIMIT:-0}"
     container_name: angevoice-gpu
 

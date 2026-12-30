@@ -56,7 +56,8 @@ def test_fnos_quota_wizard_and_hooks_validate_before_changes(tmp_path, action):
         shim = tmp_path / command
         shim.write_text("#!/bin/sh\n" + body + "\n")
         shim.chmod(0o755)
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "TRIM_PKGVAR": str(tmp_path)}
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "TRIM_PKGVAR": str(tmp_path),
+           "wizard_admin_password": "Fixture-Only123"}
     hook = ["bash", pkg / "cmd" / (action + "_callback")]
     legacy = tmp_path / "docker-compose.yaml"
     legacy.write_text("previous")

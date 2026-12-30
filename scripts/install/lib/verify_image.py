@@ -9,7 +9,11 @@ import sys
 
 
 def check(root, profile, tag):
-    if tag != "v" + version("angevoice"):
+    marker = Path("/app/IMAGE_REVISION")
+    suffix = marker.read_text().strip() if marker.is_file() else ""
+    base = "v" + version("angevoice")
+    valid = {base} if not suffix else {base + suffix, base + "-" + suffix}
+    if not re.fullmatch(r"(?:r[1-9][0-9]*)?", suffix) or tag not in valid:
         raise ValueError("image and application versions differ")
     arch = {"aarch64": "arm64", "x86_64": "amd64"}[platform.machine()]
     backend = {"gpu": "cu126", "legacy-gpu": "cu118", "cpu": "cpu"}[profile]
